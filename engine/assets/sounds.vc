@@ -1,0 +1,117 @@
+// Recorded sounds, from 16 bit .wav files (Vahl's Sound). sound/sound_player.vc plays them.
+import "assets.vc";
+import "core/compress.vc";
+
+mutex gSoundAccess;                    // of every Sound's samples, and of what's playing
+
+struct Sound : Asset
+{
+    AssetInfo info;
+    i32 channels;
+    i32 frequency;
+    array<i16> samples;                // one for each channel, then the next moment's
+
+    bool IsLoaded() { return info.IsLoaded(); };
+    AssetInfo &Info() { return info; };
+    i32 Length() { return samples.size() / channels; };          // in moments: frequency of them is a second
+
+    bool Build(array<SourceFile> &files)
+    {
+        array<u8> &data := files[0].data;
+        string path = files[0].path;
+        if (!IsTag(data, 0, "RIFF") || !IsTag(data, 8, "WAVE")) { Error(path + " isn't a .wav file"); return false; };
+        i32 at = 12;
+        while (at + 8 <= data.size())
+        {
+            i64 size = cast<i64>(Number(data, at + 4, 4));
+            i64 left = cast<i64>(data.size() - at - 8);
+            if (size > left) { size = left; };                   // some programs don't fill it in
+            i32 start = at + 8;
+            if (IsTag(data, at, "fmt ") && size >= 16)
+            {
+                u32 format = Number(data, start, 2);             // 1 is plain numbers, and 0xFFFE says so further on
+                channels = cast<i32>(Number(data, start + 2, 2));
+                frequency = cast<i32>(Number(data, start + 4, 4));
+                if ((format != 1 && format != 0xFFFE) || Number(data, start + 14, 2) != 16 || channels < 1 || frequency < 1)
+                {
+                    Error(path + " has to be a 16 bit PCM .wav");
+                    return false;
+                };
+            };
+            if (IsTag(data, at, "data") && channels > 0 && size >= cast<i64>(channels * 2))
+            {
+                rawptr from := data[start];
+                SetSamples(from, cast<i32>(size));
+                return true;
+            };
+            at = start + cast<i32>((size + 1) / 2 * 2);          // they start on even places
+        };
+        Error(path + " has no sound in it");
+        return false;
+    };
+
+    void SetSamples(rawptr from, i32 bytes)
+    {
+        samples.set_size(bytes / 2 / channels * channels);
+        rawptr to := samples[0];
+        memcpy(to, from, cast<u64>(samples.size() * 2));
+    };
+    bool IsTag(array<u8> &data, i32 at, string &tag)
+    {
+        if (at + 4 > data.size()) { return false; };
+        countup<i> 0..3 { if (data[at + i] != tag[i]) { return false; }; };
+        return true;
+    };
+    u32 Number(array<u8> &data, i32 at, i32 bytes)               // with its smallest byte first
+    {
+        u32 value = 0;
+        countdown<i> bytes - 1..0 { value = (value << 8) | cast<u32>(data[at + i]); };
+        return value;
+    };
+
+    void Write(BinaryWriter &writer)   // as Vahl's .snd
+    {
+        writer.WriteI32(channels);
+        writer.WriteI32(frequency);
+        writer.WriteI32(samples.size() * 2);
+        rawptr from := samples[0];
+        writer.WriteBytes(from, samples.size() * 2);
+    };
+    bool Read(BinaryReader &reader)
+    {
+        channels = reader.ReadI32();
+        frequency = reader.ReadI32();
+        array<u8> block = reader.ReadBlock();
+        if (channels < 1 || frequency < 1 || block.size() < channels * 2) { return false; };
+        SetSamples(BlockData(block), block.size());
+        return true;
+    };
+
+    void AskFor() { };
+    bool Make() { return true; };
+    bool TakeOver(Asset newer)
+    {
+        Sound &other := newer;
+        lock (gSoundAccess)
+        {
+            samples = other.samples;
+            channels = other.channels;
+            frequency = other.frequency;
+        };
+        return true;
+    };
+    void Free() { };
+};
+
+AssetKind SoundKind()
+{
+    AssetKind kind;
+    kind.name = "Sound";
+    kind.ext = ".snd";
+    kind.version = 1;
+    kind.sources = { ".wav" };
+    kind.make = [] () { Sound &s := new Sound; Asset a := s; return a; };
+    return kind;
+};
+
+Sound &GetSound(string &name) { Sound &s := gAssets.Get("Sound", name, false); return s; };

@@ -1,8 +1,9 @@
-// The parts of SDL3 the engine uses: window, events, joystick and Vulkan surface. Names and values are those of the
+// The parts of SDL3 the engine uses: window, events, joystick, sound and Vulkan surface. Names and values are those of the
 // SDL 3 headers. Only engine/platform includes this. SDL's window and event functions are for the main thread.
 
 typedef SDL_Window : rawptr;
 typedef SDL_Joystick : rawptr;
+typedef SDL_AudioStream : rawptr;
 
 enum SDL_InitFlags : u32 { none = 0, audio = 0x10, video = 0x20, joystick = 0x200 };
 
@@ -78,6 +79,8 @@ struct SDL_MessageBoxData
 
 extern bool SDL_Init(SDL_InitFlags flags);
 extern void SDL_Quit();
+extern bool SDL_InitSubSystem(SDL_InitFlags flags);
+extern void SDL_QuitSubSystem(SDL_InitFlags flags);
 extern rawptr SDL_GetError();
 extern void SDL_free(rawptr mem);
 extern bool SDL_PollEvent(SDL_Event &event);
@@ -109,3 +112,13 @@ extern bool SDL_GetJoystickButton(SDL_Joystick joystick, i32 button);
 
 extern rawptr SDL_Vulkan_GetInstanceExtensions(u32 &count);                                  // an array of C strings
 extern bool SDL_Vulkan_CreateSurface(SDL_Window window, rawptr instance, rawptr allocator, u64 &surface);
+
+enum SDL_AudioFormat : u32 { unknown = 0, s16le = 0x8010, f32le = 0x8120 };
+struct SDL_AudioSpec { SDL_AudioFormat format; i32 channels; i32 freq; };
+u32 SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK = 0xFFFFFFFF;
+
+extern SDL_AudioStream SDL_OpenAudioDeviceStream(u32 device, SDL_AudioSpec &spec, rawptr callback, rawptr userdata);
+extern void SDL_DestroyAudioStream(SDL_AudioStream stream);
+extern bool SDL_ResumeAudioStreamDevice(SDL_AudioStream stream);
+extern bool SDL_PutAudioStreamData(SDL_AudioStream stream, rawptr data, i32 bytes);
+extern i32 SDL_GetAudioStreamQueued(SDL_AudioStream stream);                                 // in bytes

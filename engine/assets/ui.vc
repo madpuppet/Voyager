@@ -1,0 +1,782 @@
+// Screens of pictures and text that follow the window's size, with animations and buttons, from .ui files (Vahl's UI):
+//
+//     aspect: LockWidth                       a UIAspect
+//     scale: 1.0                              of the offsets and text
+//     UINode_Image: panel
+//         anchor: 0.5,0,0.5,0                 where its corners are in what it's in, from the bottom left (0,0) to the top right (1,1)
+//         offset: -300,0,300,400              how far from there each corner is
+//         color: 1,1,1,1
+//         material: boot_logo
+//         transform:
+//             pivot: 0.5,0.5                  also scale, rotate (in degrees) and translate, for it and its children
+//         children:
+//             UINode_Text: score              also font, string, fontsize, align and color
+//     UIAnimation: on
+//         isLooping: false                    also speed
+//         duration: 5.0
+//         track: panel,transform,translate,y  what changes: a node, then its field, or one of its picture's or text's
+//             envelope:
+//                 bezier: Bezier, SlowIn, 0, 4.0, -400, -400, 50, 50        how, weight, from time, to time, from, controls, to
+//
+//     UI &hud := GetUI("hud");
+//     hud.AddMouseCallback("panel", UIMouse.LeftPress, [] (UINode &node, UIMouse event, vec2 pos, KeyMod mod) { ... });
+//     hud.PlayAnim("on");
+//     ... hud.Update(step);                                     // once a frame
+//     ... view.orthoRect = hud.Area();  hud.Draw(gDraw);        // in a pass with that view
+//
+// All of it is for the main thread. What's asked of a UI that's still loading is done once it has.
+import "assets.vc";
+import "core/shad.vc";
+import "maths/envelope.vc";
+import "maths/math_utils.vc";
+import "platform/window.vc";
+import "render/draw.vc";
+
+enum UIAspect
+{
+    Free,                              // one unit is a pixel of the window
+    Lock,                              // 1920 by 1080, in the middle of the window
+    LockWidth                          // 1920 wide, and as high as the window's shape makes it
+};
+
+enum UIMouse : u32
+{
+    None = 0,
+    LeftPress = 1, MiddlePress = 2, RightPress = 4,              // on the node
+    LeftRelease = 8, MiddleRelease = 16, RightRelease = 32,      // anywhere
+    Enter = 64, Exit = 128                                       // the mouse, or the node if it's what moved
+};
+
+// Animations can change any of the numbers in these two, by name.
+struct UITransform
+{
+    vec2 pivot = { 0.5, 0.5 };
+    f32 rotate;                        // in degrees
+    vec2 scale = { 1.0, 1.0 };
+    vec2 translate;
+};
+
+struct UINode
+{
+    string type;                       // "UINode_Image"
+    string name;
+    vec2 anchorMin;
+    vec2 anchorMax = { 1.0, 1.0 };
+    vec2 offsetMin;
+    vec2 offsetMax;
+    UITransform transform;
+    bool hidden;                       // with its children
+    UIPart part;                       // what it shows. A plain UINode has none, and only holds others
+    array<UINode> children;
+
+    UIPlace Place(UIPlace &parent)
+    {
+        vec2 from = parent.area.minPos();
+        vec2 to = parent.area.maxPos();
+        vec2 a = from.lerp_each(to, anchorMin) + offsetMin * parent.scale;
+        vec2 b = from.lerp_each(to, anchorMax) + offsetMax * parent.scale;
+        vec2 low = a.min(b);
+        vec2 high = a.max(b);
+        UIPlace place;
+        place.area = rectFromMinMax(low, high);
+        place.scale = parent.scale;
+        place.transform = mat_transform(low.lerp_each(high, transform.pivot), transform.scale, DegToRad(transform.rotate),
+            transform.translate * parent.scale) * parent.transform;
+        return place;
+    };
+};
+
+struct UIPlace { rect area = { 0.0, 0.0, 1920.0, 1080.0 }; f32 scale = 1.0; mat4x4 transform; };
+
+// What a kind of node adds. A game can have its own, with AddUIKind.
+interface UIPart
+{
+    bool Parse(ShadNode &line);        // false if it's not one of its fields
+    void Write(BinaryWriter &writer);
+    void Read(BinaryReader &reader);
+    void AskFor(Asset ui);             // gets the assets it needs, and calls gAssets.WaitFor with each
+    void Draw(DrawList &list, UIPlace &place);                   // in place.area. Its transform is for the caller
+    void Free();
+};
+function UIPart UIPartMaker();
+struct UIKind { string name; UIPartMaker make; };
+array<UIKind> gUIKinds;                // a game's own
+void AddUIKind(string &name, UIPartMaker &make) { gUIKinds.append({ name, make }); };         // before loading anything with it
+
+struct UIImage : UIPart
+{
+    string materialName;
+    vec4 color;
+    Material &material;
+
+    bool Parse(ShadNode &line)
+    {
+        if (line.IsName("material")) { materialName = line.Text(0); return true; };
+        if (line.IsName("color")) { color = line.Vec4(0); return true; };
+        return false;
+    };
+    void Write(BinaryWriter &writer) { writer.WriteString(materialName); pointer p := color; writer.Write(p); };
+    void Read(BinaryReader &reader) { materialName = reader.ReadString(); pointer p := color; reader.Read(p); };
+    void AskFor(Asset ui) { material := GetMaterial(materialName); gAssets.WaitFor(ui, material); };
+    void Draw(DrawList &list, UIPlace &place)
+    {
+        list.UseMaterial(material);
+        list.AddQuad(place.area, 0.0, ColorToU32(color));
+    };
+    void Free() { if (material.valid) { gAssets.Release(material); }; };
+};
+
+struct UIText : UIPart
+{
+    string text;
+    string fontName;
+    vec4 color = { 1.0, 1.0, 1.0, 1.0 };
+    f32 fontSize = 32.0;
+    Alignment align = Alignment.Center;
+    Font &font;
+
+    bool Parse(ShadNode &line)
+    {
+        if (line.IsName("string")) { text = line.Text(0); return true; };
+        if (line.IsName("font")) { fontName = line.Text(0); return true; };
+        if (line.IsName("color")) { color = line.Vec4(0); return true; };
+        if (line.IsName("fontsize")) { fontSize = line.F32(0); return true; };
+        if (!line.IsName("align")) { return false; };
+        string name = line.Text(0);
+        if (!Alignment.from_string(name, align)) { Error(string.format("text can't be aligned '{}'", name)); };
+        return true;
+    };
+    void Write(BinaryWriter &writer)
+    {
+        writer.WriteString(text);
+        writer.WriteString(fontName);
+        pointer p := color;
+        writer.Write(p);
+        writer.WriteF32(fontSize);
+        writer.WriteU32(cast<u32>(align));
+    };
+    void Read(BinaryReader &reader)
+    {
+        text = reader.ReadString();
+        fontName = reader.ReadString();
+        pointer p := color;
+        reader.Read(p);
+        fontSize = reader.ReadF32();
+        align = cast<Alignment>(ClampI32(reader.ReadI32(), 0, Alignment.count - 1));
+    };
+    void AskFor(Asset ui) { font := GetFont(fontName); gAssets.WaitFor(ui, font); };
+    void Draw(DrawList &list, UIPlace &place)
+    {
+        font.DrawText(list, text, place.area, 0.0, align, fontSize * place.scale, color, 3.0, TextFlags.None);
+    };
+    void Free() { if (font.valid) { gAssets.Release(font); }; };
+};
+
+struct UITrack
+{
+    array<string> path;                // node, field, and fields of that: panel,transform,translate,y
+    Envelope envelope;
+    rawptr value;                      // what that is
+    reflect_type &type;
+};
+
+struct UIAnimation
+{
+    string name;
+    f32 duration;
+    f32 speed = 1.0;
+    bool looping;
+    array<UITrack> tracks;
+};
+
+struct UITree                          // what comes from the file. It's never copied, as the tracks point into it
+{
+    UIAspect aspect;
+    f32 scale = 1.0;
+    array<UINode> nodes;
+    array<UIAnimation> animations;
+};
+
+struct UIPlaying { string name; f32 time; };
+
+function void UIMouseCallback(UINode &node, UIMouse event, vec2 pos, KeyMod mod);              // pos is in Area()
+struct UIHandler { i32 id; string node; UIMouse events; UIMouseCallback callback; bool inside; };
+struct UICall { UINode &node; UIMouse event; UIMouseCallback callback; };
+struct UIFound { UINode &node; UIPlace place; };
+
+struct UI : Asset
+{
+    AssetInfo info;
+    UITree &tree;
+    array<UIPlaying> playing;
+    array<UIHandler> handlers;
+    i32 lastHandler;
+
+    bool IsLoaded() { return info.IsLoaded(); };
+    AssetInfo &Info() { return info; };
+
+    void Update(f32 step)              // moves the animations on by so many seconds, and sees what the mouse has done
+    {
+        Animate(step);
+        UIMouse events = cast<UIMouse>(cast<u32>(gWindow.pressed) | (cast<u32>(gWindow.released) << 3));
+        SendMouse(gWindow.mouse, events, gWindow.modifiers);
+    };
+
+    void Draw(DrawList &list)
+    {
+        if (!info.IsLoaded()) { return; };
+        UIPlace place = Root();
+        DrawNodes(list, tree.nodes, place);
+    };
+
+    // What a view has to see for it: its orthoRect.
+    rect Area()
+    {
+        vec2 window = WindowSize();
+        UIAspect aspect;
+        if (info.IsLoaded()) { aspect = tree.aspect; };
+        f32 ratio = window.x / window.y;
+        if (aspect == UIAspect.Free) { return { 0.0, 0.0, window.x, window.y }; };
+        if (aspect == UIAspect.LockWidth) { return { 0.0, 0.0, 1920.0, 1920.0 / ratio }; };
+        f32 width = MaxF32(1080.0 * ratio, 1920.0);              // a wide window has borders at the sides, others above and below
+        f32 height = MaxF32(1920.0 / ratio, 1080.0);
+        return { (1920.0 - width) / 2.0, (1080.0 - height) / 2.0, width, height };
+    };
+
+    // The first with that name, or an empty reference. Its part is a UIText, a UIImage or a kind of the game's own:
+    //     UIText &score := hud.FindNode("score").part;  score.text = "10";
+    // Find it again after a change to the file has been loaded.
+    UINode &FindNode(string &name)
+    {
+        UIFound found;
+        if (info.IsLoaded()) { UIPlace place = Root(); Find(tree.nodes, place, name, found); };
+        return found.node;
+    };
+    bool SetText(string &node, string &text)                     // false if it has no such text
+    {
+        UINode &found := FindNode(node);
+        if (!found.valid) { return false; };
+        UIText &part := found.part;
+        if (!part.valid) { return false; };
+        part.text = text;
+        return true;
+    };
+
+    // ------------------------------------------------------------------ animations
+
+    void PlayAnim(string &name)        // from its start, even if it's playing
+    {
+        if (info.IsLoaded() && FindAnim(name) < 0) { Error(string.format("{} has no animation called {}", info.name, name)); return; };
+        Forget(name);
+        playing.append({ name, 0.0 });
+    };
+    void StopAnim(string &name, bool toEnd)                      // toEnd: puts everything where it would have ended up
+    {
+        if (!IsAnimPlaying(name)) { return; };
+        Forget(name);
+        i32 found = -1;
+        if (info.IsLoaded()) { found = FindAnim(name); };
+        if (toEnd && found >= 0) { Apply(tree.animations[found], tree.animations[found].duration); };
+    };
+    void StopAllAnims(bool toEnd)
+    {
+        array<UIPlaying> old = playing;
+        iterate<i, p&> old { StopAnim(p.name, toEnd); };
+    };
+    bool IsAnimPlaying(string &name)
+    {
+        iterate<i, p&> playing { if (StringSame(p.name, name)) { return true; }; };
+        return false;
+    };
+
+    void Animate(f32 step)
+    {
+        if (!info.IsLoaded()) { return; };
+        i32 i = 0;
+        while (i < playing.size())
+        {
+            i32 found = FindAnim(playing[i].name);
+            if (found < 0) { Error(string.format("{} has no animation called {}", info.name, playing[i].name)); playing.remove(i); continue; };
+            UIAnimation &anim := tree.animations[found];
+            f32 time = playing[i].time + step * anim.speed;
+            if (anim.looping) { time = fmodf(time, anim.duration); };
+            time = MinF32(time, anim.duration);
+            playing[i].time = time;
+            Apply(anim, time);
+            if (time >= anim.duration) { playing.remove(i); } else { i += 1; };
+        };
+    };
+
+    // A graph of one of an animation's tracks, to help make them.
+    void DrawAnim(DrawList &list, string &name, i32 track, Material &material, rect area)
+    {
+        if (!info.IsLoaded()) { return; };
+        i32 found = FindAnim(name);
+        if (found < 0 || track < 0 || track >= tree.animations[found].tracks.size()) { return; };
+        Envelope &envelope := tree.animations[found].tracks[track].envelope;
+        f32 duration = tree.animations[found].duration;
+        f32 low = envelope.Evaluate(0.0);
+        f32 high = low;
+        countup<i> 1..128
+        {
+            f32 value = envelope.Evaluate(cast<f32>(i) / 128.0 * duration);
+            low = MinF32(low, value);
+            high = MaxF32(high, value);
+        };
+        f32 space = MaxF32((high - low) * 0.25, 0.001);
+        low -= space;
+        high += space;
+        f32 acrossOne = area.w / duration;
+        f32 upOne = area.h / (high - low);
+
+        list.UseMaterial(material);
+        list.AddQuad(area, 0.0, 0x80101010);
+        iterate<i, piece&> envelope.data
+        {
+            list.AddQuad({ area.x + piece.timeA * acrossOne - 2.0, area.y, 4.0, area.h }, 0.0, 0xFF000000);
+            list.AddQuad({ area.x + piece.timeB * acrossOne - 2.0, area.y, 4.0, area.h }, 0.0, 0xFF000000);
+        };
+        list.StartPrimitive(PrimType.TriangleList);
+        f32 x = area.x;
+        f32 y = area.y + (envelope.Evaluate(0.0) - low) * upOne;
+        countup<i> 1..128
+        {
+            f32 time = cast<f32>(i) / 128.0 * duration;
+            f32 x2 = area.x + time * acrossOne;
+            f32 y2 = area.y + (envelope.Evaluate(time) - low) * upOne;
+            list.AddVert({ x, y - 2.0, 0.0 }, { 0.0, 0.0 }, 0xFF00FFFF);
+            list.AddVert({ x, y + 2.0, 0.0 }, { 0.0, 0.0 }, 0xFF00FFFF);
+            list.AddVert({ x2, y2 - 2.0, 0.0 }, { 0.0, 0.0 }, 0xFF00FFFF);
+            list.AddVert({ x2, y2 + 2.0, 0.0 }, { 0.0, 0.0 }, 0xFF00FFFF);
+            list.AddVert({ x2, y2 - 2.0, 0.0 }, { 0.0, 0.0 }, 0xFF00FFFF);
+            list.AddVert({ x, y + 2.0, 0.0 }, { 0.0, 0.0 }, 0xFF00FFFF);
+            x = x2;
+            y = y2;
+        };
+        list.EndPrimitive();
+        iterate<i, piece&> envelope.data
+        {
+            array<f32, 4> values = { piece.valueA, piece.controlA, piece.controlB, piece.valueB };
+            iterate<v, value> values
+            {
+                f32 time = LerpF32(piece.timeA, piece.timeB, cast<f32>(v) / 3.0);
+                f32 up = ClampF32((value - low) * upOne, 0.0, area.h);
+                list.AddQuad({ area.x + time * acrossOne - 8.0, area.y + up - 8.0, 16.0, 16.0 }, 0.0, 0xFFFFFFFF);
+            };
+        };
+    };
+
+    // ------------------------------------------------------------------ the mouse
+
+    // Calls back when any of `events` happens to the node. Gives a handle to remove it with.
+    i32 AddMouseCallback(string &node, UIMouse events, UIMouseCallback &callback)
+    {
+        if (info.IsLoaded() && !FindNode(node).valid) { Error(string.format("{} has no node called {}", info.name, node)); };
+        UIHandler handler;
+        lastHandler += 1;
+        handler.id = lastHandler;
+        handler.node = node;
+        handler.events = events;
+        handler.callback = callback;
+        handlers.append(handler);
+        return handler.id;
+    };
+    void RemoveMouseCallback(i32 id) { iterate<i, h&> handlers { if (h.id == id) { handlers.remove(i); return; }; }; };
+
+    // `at` is in the window's pixels, from the bottom left. Update does this.
+    void SendMouse(vec2 at, UIMouse events, KeyMod mod)
+    {
+        if (!info.IsLoaded() || handlers.size() == 0) { return; };
+        rect area = Area();
+        vec2 window = WindowSize();
+        vec2 pos = { area.x + at.x / window.x * area.w, area.y + at.y / window.y * area.h };
+        UIMouse presses = UIMouse.LeftPress | UIMouse.MiddlePress | UIMouse.RightPress;
+        array<UICall> calls;                                     // made after this, as they can change the handlers
+        iterate<i, h&> handlers
+        {
+            UIFound found;
+            UIPlace root = Root();
+            if (!Find(tree.nodes, root, h.node, found)) { continue; };
+            vec4 there = { pos.x, pos.y, 0.0, 1.0 };
+            there = there * inverse(found.place.transform);
+            bool inside = found.place.area.contains({ there.x, there.y });
+            UIMouse happened = events;
+            if (!inside) { happened = happened & ~presses; };
+            if (inside && !h.inside) { happened |= UIMouse.Enter; };
+            if (!inside && h.inside) { happened |= UIMouse.Exit; };
+            h.inside = inside;
+            happened &= h.events;
+            countup<bit> 0..7
+            {
+                UIMouse event = cast<UIMouse>(cast<u32>(1) << cast<u8>(7 - bit));           // Enter and Exit come first
+                if (!cast<bool>(happened & event)) { continue; };
+                UICall call;
+                call.node := found.node;
+                call.event = event;
+                call.callback = h.callback;
+                calls.append(call);
+            };
+        };
+        iterate<i, call&> calls { call.callback(call.node, call.event, pos, mod); };
+    };
+
+    // ------------------------------------------------------------------ the rest is for the functions above
+
+    vec2 WindowSize() { return { cast<f32>(MaxI32(gWindow.PixelWidth(), 1)), cast<f32>(MaxI32(gWindow.PixelHeight(), 1)) }; };
+
+    UIPlace Root()
+    {
+        UIPlace place;
+        place.transform = mat_identity();
+        place.scale = tree.scale;
+        if (tree.aspect != UIAspect.Lock) { place.area = Area(); };
+        return place;
+    };
+
+    void DrawNodes(DrawList &list, array<UINode> &nodes, UIPlace &parent)
+    {
+        iterate<i, node&> nodes
+        {
+            if (node.hidden) { continue; };
+            UIPlace place = node.Place(parent);
+            i32 first = list.vertices.size();
+            if (node.part.valid) { node.part.Draw(list, place); };
+            list.Transform(first, place.transform);
+            DrawNodes(list, node.children, place);
+        };
+    };
+
+    bool Find(array<UINode> &nodes, UIPlace &parent, string &name, UIFound &found)
+    {
+        iterate<i, node&> nodes
+        {
+            UIPlace place = node.Place(parent);
+            if (StringSame(node.name, name)) { found.node := node; found.place = place; return true; };
+            if (Find(node.children, place, name, found)) { return true; };
+        };
+        return false;
+    };
+
+    i32 FindAnim(string &name) { iterate<i, a&> tree.animations { if (StringSame(a.name, name)) { return i; }; }; return -1; };
+    void Forget(string &name) { iterate<i, p&> playing { if (StringSame(p.name, name)) { playing.remove(i); return; }; }; };
+
+    void Apply(UIAnimation &anim, f32 time)
+    {
+        iterate<i, track&> anim.tracks
+        {
+            f32 value = track.envelope.Evaluate(time);
+            switch (track.type.type)
+            {
+                case ReflectionType.f32: f32 &v := track.value; v = value;
+                case ReflectionType.i32: i32 &v := track.value; v = cast<i32>(value);
+                case ReflectionType.bool: bool &v := track.value; v = value != 0.0;
+                default: break;
+            };
+        };
+    };
+
+    // ------------------------------------------------------------------ loading
+
+    bool Build(array<SourceFile> &files)
+    {
+        Reset();
+        string &text := files[0].data;
+        array<ShadNode> roots = ShadParse(text);
+        iterate<i, root&> roots
+        {
+            string value = root.Text(0);
+            if (root.IsName("aspect"))
+            {
+                if (!UIAspect.from_string(value, tree.aspect)) { return Mistake(string.format("there's no aspect called '{}'", value)); };
+            }
+            elif (root.IsName("scale")) { tree.scale = root.F32(0); }
+            elif (root.IsName("UIAnimation")) { if (!ReadAnimation(root)) { return false; }; }
+            else { if (!ReadNode(root, tree.nodes)) { return false; }; };
+        };
+        return BindTracks();
+    };
+
+    bool Mistake(string &what) { Error(string.format("{}.ui: {}", info.name, what)); return false; };
+    void Extra(ShadNode &line)         // something that's under a line that doesn't use it, so most likely it's indented wrongly
+    {
+        iterate<i, child&> line.children { Log("UI", string.format("{}.ui: '{}: {}' is ignored, as it's under '{}'", info.name, child.field, child.Text(0), line.field)); };
+    };
+
+    bool ReadNode(ShadNode &from, array<UINode> &to)
+    {
+        UINode node;
+        node.type = from.field;
+        node.name = from.Text(0);
+        if (!MakePart(node)) { return false; };
+        bool ok = true;
+        iterate<i, line&> from.children
+        {
+            if (line.IsName("children"))
+            {
+                iterate<c, child&> line.children { ok = ok && ReadNode(child, node.children); };
+                continue;
+            };
+            if (line.IsName("transform"))
+            {
+                iterate<c, part&> line.children
+                {
+                    if (part.IsName("pivot")) { node.transform.pivot = part.Vec2(0); }
+                    elif (part.IsName("translate")) { node.transform.translate = part.Vec2(0); }
+                    elif (part.IsName("scale")) { node.transform.scale = part.Vec2(0); }
+                    elif (part.IsName("rotate")) { node.transform.rotate = part.F32(0); }
+                    else { ok = Mistake(string.format("{}'s transform has no '{}'", node.name, part.field)); };
+                    Extra(part);
+                };
+                continue;
+            };
+            if (line.IsName("anchor")) { node.anchorMin = line.Vec2(0); node.anchorMax = line.Vec2(2); }
+            elif (line.IsName("offset")) { node.offsetMin = line.Vec2(0); node.offsetMax = line.Vec2(2); }
+            elif (!node.part.valid || !node.part.Parse(line)) { ok = Mistake(string.format("the {} {} has no '{}'", node.type, node.name, line.field)); };
+            Extra(line);
+        };
+        to.append(node);                                         // even if it isn't ok, so that it's freed with the rest
+        return ok;
+    };
+
+    bool MakePart(UINode &node)
+    {
+        switch (node.type)
+        {
+            case "UINode": return true;
+            case "UINode_Image": UIImage &image := new UIImage; node.part := image; return true;
+            case "UINode_Text": UIText &text := new UIText; node.part := text; return true;
+            default: break;
+        };
+        iterate<i, kind&> gUIKinds { if (StringSame(kind.name, node.type)) { node.part := kind.make(); return true; }; };
+        return Mistake(string.format("there's no kind of node called '{}'", node.type));
+    };
+
+    bool ReadAnimation(ShadNode &from)
+    {
+        UIAnimation anim;
+        anim.name = from.Text(0);
+        iterate<i, line&> from.children
+        {
+            if (line.IsName("isLooping")) { anim.looping = line.Bool(0); }
+            elif (line.IsName("duration")) { anim.duration = line.F32(0); }
+            elif (line.IsName("speed")) { anim.speed = line.F32(0); }
+            elif (line.IsName("track"))
+            {
+                UITrack track;
+                track.path = line.values;
+                iterate<c, child&> line.children
+                {
+                    if (child.IsName("envelope")) { if (!ReadEnvelope(child, track.envelope)) { return false; }; };
+                };
+                anim.tracks.append(track);
+            }
+            else { return Mistake(string.format("the animation {} has no '{}'", anim.name, line.field)); };
+        };
+        tree.animations.append(anim);
+        return true;
+    };
+
+    bool ReadEnvelope(ShadNode &from, Envelope &envelope)
+    {
+        iterate<i, line&> from.children
+        {
+            if (!line.IsName("bezier")) { return Mistake(string.format("an envelope has no '{}'", line.field)); };
+            EnvelopePiece piece;
+            string how = line.Text(0);
+            string weight = line.Text(1);
+            if (!EnvelopeEvalFunction.from_string(how, piece.evalFunc) || !EnvelopeWeightFunction.from_string(weight, piece.weightFunc))
+            {
+                return Mistake(string.format("a curve can't be '{}, {}'", how, weight));
+            };
+            piece.timeA = line.F32(2);
+            piece.timeB = line.F32(3);
+            piece.valueA = line.F32(4);
+            piece.controlA = line.F32(5);
+            piece.controlB = line.F32(6);
+            piece.valueB = line.F32(7);
+            if (piece.timeB <= piece.timeA) { return Mistake("a curve has to end after it starts"); };
+            envelope.Add(piece);
+        };
+        return true;
+    };
+
+    bool BindTracks()                  // once the nodes are where they'll stay
+    {
+        UIPlace place;
+        iterate<a, anim&> tree.animations
+        {
+            if (anim.duration <= 0.0) { return Mistake(string.format("the animation {} has no duration", anim.name)); };
+            iterate<t, track&> anim.tracks
+            {
+                UIFound found;
+                string whole;
+                iterate<i, step&> track.path { if (i > 0) { whole += ","; }; whole += step; };
+                bool ok = track.path.size() > 1 && Find(tree.nodes, place, track.path[0], found);
+                if (ok)
+                {
+                    pointer p := found.node;
+                    ok = BindTrack(track, p);
+                    if (!ok && found.node.part.valid) { p := found.node.part; ok = BindTrack(track, p); };
+                };
+                if (!ok) { return Mistake(string.format("the animation {} can't change '{}'", anim.name, whole)); };
+            };
+        };
+        return true;
+    };
+    bool BindTrack(UITrack &track, pointer owner)
+    {
+        i64 address = PointerAddress(owner);
+        reflect_type &type := owner.type;
+        countup<i> 1..track.path.size() - 1
+        {
+            bool found = false;
+            iterate<m, member&> type.members
+            {
+                string name = member.name;
+                if (member.isRef || !StringEqual(name, track.path[i])) { continue; };
+                address += cast<i64>(member.offset);
+                type := member.type;
+                found = true;
+                break;
+            };
+            if (!found) { return false; };
+        };
+        track.value = cast<rawptr>(address);
+        track.type := type;
+        return type.type == ReflectionType.f32 || type.type == ReflectionType.i32 || type.type == ReflectionType.bool;
+    };
+
+    void Write(BinaryWriter &writer)   // as Vahl's .vui
+    {
+        writer.WriteU32(cast<u32>(tree.aspect));
+        writer.WriteF32(tree.scale);
+        WriteNodes(writer, tree.nodes);
+        writer.WriteU32(cast<u32>(tree.animations.size()));
+        iterate<i, anim&> tree.animations
+        {
+            writer.WriteString(anim.name);
+            writer.WriteF32(anim.duration);
+            writer.WriteF32(anim.speed);
+            writer.WriteBool(anim.looping);
+            writer.WriteU32(cast<u32>(anim.tracks.size()));
+            iterate<t, track&> anim.tracks
+            {
+                pointer p := track.path;
+                writer.Write(p);
+                p := track.envelope;
+                writer.Write(p);
+            };
+        };
+    };
+    void WriteNodes(BinaryWriter &writer, array<UINode> &nodes)
+    {
+        writer.WriteU32(cast<u32>(nodes.size()));
+        iterate<i, node&> nodes
+        {
+            writer.WriteString(node.type);
+            if (node.part.valid) { node.part.Write(writer); };
+            writer.WriteString(node.name);
+            pointer p := node.anchorMin; writer.Write(p);
+            p := node.anchorMax; writer.Write(p);
+            p := node.offsetMin; writer.Write(p);
+            p := node.offsetMax; writer.Write(p);
+            p := node.transform; writer.Write(p);
+            WriteNodes(writer, node.children);
+        };
+    };
+
+    bool Read(BinaryReader &reader)
+    {
+        Reset();
+        tree.aspect = cast<UIAspect>(ClampI32(reader.ReadI32(), 0, UIAspect.count - 1));
+        tree.scale = reader.ReadF32();
+        if (!ReadNodes(reader, tree.nodes)) { return false; };
+        u32 count = reader.ReadU32();
+        countup<i> 1..cast<i32>(count)
+        {
+            UIAnimation anim;
+            anim.name = reader.ReadString();
+            anim.duration = reader.ReadF32();
+            anim.speed = reader.ReadF32();
+            anim.looping = reader.ReadBool();
+            u32 tracks = reader.ReadU32();
+            countup<t> 1..cast<i32>(tracks)
+            {
+                UITrack track;
+                pointer p := track.path;
+                reader.Read(p);
+                p := track.envelope;
+                if (!reader.Read(p)) { return false; };
+                anim.tracks.append(track);
+            };
+            if (!reader.IsGood()) { return false; };
+            tree.animations.append(anim);
+        };
+        return BindTracks();
+    };
+    bool ReadNodes(BinaryReader &reader, array<UINode> &nodes)
+    {
+        u32 count = reader.ReadU32();
+        countup<i> 1..cast<i32>(count)
+        {
+            UINode node;
+            node.type = reader.ReadString();
+            if (!reader.IsGood() || !MakePart(node)) { return false; };
+            if (node.part.valid) { node.part.Read(reader); };
+            node.name = reader.ReadString();
+            pointer p := node.anchorMin; reader.Read(p);
+            p := node.anchorMax; reader.Read(p);
+            p := node.offsetMin; reader.Read(p);
+            p := node.offsetMax; reader.Read(p);
+            p := node.transform; reader.Read(p);
+            bool ok = ReadNodes(reader, node.children);
+            nodes.append(node);
+            if (!ok) { return false; };
+        };
+        return reader.IsGood();
+    };
+
+    void AskFor() { Asset me := this; AskForNodes(me, tree.nodes); };
+    void AskForNodes(Asset me, array<UINode> &nodes)
+    {
+        iterate<i, node&> nodes { if (node.part.valid) { node.part.AskFor(me); }; AskForNodes(me, node.children); };
+    };
+    bool Make() { return true; };      // pictures and text whose material or font didn't load aren't drawn
+    bool TakeOver(Asset newer)         // what's playing and the callbacks stay
+    {
+        UI &other := newer;
+        UITree &old := tree;
+        tree := other.tree;
+        other.tree := old;
+        return true;
+    };
+    void Free()
+    {
+        if (!tree.valid) { return; };
+        FreeNodes(tree.nodes);
+        delete tree;
+        tree := nullptr;
+    };
+    void FreeNodes(array<UINode> &nodes)
+    {
+        iterate<i, node&> nodes
+        {
+            FreeNodes(node.children);
+            if (node.part.valid) { node.part.Free(); delete node.part; };
+        };
+    };
+    void Reset() { Free(); tree := new UITree; };
+};
+
+AssetKind UIAssetKind()
+{
+    AssetKind kind;
+    kind.name = "UI";
+    kind.ext = ".vui";
+    kind.version = 2;
+    kind.sources = { ".ui" };
+    kind.make = [] () { UI &u := new UI; Asset a := u; return a; };
+    return kind;
+};
+
+UI &GetUI(string &name) { UI &u := gAssets.Get("UI", name, false); return u; };

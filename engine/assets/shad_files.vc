@@ -1,0 +1,33 @@
+// A .shad file as an asset, so that a game that ships needs only "data:" (Vahl's ShadBin).
+import "assets.vc";
+import "core/shad.vc";
+
+struct ShadFile : Asset
+{
+    AssetInfo info;
+    array<ShadNode> roots;
+
+    bool IsLoaded() { return info.IsLoaded(); };
+    AssetInfo &Info() { return info; };
+
+    bool Build(array<SourceFile> &files) { string &text := files[0].data; roots = ShadParse(text); return true; };
+    void Write(BinaryWriter &writer) { pointer p := roots; writer.Write(p); };
+    bool Read(BinaryReader &reader) { pointer p := roots; return reader.Read(p); };
+    void AskFor() { };
+    bool Make() { return true; };
+    bool TakeOver(Asset newer) { ShadFile &other := newer; roots = other.roots; return true; };
+    void Free() { };
+};
+
+AssetKind ShadFileKind()
+{
+    AssetKind kind;
+    kind.name = "ShadBin";
+    kind.ext = ".shbin";
+    kind.version = 1;
+    kind.sources = { ".shad" };
+    kind.make = [] () { ShadFile &s := new ShadFile; Asset a := s; return a; };
+    return kind;
+};
+
+ShadFile &GetShadFile(string &name) { ShadFile &s := gAssets.Get("ShadBin", name, true); return s; };

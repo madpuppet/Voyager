@@ -76,6 +76,18 @@ struct DrawList
         EndPrimitive();
     };
 
+    // Moves the corners from number `first` on, for something turned or scaled as a whole.
+    void Transform(i32 first, mat4x4 &place)
+    {
+        countup<i> first..vertices.size() - 1
+        {
+            vec3 &pos := vertices[i].pos;
+            vec4 at = { pos.x, pos.y, pos.z, 1.0 };
+            at = at * place;
+            pos = { at.x, at.y, at.z };
+        };
+    };
+
     void Clear() { vertices.clear(); commands.clear(); start = 0; };
     void Free() { vertices.free(); commands.free(); start = 0; };
 

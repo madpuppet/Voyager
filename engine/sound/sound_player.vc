@@ -1,0 +1,459 @@
+// Plays sounds by name, from a list of them in a .shad file (Vahl's SoundManager):
+//
+//     reverb: cave
+//         duration: 8                         seconds after which there are no more echoes
+//         echoCount: 15
+//         echoVolumeDecay: 0.6                how loud each echo is, next to the one before
+//         echoTime: 0.05                      seconds between them
+//     mixer: sound                            sounds whose volume and reverb change together
+//         volume: 1
+//         sound: click                        click.wav
+//         sound: laugh
+//             variations: laugh01, laugh02    one of these each time
+//             pitch: 1.0, 1.5                 anything between these each time. Also volume
+//
+//     gSounds.Start();                                          // once gWindow and gAssets have started
+//     gSounds.Load("sounds");
+//     gSounds.Play("click");
+//     i32 train = gSounds.PlayWith("train", { 0.5, 1.0, true, false });
+//     ... gSounds.SetPitch(train, 1.2); ... gSounds.StopSound(train);
+//     gSounds.Stop();                                           // before gAssets.Stop and gWindow.Close
+//
+// Everything from Play on can be called on any thread, and does nothing to a sound that has finished.
+import "assets/fonts.vc";
+import "assets/shad_files.vc";
+import "assets/sounds.vc";
+import "core/threads.vc";
+import "core/time.vc";
+import "maths/math_utils.vc";
+import "maths/random.vc";
+import "platform/sdl3.vc";
+
+struct SoundSettings { f32 volume = 1.0; f32 pitch = 1.0; bool looping; bool paused; };
+
+struct Reverb
+{
+    string name;
+    f32 duration = 5.0;
+    i32 echoCount = 6;
+    f32 echoVolumeDecay = 0.7;
+    f32 echoTime = 0.5;
+};
+
+struct SoundMixer
+{
+    string name;
+    f32 volume = 1.0;
+    i32 reverb = -1;                   // in gSounds.reverbs
+    array<f32> mix;                    // the moments being mixed, when there's reverb
+    array<f32> echoes;                 // what's still to be heard, as a ring
+    i32 at;                            // now, in echoes
+};
+
+struct SoundVariation { Sound &sound; };
+struct SoundEvent { string name; i32 mixer; vec2 volume = { 1.0, 1.0 }; vec2 pitch = { 1.0, 1.0 }; array<SoundVariation> variations; };
+
+struct SoundPlaying
+{
+    i32 handle;
+    Sound &sound;
+    i32 mixer;
+    f32 baseVolume;                    // what the event picked
+    f32 basePitch;
+    SoundSettings settings;
+    f64 at;                            // in the sound's own moments
+    f32 gain = -1.0;                   // how loud it was when the last block ended. Under 0: it hasn't started
+    bool stopping;
+    bool finished;
+};
+
+struct SoundThread { thread t; };
+
+i32 gSoundFrequency = 48000;           // moments a second, each with a left and a right
+i32 gSoundBlock = 1024;                // moments mixed at once
+
+struct SoundPlayer
+{
+    ShadFile &list;
+    array<Reverb> reverbs;
+    array<SoundMixer> mixers;
+    array<SoundEvent> events;
+    hashtable<i32> places;             // in events, by name
+    array<SoundPlaying> playing;
+    i32 lastHandle;
+    array<f32> out;                    // the block that Mix made, from -1 to 1
+    SoundThread &worker;
+    SDL_AudioStream stream;
+    atomic<i32> running;
+    f32 mixTime;                       // in ms, and the next too, both smoothed
+    f32 queuedTime;
+
+    // Without a sound device everything works as usual, but nothing is heard.
+    void Start()
+    {
+        if (SDL_InitSubSystem(SDL_InitFlags.audio))
+        {
+            SDL_AudioSpec spec;
+            spec.format = SDL_AudioFormat.f32le;
+            spec.channels = 2;
+            spec.freq = gSoundFrequency;
+            stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, spec, nullptr, nullptr);
+            if (stream.valid) { SDL_ResumeAudioStreamDevice(stream); };
+        };
+        if (!stream.valid) { Log("Sound", "there's no sound: " + StringFromC(SDL_GetError())); };
+        running.store(1);
+        worker := new SoundThread;
+        StartThread(worker.t, cast<i32>(ThreadGUID.SoundMixer), "sound", [] () { gSounds.Run(); });
+    };
+
+    void Stop()
+    {
+        if (worker.valid)
+        {
+            running.store(0);
+            worker.t.join();
+            delete worker;
+            worker := nullptr;
+            if (stream.valid) { SDL_DestroyAudioStream(stream); stream = nullptr; };
+            SDL_QuitSubSystem(SDL_InitFlags.audio);
+        };
+        Unload();
+        out.free();
+    };
+
+    // Waits for the list, while the sounds themselves load in the background. False if there's a mistake in it, which it says.
+    // Can be called again, and then it stops everything that was playing first.
+    bool Load(string &name)
+    {
+        Unload();
+        list := GetShadFile(name);
+        while (!list.info.IsLoaded() && !list.info.HasFailed()) { sleep_ms(1); };
+        if (list.info.HasFailed()) { return false; };
+        lock (gSoundAccess) { if (ReadList(name)) { return true; }; };
+        Unload();
+        return false;
+    };
+
+    void Unload()
+    {
+        lock (gSoundAccess)
+        {
+            playing.free();
+            iterate<i, event&> events { iterate<v, variation&> event.variations { gAssets.Release(variation.sound); }; };
+            events.free();
+            places.free();
+            mixers.free();
+            reverbs.free();
+        };
+        if (list.valid) { gAssets.Release(list); list := nullptr; };
+    };
+
+    // ------------------------------------------------------------------ playing
+
+    // Gives a handle for the functions after these, or 0 if there's no such sound.
+    i32 Play(string &name) { SoundSettings settings; return PlayWith(name, settings); };
+    i32 PlayWith(string &name, SoundSettings settings)
+    {
+        i64 key = StringHash64(name);
+        lock (gSoundAccess)
+        {
+            if (places.contains(key))
+            {
+                SoundEvent &event := events[places.find(key)];
+                SoundPlaying p;
+                lastHandle += 1;
+                p.handle = lastHandle;
+                p.sound := event.variations[RandomI32(gSoundSeed, 0, event.variations.size() - 1)].sound;
+                p.mixer = event.mixer;
+                p.baseVolume = RandomF32(gSoundSeed, event.volume.x, event.volume.y);
+                p.basePitch = RandomF32(gSoundSeed, event.pitch.x, event.pitch.y);
+                p.settings = settings;
+                playing.append(p);
+                return p.handle;
+            };
+        };
+        Error("there's no sound called " + name);
+        return 0;
+    };
+
+    void SetVolume(i32 handle, f32 volume) { lock (gSoundAccess) { i32 i = Find(handle); if (i >= 0) { playing[i].settings.volume = volume; }; }; };
+    void SetPitch(i32 handle, f32 pitch) { lock (gSoundAccess) { i32 i = Find(handle); if (i >= 0) { playing[i].settings.pitch = pitch; }; }; };
+    void Pause(i32 handle) { lock (gSoundAccess) { i32 i = Find(handle); if (i >= 0) { playing[i].settings.paused = true; }; }; };
+    void Resume(i32 handle) { lock (gSoundAccess) { i32 i = Find(handle); if (i >= 0) { playing[i].settings.paused = false; }; }; };
+    void StopSound(i32 handle) { lock (gSoundAccess) { i32 i = Find(handle); if (i >= 0) { playing[i].stopping = true; }; }; };
+    void StopAllSounds() { lock (gSoundAccess) { iterate<i, p&> playing { p.stopping = true; }; }; };
+    bool IsPlaying(i32 handle) { lock (gSoundAccess) { i32 i = Find(handle); return i >= 0 && !playing[i].stopping; }; };         // or paused
+
+    bool SetMixerVolume(string &mixer, f32 volume)
+    {
+        lock (gSoundAccess) { iterate<i, m&> mixers { if (StringSame(m.name, mixer)) { m.volume = volume; return true; }; }; };
+        Error("there's no mixer called " + mixer);
+        return false;
+    };
+    bool SetMixerReverb(string &mixer, string &reverb)
+    {
+        lock (gSoundAccess)
+        {
+            i32 found = -1;
+            iterate<i, r&> reverbs { if (StringSame(r.name, reverb)) { found = i; }; };
+            iterate<i, m&> mixers { if (found >= 0 && StringSame(m.name, mixer)) { UseReverb(m, found); return true; }; };
+        };
+        Error(string.format("there's no mixer called {} or no reverb called {}", mixer, reverb));
+        return false;
+    };
+    void ClearMixerReverb(string &mixer)                         // its echoes stop too
+    {
+        lock (gSoundAccess) { iterate<i, m&> mixers { if (StringSame(m.name, mixer)) { UseReverb(m, -1); }; }; };
+    };
+
+    // What's playing, as a table going down from the top of `area`. For the drawing thread.
+    void DrawTable(DrawList &draw, Font &font, rect area)
+    {
+        array<SoundPlaying> now;
+        array<string> names;                                     // of each one's mixer, then its reverb
+        f32 mixMS;
+        f32 queuedMS;
+        lock (gSoundAccess)
+        {
+            now = playing;
+            mixMS = mixTime;
+            queuedMS = queuedTime;
+            iterate<i, p&> playing
+            {
+                SoundMixer &m := mixers[p.mixer];
+                string reverb;
+                if (m.reverb >= 0) { reverb = reverbs[m.reverb].name; };
+                names.append(m.name);
+                names.append(reverb);
+            };
+        };
+        vec4 white = { 1.0, 1.0, 1.0, 1.0 };
+        rect line = { area.x, area.y2() - 32.0, area.w, 32.0 };
+        f32 blockMS = cast<f32>(gSoundBlock) / cast<f32>(gSoundFrequency) * 1000.0;
+        string top = string.format("{} playing, {:.2f}ms to mix ({:.0f}%), {:.0f}ms ready", now.size(), mixMS, mixMS / blockMS * 100.0, queuedMS);
+        font.DrawText(draw, top, line, 0.0, Alignment.CenterLeft, 28.0, white, 2.0, TextFlags.PixelPerfect);
+        iterate<i, p&> now
+        {
+            line.y -= 32.0;
+            if (line.y < area.y) { return; };
+            array<string, 5> columns = { p.sound.info.name, names[i * 2], string.format("pitch {:.2f}", p.basePitch * p.settings.pitch),
+                string.format("volume {:.2f}", MaxF32(p.gain, 0.0)), names[i * 2 + 1] };
+            array<f32, 5> across = { 0.0, 0.4, 0.55, 0.7, 0.87 };
+            iterate<c, text&> columns
+            {
+                rect cell = line;
+                cell.x += across[c] * area.w;
+                font.DrawText(draw, text, cell, 0.0, Alignment.CenterLeft, 28.0, white, 2.0, TextFlags.PixelPerfect);
+            };
+        };
+    };
+
+    // ------------------------------------------------------------------ mixing
+
+    void Run()                         // the thread
+    {
+        i64 start = timer_now();
+        i64 made = 0;                                            // without a device, time still has to pass
+        while (running.load() != 0)
+        {
+            i64 queued;
+            if (stream.valid) { queued = cast<i64>(SDL_GetAudioStreamQueued(stream) / 8); }
+            else { queued = made - cast<i64>(SecondsSince(start) * cast<f64>(gSoundFrequency)); };
+            while (queued < cast<i64>(gSoundBlock * 3))          // 64 ms, so a short hold up isn't heard
+            {
+                i64 before = timer_now();
+                Mix();
+                if (stream.valid) { rawptr from := out[0]; SDL_PutAudioStreamData(stream, from, out.size() * 4); };
+                queued += cast<i64>(gSoundBlock);
+                made += cast<i64>(gSoundBlock);
+                lock (gSoundAccess) { mixTime = LerpF32(mixTime, cast<f32>(SecondsSince(before)) * 1000.0, 0.125); };
+            };
+            lock (gSoundAccess) { queuedTime = LerpF32(queuedTime, cast<f32>(queued) / cast<f32>(gSoundFrequency) * 1000.0, 0.125); };
+            sleep_ms(5);
+        };
+    };
+
+    void Mix()                         // the next gSoundBlock moments, into out
+    {
+        lock (gSoundAccess)
+        {
+            SilenceBlock(out);
+            iterate<i, m&> mixers { if (m.reverb >= 0) { SilenceBlock(m.mix); }; };
+            iterate<i, p&> playing
+            {
+                SoundMixer &m := mixers[p.mixer];
+                if (m.reverb >= 0) { MixSound(p, m, m.mix); } else { MixSound(p, m, out); };
+            };
+            countdown<i> playing.size() - 1..0 { if (playing[i].finished) { playing.remove(i); }; };
+            iterate<i, m&> mixers { if (m.reverb >= 0) { MixEchoes(m, reverbs[m.reverb]); }; };
+            iterate<i, v&> out { v = ClampF32(v, -1.0, 1.0); };
+        };
+    };
+
+    void SilenceBlock(array<f32> &block)
+    {
+        block.set_size(gSoundBlock * 2);
+        iterate<i, v&> block { v = 0.0; };
+    };
+
+    void MixSound(SoundPlaying &p, SoundMixer &mixer, array<f32> &to)
+    {
+        if (p.sound.info.HasFailed()) { p.finished = true; return; };
+        bool silent = p.stopping || p.settings.paused;
+        if (p.gain < 0.0 && silent) { p.finished = p.stopping; return; };                    // it never started
+        if (!p.sound.IsLoaded()) { p.finished = p.stopping; return; };                       // it starts once it has
+
+        // Its volume moves to where it should be over the block, as a jump is heard as a click.
+        f32 target = p.baseVolume * p.settings.volume * mixer.volume;
+        if (silent) { target = 0.0; };
+        f32 gain = p.gain;
+        if (gain < 0.0) { gain = target; };
+        p.gain = target;
+        if (silent && gain == 0.0) { p.finished = p.stopping; return; };
+        f32 change = (target - gain) / cast<f32>(gSoundBlock);
+
+        array<i16> &samples := p.sound.samples;
+        i32 channels = p.sound.channels;
+        i32 right = MinI32(channels - 1, 1);                     // one channel is heard on both sides
+        i32 length = p.sound.Length();
+        f64 step = cast<f64>(MaxF32(p.basePitch * p.settings.pitch, 0.0)) * cast<f64>(p.sound.frequency) / cast<f64>(gSoundFrequency);
+        countup<i> 0..gSoundBlock - 1
+        {
+            if (p.at >= cast<f64>(length))
+            {
+                if (!p.settings.looping) { p.finished = true; return; };
+                p.at = fmod(p.at, cast<f64>(length));
+            };
+            i32 first = cast<i32>(p.at);
+            i32 second = first + 1;
+            if (second == length) { second = 0; };
+            f32 part = cast<f32>(p.at - cast<f64>(first));
+            f32 firstPart = (1.0 - part) * gain / 32768.0;
+            f32 secondPart = part * gain / 32768.0;
+            if (second == 0 && !p.settings.looping) { secondPart = 0.0; };
+            first *= channels;
+            second *= channels;
+            to[i * 2] += cast<f32>(samples[first]) * firstPart + cast<f32>(samples[second]) * secondPart;
+            to[i * 2 + 1] += cast<f32>(samples[first + right]) * firstPart + cast<f32>(samples[second + right]) * secondPart;
+            gain += change;
+            p.at += step;
+        };
+        if (p.stopping) { p.finished = true; };
+    };
+
+    void MixEchoes(SoundMixer &m, Reverb &reverb)
+    {
+        i32 size = m.echoes.size();
+        i32 block = gSoundBlock * 2;
+        f32 volume = 1.0;
+        countup<e> 1..reverb.echoCount
+        {
+            volume *= reverb.echoVolumeDecay;
+            i32 later = cast<i32>(reverb.echoTime * cast<f32>(e) * cast<f32>(gSoundFrequency)) * 2;
+            if (later + block > size) { break; };
+            i32 to = (m.at + later) % size;
+            countup<i> 0..block - 1
+            {
+                m.echoes[to] += m.mix[i] * volume;
+                to += 1;
+                if (to == size) { to = 0; };
+            };
+        };
+        countup<i> 0..block - 1
+        {
+            out[i] += m.mix[i] + m.echoes[m.at];
+            m.echoes[m.at] = 0.0;
+            m.at += 1;
+            if (m.at == size) { m.at = 0; };
+        };
+    };
+
+    // ------------------------------------------------------------------ the rest is for the functions above
+
+    i32 Find(i32 handle) { iterate<i, p&> playing { if (p.handle == handle) { return i; }; }; return -1; };
+
+    void UseReverb(SoundMixer &m, i32 reverb)
+    {
+        if (m.reverb == reverb) { return; };
+        m.reverb = reverb;
+        m.at = 0;
+        m.echoes.free();
+        m.mix.free();
+        if (reverb < 0) { return; };
+        m.echoes.set_size(MaxI32(cast<i32>(reverbs[reverb].duration * cast<f32>(gSoundFrequency)), gSoundBlock) * 2);
+        iterate<i, v&> m.echoes { v = 0.0; };
+    };
+
+    bool Mistake(string &file, string &what) { Error(string.format("{}.shad: {}", file, what)); return false; };
+
+    bool ReadList(string &file)
+    {
+        iterate<r, root&> list.roots
+        {
+            string name = root.Text(0);
+            if (root.IsName("reverb"))
+            {
+                Reverb reverb;
+                reverb.name = name;
+                iterate<i, line&> root.children
+                {
+                    if (line.IsName("duration")) { reverb.duration = line.F32(0); }
+                    elif (line.IsName("echoCount")) { reverb.echoCount = line.I32(0); }
+                    elif (line.IsName("echoVolumeDecay")) { reverb.echoVolumeDecay = line.F32(0); }
+                    elif (line.IsName("echoTime")) { reverb.echoTime = line.F32(0); }
+                    else { return Mistake(file, string.format("a reverb has no '{}'", line.field)); };
+                };
+                if (reverb.duration < 0.0 || reverb.duration > 60.0 || reverb.echoTime < 0.0)
+                {
+                    return Mistake(file, string.format("the reverb {} needs a duration up to 60 and an echoTime from 0", name));
+                };
+                reverbs.append(reverb);
+                continue;
+            };
+            if (!root.IsName("mixer")) { return Mistake(file, string.format("'{}' isn't a mixer or a reverb", root.field)); };
+            SoundMixer mixer;
+            mixer.name = name;
+            mixers.append(mixer);
+            iterate<i, line&> root.children
+            {
+                if (line.IsName("volume")) { mixers[mixers.size() - 1].volume = line.F32(0); }
+                elif (line.IsName("sound")) { if (!ReadSound(file, line)) { return false; }; }
+                else { return Mistake(file, string.format("a mixer has no '{}'", line.field)); };
+            };
+        };
+        return true;
+    };
+
+    bool ReadSound(string &file, ShadNode &node)
+    {
+        SoundEvent event;
+        event.name = node.Text(0);
+        event.mixer = mixers.size() - 1;
+        i64 key = StringHash64(event.name);
+        if (event.name.size() == 0 || places.contains(key))
+        {
+            return Mistake(file, string.format("there can't be a sound called '{}', or there are two", event.name));
+        };
+        array<string> files;
+        iterate<i, line&> node.children
+        {
+            if (line.IsName("variations")) { files = line.values; }
+            elif (line.IsName("pitch")) { event.pitch = line.Range(0); }
+            elif (line.IsName("volume")) { event.volume = line.Range(0); }
+            else { return Mistake(file, string.format("a sound has no '{}'", line.field)); };
+        };
+        if (files.size() == 0) { files.append(event.name); };
+        iterate<i, f&> files
+        {
+            SoundVariation variation;
+            variation.sound := GetSound(f);
+            event.variations.append(variation);
+        };
+        places.insert(key, events.size());
+        events.append(event);
+        return true;
+    };
+};
+
+u32 gSoundSeed = 0xb00b5;              // its own, as sounds can be played on any thread
+SoundPlayer gSounds;

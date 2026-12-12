@@ -20,7 +20,7 @@ powershell -ExecutionPolicy Bypass -File tests\run_tests.ps1
 
 The tests build and run each `tests\run\*.vc` optimised and with `--debug`. The `_vahl` tests compare with the output of
 Vahl's own C++ code (the maths bit for bit); `tests\vahl\make_reference.ps1` remakes that output. The `triangle`, `quad`,
-`assets` and `render_scene` tests draw in a hidden window and check the pixels, so they need a graphics card with Vulkan 1.3.
+`assets`, `render_scene` and `ui` tests draw in a hidden window and check the pixels, so they need a graphics card with Vulkan 1.3.
 
 ## Layout
 
@@ -31,9 +31,10 @@ Vahl's own C++ code (the maths bit for bit); `tests\vahl\make_reference.ps1` rem
 | `engine/platform/<platform>` | every other operating system call, behind the same `Platform...` functions on each platform |
 | `engine/gfx` | Vulkan |
 | `engine/gfx/shaders` | what shaders include: `#include "bindings.glsl"` |
-| `engine/assets` | textures, shaders, materials, meshes and fonts, from files |
+| `engine/assets` | textures, shaders, materials, meshes, fonts, UI and sounds, from files |
 | `engine/render` | what's in a frame: render scenes, views and drawing shapes |
-| `examples` | small programs: `examples\run.ps1 triangle`, `quad`, `model`, which draws a TrainDefense2 model, or `scene`, which draws its render scene |
+| `engine/sound` | playing and mixing sounds |
+| `examples` | small programs: `examples\run.ps1 triangle`, `quad`, `model`, which draws a TrainDefense2 model, `scene`, which draws its render scene, or `ui`, which shows its UI and plays its sounds |
 | `native` | C code, which `tools\vizc.ps1` builds into a library when it changes: zlib 1.3.1 (its licence is in `zlib.h`) and stb_image 2.29 (public domain) |
 
 ## What's ported
@@ -72,6 +73,9 @@ Vahl's own C++ code (the maths bit for bit); `tests\vahl\make_reference.ps1` rem
 | `engine/assets/materials.vc` | `Material` |
 | `engine/assets/meshes.vc`, `obj.vc` | `StaticMesh` |
 | `engine/assets/fonts.vc` | `BitmapFont` |
+| `engine/assets/ui.vc` | `UI`, `UINode`, `UIAnimation` and `UIFactory` |
+| `engine/assets/sounds.vc`, `shad_files.vc` | `Sound`, `ShadBin` |
+| `engine/sound/sound_player.vc` | `SoundManager` |
 | `engine/render/render_scene.vc` | `RenderSceneManager`, and `renderscene.py` |
 | `engine/render/view.vc` | `View` |
 | `engine/render/draw.vc` | `ImmDynamicRenderer` and `DefDynamicRenderer` |
@@ -112,6 +116,48 @@ if (gFrames.Begin()) { gRenderScenes.Draw(); gFrames.End(); };
 * A font's characters can be on several pages. Vahl drew them all with the first page's material.
 * `show.font` is the global `gShowFontBorders`, for a program to put on its command line.
 * Left out: the `assetserver` scene, and `BFRF_WordWrap`, which did nothing.
+
+### Coming from Vahl's UI
+
+```c
+UI &hud := GetUI("hud");
+hud.PlayAnim("on");
+hud.AddMouseCallback("start", UIMouse.LeftPress, [] (UINode &node, UIMouse event, vec2 pos, KeyMod mod) { gSounds.Play("click"); });
+...
+hud.Update(cast<f32>(gFrameTimer.delta));          // once a frame
+view.orthoRect = hud.Area();                       // was UpdateViewOrthoRect
+hud.SetText("score", "10");
+hud.Draw(gDraw);                                   // in a pass
+```
+
+* `.ui` files work as they are, and `.vui` files are the same. A misspelt field is an error, where Vahl logged it.
+* All of these can be called while the UI is still loading, without `VahlAssetLoadedCallback`.
+* An animation's path can be to any number in a node or its picture or text, found by reflection: `panel,transform,translate,y`.
+  A path that isn't there is an error when the file loads, not when the animation plays.
+* Playing an animation that's already playing starts it again. Stopping one only stops that UI's, where Vahl stopped every UI's.
+* Animations and callbacks carry on when a changed file is loaded.
+* A press is one event. Vahl sent one every frame while the button was held, and sent `LeftRelease` as `LeftPress`.
+* The mouse finds a node where it's drawn. Vahl left out its `transform`, and only worked in pixels, which is the `Free` aspect.
+* A node inside one that's scaled or rotated is scaled or rotated along with it. Vahl applied the two in the wrong order.
+* `node.hidden` is new.
+* A game's own kinds of node are a `UIPart`, added with `AddUIKind`. Vahl declared a `UINode_Button` but never wrote it, so it
+  isn't here: any node can be clicked.
+
+### Coming from Vahl's sound
+
+* `sounds.shad` works as it is, and `.snd` files are the same. `gSounds.Load("sounds")` reads it.
+* Sounds play at the speed they were recorded at. Vahl played every file as if it were 48000 Hz, so most of TrainDefense2's, which
+  are 44100 Hz, were 9% too fast, and `achieve` and `turretjoin` more than twice as fast. Those with a `pitch` in `sounds.shad`
+  might need it changed.
+* A sound's `volume` range works. Vahl ignored it, and used the volume given to `PlaySound` twice.
+* `Pause` and `Resume` work. Vahl's mixer didn't look at them.
+* A mono sound is the same in both ears. In Vahl the right one was a moment ahead.
+* Volume changes, pausing and stopping are smoothed over 21 ms, so they don't click.
+* Sounds are mixed as they're needed. Vahl mixed on a timer, and threw a piece away when there was enough waiting.
+* Two mixers can use one reverb. Each mixer has its own echoes.
+* `show.sound` is `gSounds.DrawTable`, for a program to call.
+* A machine with no sound device runs silently. Vahl stopped.
+* Left out: `PlaySound3D`. Vahl kept a sound's position but never used it.
 
 ### Coming from Vahl's assets
 
@@ -169,7 +215,7 @@ gAssets.Release(room);
 * A pipeline's vertex inputs come from its vertex struct by reflection, so a new vertex format is only a struct.
 * `SamplerWrap_MirrorRepeat` and `MirrorClamp` did each other's job in Vahl.
 * Vahl had arrays of 3D and cube textures too, which nothing put anything in. They're left out until something needs them.
-* Still to come: the sound device, and drawing on a thread of its own.
+* Still to come: drawing on a thread of its own.
 
 ### Coming from Vahl's core
 

@@ -1,0 +1,336 @@
+// Loading .wav files and lists of sounds, and what comes out of the mixer for sounds whose every moment is known. The errors it
+// prints are the ones it expects. At the end it plays to the real sound device, if there is one, with the volume at 0.
+import "assets/assets.vc";
+import "sound/sound_player.vc";
+
+i32 gFailed;
+void check(string &what, bool ok) { if (!ok) { print("FAILED: {}\n", what); gFailed += 1; }; };
+void Near(string &what, f32 got, f32 wanted) { check(string.format("{}: got {:.4f}, not {:.4f}", what, got, wanted), AbsF32(got - wanted) < 0.0005); };
+
+void Put(string &name, string &text) { check("write " + name, gFileManager.SaveFile("src:" + name, text)); };
+
+void AddNumber(string &to, i32 value, i32 bytes) { countup<i> 0..bytes - 1 { to.append(cast<u8>((value >> cast<u8>(i * 8)) & 255)); }; };
+function i32 Wave(i32 i);              // the value of the number i in the file
+void PutWav(string &name, i32 channels, i32 frequency, i32 length, Wave &wave)
+{
+    i32 bytes = length * channels * 2;
+    string w = "RIFF";
+    AddNumber(w, 46 + bytes, 4);
+    w += "WAVEjunk";                   // something to skip, with an odd size
+    AddNumber(w, 1, 4);
+    AddNumber(w, 0, 2);
+    w += "fmt ";
+    AddNumber(w, 16, 4);
+    AddNumber(w, 1, 2);
+    AddNumber(w, channels, 2);
+    AddNumber(w, frequency, 4);
+    AddNumber(w, frequency * channels * 2, 4);
+    AddNumber(w, channels * 2, 2);
+    AddNumber(w, 16, 2);
+    w += "data";
+    AddNumber(w, bytes, 4);
+    countup<i> 0..length * channels - 1 { AddNumber(w, wave(i), 2); };
+    Put(name, w);
+};
+
+void Left(string &what, i32 i, f32 wanted) { Near(string.format("{}, left {}", what, i), gSounds.out[i * 2], wanted); };
+void Right(string &what, i32 i, f32 wanted) { Near(string.format("{}, right {}", what, i), gSounds.out[i * 2 + 1], wanted); };
+void Silent(string &what)
+{
+    gSounds.Mix();
+    bool silent = true;
+    iterate<i, v> gSounds.out { if (v != 0.0) { silent = false; }; };
+    check(what + " is silent", silent && gSounds.playing.size() == 0);
+};
+
+void testFiles()
+{
+    PutWav("half.wav", 1, 48000, 2000, [] (i32 i) { return 16384; });
+    PutWav("quarter.wav", 1, 48000, 100000, [] (i32 i) { return 8192; });
+    PutWav("ramp.wav", 1, 24000, 3000, [] (i32 i) { return i * 8; });
+    PutWav("sides.wav", 2, 48000, 1500, [] (i32 i) { if (i % 2 == 0) { return 16384; }; return -8192; });
+    PutWav("one.wav", 1, 48000, 1, [] (i32 i) { return 32767; });
+    PutWav("tap.wav", 1, 48000, 10, [] (i32 i) { return 16384; });
+    Put("text.wav", "this isn't a sound");
+    Put("empty.wav", "RIFF    WAVE");
+    Sound &ramp := GetSound("ramp");
+    gAssets.Wait();
+    check("ramp", ramp.IsLoaded() && ramp.channels == 1 && ramp.frequency == 24000 && ramp.Length() == 3000 && ramp.samples[2999] == 23992);
+    gAssets.Release(ramp);
+    gFileManager.DeleteFile("src:ramp.wav");
+    ramp := GetSound("ramp");
+    gAssets.Wait();
+    check("ramp from data", ramp.IsLoaded() && ramp.frequency == 24000 && ramp.samples[2999] == 23992);
+    gAssets.Release(ramp);
+    Sound &text := GetSound("text");
+    gAssets.Wait();                                              // so that the errors are always in this order
+    Sound &empty := GetSound("empty");
+    gAssets.Wait();
+    Sound &none := GetSound("none");
+    gAssets.Wait();
+    check("not sounds", text.info.HasFailed() && empty.info.HasFailed() && none.info.HasFailed());
+    gAssets.Release(text);
+    gAssets.Release(empty);
+    gAssets.Release(none);
+};
+
+void Mistake(string &name, string &text)
+{
+    Put(name + ".shad", text);
+    check(name, !gSounds.Load(name) && gSounds.events.size() == 0 && gSounds.mixers.size() == 0);
+};
+void testList()
+{
+    check("no list", !gSounds.Load("nothing"));
+    Mistake("not_a_mixer", "sound: half\n");
+    Mistake("bad_mixer", "mixer: a\n\tloudness: 1\n");
+    Mistake("bad_sound", "mixer: a\n\tsound: half\n\t\tspeed: 1\n");
+    Mistake("two_sounds", "mixer: a\n\tsound: half\nmixer: b\n\tsound: half\n");
+    Mistake("bad_reverb", "reverb: a\n\techo: 1\n");
+    Mistake("long_reverb", "reverb: a\n\tduration: 1000\n");
+
+    Put("list.shad", "reverb: cave\n\tduration: 1\n\techoCount: 3\n\techoVolumeDecay: 0.5\n\techoTime: 0.05\nreverb: hall\n\tduration: 0.2\n\techoCount: 9\n\techoVolumeDecay: 0.5\n\techoTime: 0.125\nmixer: sound\n\tvolume: 1\n\tsound: half\n\tsound: quarter\n\tsound: ramp\n\tsound: sides\n\tsound: one\n\tsound: tap\n\tsound: quiet\n\t\tvariations: half\n\t\tvolume: 0.25\n\tsound: high\n\t\tvariations: ramp\n\t\tpitch: 2\n\tsound: some\n\t\tvariations: half, quarter, sides\n\t\tvolume: 0.5, 1\n\t\tpitch: 1, 1.5\n\tsound: lost\n\t\tvariations: none\nmixer: music\n\tvolume: 0.5\n\tsound: tune\n\t\tvariations: quarter\n");
+    check("list", gSounds.Load("list") && gSounds.events.size() == 11 && gSounds.reverbs.size() == 2 && gSounds.mixers.size() == 2);
+    gAssets.Wait();
+    check("no sound", gSounds.Play("nobody") == 0);
+    check("no mixer", !gSounds.SetMixerVolume("nobody", 1.0) && !gSounds.SetMixerReverb("sound", "nobody"));
+    Silent("nothing");
+};
+
+void testPlaying()
+{
+    i32 half = gSounds.Play("half");
+    check("playing", half > 0 && gSounds.IsPlaying(half));
+    gSounds.Mix();
+    Left("half", 0, 0.5);
+    Right("half", 1023, 0.5);
+    gSounds.Mix();
+    Left("half", 975, 0.5);
+    Left("half", 976, 0.0);
+    check("finished", !gSounds.IsPlaying(half));
+    gSounds.StopSound(half);                                     // nothing happens
+    gSounds.SetVolume(half, 1.0);
+    Silent("after half");
+
+    gSounds.Play("ramp");                                        // at half the mixer's frequency, so every other one is in between
+    gSounds.Mix();
+    Left("ramp", 2, 8.0 / 32768.0);
+    Left("ramp", 1023, 511.5 * 8.0 / 32768.0);
+    gSounds.Mix();
+    Left("ramp goes on", 0, 512.0 * 8.0 / 32768.0);
+    gSounds.StopAllSounds();
+    gSounds.Mix();
+    Silent("after ramp");
+    gSounds.Play("high");
+    gSounds.Mix();
+    Left("high", 1000, 1000.0 * 8.0 / 32768.0);
+    gSounds.StopAllSounds();
+    gSounds.Mix();
+
+    gSounds.Play("sides");
+    gSounds.Play("quiet");
+    gSounds.Mix();
+    Left("two at once", 500, 0.625);
+    Right("two at once", 500, -0.125);
+    gSounds.StopAllSounds();
+    gSounds.Mix();
+    countup<i> 1..4 { gSounds.Play("half"); };
+    gSounds.Mix();
+    Left("too loud", 500, 1.0);
+    gSounds.StopAllSounds();
+    gSounds.Mix();
+
+    i32 one = gSounds.PlayWith("one", { 0.5, 3.7, true, false });                            // a loop of one
+    gSounds.Mix();
+    gSounds.Mix();
+    Left("one", 1023, 0.5);
+    gSounds.StopSound(one);
+    gSounds.Mix();
+    i32 loop = gSounds.PlayWith("ramp", { 1.0, 2.0, true, false });
+    countup<i> 1..3 { gSounds.Mix(); };
+    Left("round again", 3000 - 2048 + 10, 10.0 * 8.0 / 32768.0);
+    Left("into the start", 3000 - 2048 - 1, 2999.0 * 8.0 / 32768.0);
+    gSounds.SetPitch(loop, 0.0);                                 // it stays where it is
+    gSounds.Mix();
+    Left("still", 0, 72.0 * 8.0 / 32768.0);
+    Left("still", 1023, 72.0 * 8.0 / 32768.0);
+    gSounds.StopSound(loop);
+    gSounds.Mix();
+
+    gSounds.PlayWith("lost", { 1.0, 1.0, true, false });         // its file isn't there, so it ends
+    Silent("a lost sound");
+
+    i32 different = 0;
+    f32 first = 0.0;
+    countup<i> 1..40
+    {
+        gSounds.Play("some");
+        SoundPlaying &p := gSounds.playing[0];
+        check("picked", p.baseVolume >= 0.5 && p.baseVolume <= 1.0 && p.basePitch >= 1.0 && p.basePitch <= 1.5);
+        gSounds.Mix();
+        if (i == 1) { first = gSounds.out[0]; };
+        if (AbsF32(first - gSounds.out[0]) > 0.001) { different += 1; };
+        gSounds.StopAllSounds();
+        gSounds.Mix();
+    };
+    check("variations", different > 10);
+};
+
+void testChanges()
+{
+    i32 tune = gSounds.Play("tune");
+    gSounds.Mix();
+    Left("mixer", 10, 0.125);
+    gSounds.SetMixerVolume("music", 1.0);
+    gSounds.Mix();                                               // it moves there over a block
+    Left("louder", 0, 0.125);
+    Left("louder", 512, 0.1875);
+    gSounds.Mix();
+    Left("louder", 0, 0.25);
+    gSounds.SetVolume(tune, 2.0);
+    gSounds.Mix();
+    gSounds.Mix();
+    Left("twice", 0, 0.5);
+    gSounds.Pause(tune);
+    gSounds.Mix();
+    Left("fading", 512, 0.25);
+    f64 at = gSounds.playing[0].at;
+    gSounds.Mix();
+    Left("paused", 0, 0.0);
+    check("it waits", gSounds.IsPlaying(tune) && gSounds.playing[0].at == at);
+    gSounds.Resume(tune);
+    gSounds.Mix();
+    Left("fading in", 512, 0.25);
+    gSounds.StopSound(tune);
+    check("stopped", !gSounds.IsPlaying(tune));
+    gSounds.Mix();
+    Left("fading out", 512, 0.25);
+    Silent("stopped");
+    tune = gSounds.PlayWith("tune", { 1.0, 1.0, false, true });
+    gSounds.Mix();
+    Left("starts paused", 500, 0.0);
+    gSounds.Resume(tune);
+    gSounds.Mix();
+    Left("then starts", 0, 0.25);
+    gSounds.StopAllSounds();
+    gSounds.Mix();
+    gSounds.PlayWith("tune", { 1.0, 1.0, false, true });
+    gSounds.StopAllSounds();
+    Silent("stopped before it started");
+};
+
+void testReverb()
+{
+    check("cave", gSounds.SetMixerReverb("sound", "cave") && gSounds.SetMixerReverb("sound", "cave"));
+    gSounds.Play("tap");                                         // 10 moments, again after 2400, 4800 and 7200
+    gSounds.Play("tune");                                        // not in this mixer
+    gSounds.Mix();
+    Left("tap", 9, 0.75);
+    Left("past it", 10, 0.25);
+    gSounds.StopAllSounds();
+    gSounds.Mix();
+    gSounds.Mix();
+    Left("before", 351, 0.0);
+    Left("echo", 352, 0.25);
+    Right("echo", 361, 0.25);
+    Left("after", 362, 0.0);
+    gSounds.Mix();
+    gSounds.Mix();
+    Left("second", 704, 0.125);
+    gSounds.Mix();
+    gSounds.Mix();
+    Left("before the third", 1023, 0.0);
+    gSounds.Mix();
+    Left("third", 32, 0.0625);
+    countup<i> 1..60 { gSounds.Mix(); };                         // more than once round the echoes
+    Silent("after the echoes");
+    gSounds.Play("tap");
+    gSounds.Mix();
+    gSounds.ClearMixerReverb("sound");
+    countup<i> 1..3 { Silent("without reverb"); };
+    gSounds.SetMixerReverb("sound", "hall");                     // it only lasts for one of its nine echoes
+    gSounds.Play("tap");
+    countup<i> 0..20
+    {
+        gSounds.Mix();
+        bool heard = false;
+        iterate<k, v> gSounds.out { heard = heard || v != 0.0; };
+        check(string.format("hall {}", i), heard == (i == 0 || i == 5));
+    };
+    gSounds.ClearMixerReverb("sound");
+};
+
+void testReload()
+{
+    i32 half = gSounds.PlayWith("half", { 1.0, 1.0, true, false });
+    gSounds.Mix();
+    sleep_ms(1100);                                              // file times are in whole seconds
+    PutWav("half.wav", 2, 48000, 5, [] (i32 i) { return -8192; });
+    countup<i> 1..2 { gAssets.Refresh(); gAssets.Wait(); };
+    gAssets.Update();
+    gSounds.Mix();
+    Left("reloaded", 1000, -0.25);
+    gSounds.StopSound(half);
+    gSounds.Mix();
+    Silent("reloaded");
+};
+
+void testThread()
+{
+    gSounds.Start();
+    i32 quarter = gSounds.PlayWith("quarter", { 0.0, 8.0, false, false });                   // a quarter of a second
+    i32 loop = gSounds.PlayWith("quarter", { 0.0, 1.0, true, false });
+    i64 start = timer_now();
+    while (gSounds.IsPlaying(quarter) && SecondsSince(start) < 5.0) { sleep_ms(1); };
+    f64 took = SecondsSince(start);
+    check("the thread plays", took > 0.1 && took < 4.0);
+    check("still going", gSounds.IsPlaying(loop));
+    check("load while playing", gSounds.Load("list") && !gSounds.IsPlaying(loop));
+    gAssets.Wait();                                              // for its error to come first
+    gSounds.Play("none of them");
+    gSounds.Stop();
+};
+
+void EmptyFolder(string &folder)
+{
+    PlatformMakeFolder(folder);
+    dir d;
+    dir_open(folder, d);
+    string entry;
+    dir_entry_type type;
+    array<string> found;
+    while (dir_getnext(d, entry, type) == file_error_code.Success) { if (type == dir_entry_type.File) { found.append(folder + "/" + entry); }; };
+    dir_close(d);
+    iterate<i, path&> found { file_erase(path); };
+};
+
+void test()
+{
+    gLogFilters = { "nothing" };
+    PlatformMakeFolder("build/test_sounds");
+    EmptyFolder("build/test_sounds/src");
+    EmptyFolder("build/test_sounds/data");
+    gFileManager.MountFolder("src", "build/test_sounds/src", 1);
+    gFileManager.MountFolder("data", "build/test_sounds/data", 0);
+    gAssets.Start();
+    testFiles();
+    testList();
+    testPlaying();
+    testChanges();
+    testReverb();
+    testReload();
+    testThread();
+    check("all gone", gAssets.assets.size() == 0);
+    gAssets.Stop();
+    gFileManager.UnmountAll();
+    gLogFilters.free();
+    gLogger.early.free();
+};
+
+i32 main()
+{
+    i32 before = heapAllocations();
+    test();
+    print("{} failed, {} leaked\n", gFailed, heapAllocations() - before);
+    return gFailed;
+};

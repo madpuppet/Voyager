@@ -1,0 +1,17 @@
+ERROR: src:text.wav isn't a .wav file
+ERROR: src:empty.wav has no sound in it
+ERROR: there's no Sound called none: it needs a .wav file
+ERROR: there's no ShadBin called nothing: it needs a .shad file
+ERROR: not_a_mixer.shad: 'sound' isn't a mixer or a reverb
+ERROR: bad_mixer.shad: a mixer has no 'loudness'
+ERROR: bad_sound.shad: a sound has no 'speed'
+ERROR: two_sounds.shad: there can't be a sound called 'half', or there are two
+ERROR: bad_reverb.shad: a reverb has no 'echo'
+ERROR: long_reverb.shad: the reverb a needs a duration up to 60 and an echoTime from 0
+ERROR: there's no Sound called none: it needs a .wav file
+ERROR: there's no sound called nobody
+ERROR: there's no mixer called nobody
+ERROR: there's no mixer called sound or no reverb called nobody
+ERROR: there's no Sound called none: it needs a .wav file
+ERROR: there's no sound called none of them
+0 failed, 0 leaked

@@ -1,0 +1,20 @@
+ERROR: mistake.ui: there's no aspect called 'Wide'
+ERROR: mistake.ui: there's no kind of node called 'UINode_Button'
+ERROR: mistake.ui: the UINode_Image n has no 'string'
+ERROR: mistake.ui: the UINode n has no 'color'
+ERROR: mistake.ui: n's transform has no 'turn'
+ERROR: mistake.ui: the UINode p has no 'font'
+ERROR: mistake.ui: the animation a has no 'length'
+ERROR: mistake.ui: the animation a has no duration
+ERROR: mistake.ui: the animation a can't change 'n,offsetMin,x'
+ERROR: mistake.ui: the animation a can't change 'n,color,x'
+ERROR: mistake.ui: the animation a can't change 'n,transform,scale'
+ERROR: mistake.ui: the animation a can't change 'n'
+ERROR: mistake.ui: a curve can't be 'Curvy, Linear'
+ERROR: mistake.ui: a curve has to end after it starts
+ERROR: hud has no animation called nothing
+ERROR: hud has no node called nobody
+ERROR: hud has no animation called round
+ERROR: hud.ui: there's no kind of node called 'UINode_Wrong'
+ERROR: hud has no animation called nothing
+0 validation problems, 0 failed, 0 leaked

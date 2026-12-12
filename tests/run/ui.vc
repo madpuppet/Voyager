@@ -1,0 +1,399 @@
+// UI files: where nodes go in windows of different shapes, animations, the mouse, kinds of node of the program's own, mistakes,
+// and changes to a file while it's in use. The errors it prints are the ones it expects. The Vulkan validation layer has to have
+// nothing to say, if it's installed.
+import "assets/assets.vc";
+import "render/render_scene.vc";
+
+i32 gFailed;
+void check(string &what, bool ok) { if (!ok) { print("FAILED: {}\n", what); gFailed += 1; }; };
+void Near(string &what, f32 got, f32 wanted) { check(string.format("{}: got {:.3f}, not {:.3f}", what, got, wanted), AbsF32(got - wanted) < 0.01); };
+
+struct UBO_Flat { vec4 color; };
+Screenshot gShot;
+UI &gHud;
+View gView;
+Material &gWhite;
+string gCalls;
+
+void Put(string &name, string &text) { check("write " + name, gFileManager.SaveFile("src:" + name, text)); };
+void SetWindow(i32 width, i32 height) { gWindow.width.store(width); gWindow.height.store(height); };                              // as if it were that size
+
+void Frame()
+{
+    gView.orthoRect = gHud.Area();
+    if (!gFrames.Begin()) { check("begin", false); return; };
+    gRenderScenes.Draw();
+    check("capture", gFrames.EndAndCapture(gShot));
+};
+void Seen(string &what, i32 x, i32 y, i32 r, i32 g, i32 b)       // from the bottom left
+{
+    rawptr pixel := gShot.pixels[((gShot.height - 1 - y) * gShot.width + x) * 4];
+    array<u8, 4> &got := pixel;
+    bool same = AbsI32(cast<i32>(got[0]) - r) <= 2 && AbsI32(cast<i32>(got[1]) - g) <= 2 && AbsI32(cast<i32>(got[2]) - b) <= 2;
+    check(string.format("{} at {} {}: got {} {} {}, not {} {} {}", what, x, y, got[0], got[1], got[2], r, g, b), same);
+};
+
+struct Bar : UIPart                    // a kind of node of the program's own
+{
+    f32 full = 1.0;
+    i32 steps;
+    bool on = true;
+    UITransform more;
+    Material &material;
+
+    bool Parse(ShadNode &line) { if (line.IsName("full")) { full = line.F32(0); return true; }; return false; };
+    void Write(BinaryWriter &writer) { writer.WriteF32(full); };
+    void Read(BinaryReader &reader) { full = reader.ReadF32(); };
+    void AskFor(Asset ui) { material := GetMaterial("flat"); gAssets.WaitFor(ui, material); };
+    void Draw(DrawList &list, UIPlace &place)
+    {
+        rect r = place.area;
+        r.w *= full;
+        list.UseMaterial(material);
+        list.AddQuad(r, 0.0, 0xFFFFFF00);
+    };
+    void Free() { gAssets.Release(material); };
+};
+
+string gCurve = "\t\tenvelope:\n\t\t\tbezier: Linear, Linear, 0, 1, 0, 0, 0, ";
+void WriteFiles()
+{
+    Put("ortho.shader", "UBO_Flat Material;\nVS_IN Vertex_p3f_t2f_c4b\nVS_TO_FS vec4 tint\nFS_OUT vec4 outColor\nVERTEX_SHADER_CODE\nvoid main() { gl_Position = View.ortho * Model.model * vec4(pos, 1.0); tint = color; }\nFRAGMENT_SHADER_CODE\nvoid main() { outColor = tint * Material.color; }\n");
+    Put("flat.material", "renderpass: ui\n\tshader: ortho\n\tubo: UBO_Flat\n\t\tcolor: 1, 1, 1, 1\n");
+    Put("letters_page0.material", "renderpass: ui\n\tshader: ortho\n\tubo: UBO_Flat\n\t\tcolor: 1, 1, 1, 1\n");
+    Put("letters.fnt", "font: letters\n\tpages: 1\n\tfontSize: 10\n\tchars: 1\n\t\tchar: 65\n\t\t\tsize: 10,10\n\t\t\tadvance: 10\n");
+    Put("hud.ui", "aspect: Free\nscale: 1\nUINode_Image: back\n\tanchor: 0,0,0.5,0.5\n\toffset: 4,4,0,0\n\tcolor: 1,0,0,1\n\tmaterial: flat\n\tchildren:\n\t\tUINode_Text: score\n\t\t\tanchor: 0.5,0.5,0.5,0.5\n\t\t\tfont: letters\n\t\t\tfontsize: 10\n\t\t\tstring: A\n\t\t\tcolor: 0,0,1,1\nUINode: top\n\tanchor: 0,1,1,1\n\toffset: 0,0,0,-20\n\tchildren:\n\t\tUINode_Bar: energy\n\t\t\tfull: 0.5\n\t\t\tanchor: 0.25,0,0.75,1\n" +
+        "UIAnimation: slide\n\tduration: 2\n\tspeed: 2\n\ttrack: back,transform,translate,x\n\t\tevalType: Spline\n\t\tenvelope:\n\t\t\tbezier: Linear, Linear, 0, 2, 0, 0, 0, 20\n\ttrack: back,color,y\n\t\tenvelope:\n\t\t\tbezier: Step, Linear, 0, 2, 0, 0, 0, 1\n" +
+        "UIAnimation: round\n\tisLooping: true\n\tduration: 1\n\ttrack: energy,full\n" + gCurve + "1\n\ttrack: energy,steps\n" + gCurve + "10\n\ttrack: energy,on\n\t\tenvelope:\n\t\t\tbezier: Step, Linear, 0, 1, 1, 0, 0, 0\n\ttrack: energy,more,pivot,y\n" + gCurve + "4\n");
+};
+
+void Mistake(string &why, string &text)
+{
+    Put("mistake.ui", text);
+    UI &ui := GetUI("mistake");
+    gAssets.Wait();
+    check(why, ui.info.HasFailed());
+    ui.Update(0.1);                    // nothing happens
+    ui.Draw(gDraw);
+    ui.PlayAnim("a");
+    check(why + " has nothing", !ui.FindNode("n").valid && !ui.SetText("n", "a") && gDraw.vertices.size() == 0);
+    gAssets.Release(ui);
+};
+void testMistakes()
+{
+    Mistake("aspect", "aspect: Wide\n");
+    Mistake("kind", "UINode_Button: n\n");
+    Mistake("field", "UINode_Image: n\n\tstring: A\n\tmaterial: flat\n");
+    Mistake("plain", "UINode: n\n\tcolor: 1,1,1,1\n");
+    Mistake("transform", "UINode: n\n\ttransform:\n\t\tturn: 1\n");
+    Mistake("deep", "UINode: n\n\tchildren:\n\t\tUINode_Image: o\n\t\t\tchildren:\n\t\t\t\tUINode: p\n\t\t\t\t\tfont: a\n");
+    Mistake("animation", "UIAnimation: a\n\tlength: 1\n");
+    Mistake("no duration", "UIAnimation: a\n");
+    Mistake("no node", "UIAnimation: a\n\tduration: 1\n\ttrack: n,offsetMin,x\n");
+    Mistake("no field", "UINode: n\nUIAnimation: a\n\tduration: 1\n\ttrack: n,color,x\n");
+    Mistake("not a number", "UINode: n\nUIAnimation: a\n\tduration: 1\n\ttrack: n,transform,scale\n");
+    Mistake("only a node", "UINode: n\nUIAnimation: a\n\tduration: 1\n\ttrack: n\n");
+    Mistake("curve", "UINode: n\nUIAnimation: a\n\tduration: 1\n\ttrack: n,offsetMin,x\n\t\tenvelope:\n\t\t\tbezier: Curvy, Linear, 0, 1, 0, 0, 0, 1\n");
+    Mistake("backwards", "UINode: n\nUIAnimation: a\n\tduration: 1\n\ttrack: n,offsetMin,x\n\t\tenvelope:\n\t\t\tbezier: Linear, Linear, 1, 1, 0, 0, 0, 1\n");
+};
+
+void CheckRect(string &what, rect got, f32 x, f32 y, f32 w, f32 h)
+{
+    Near(what + " x", got.x, x);
+    Near(what + " y", got.y, y);
+    Near(what + " w", got.w, w);
+    Near(what + " h", got.h, h);
+};
+void testPlaces()
+{
+    Put("places.ui", "aspect: Lock\nscale: 2\nUINode: middle\n\tanchor: 0.5,0.5,0.5,0.5\n\toffset: -100,50,100,-50\n\tchildren:\n\t\tUINode: corner\n\t\t\tanchor: 1,1,1,1\n\t\t\toffset: -10,-20,0,0\n\t\t\ttransform:\n\t\t\t\tpivot: 1,1\n\t\t\t\tscale: 3,3\n\ttransform:\n\t\tpivot: 0,0\n\t\trotate: 90\n\t\ttranslate: 5,0\n");
+    UI &ui := GetUI("places");
+    SetWindow(1920, 1080);
+    CheckRect("loading", ui.Area(), 0.0, 0.0, 1920.0, 1080.0);
+    gAssets.Wait();
+    SetWindow(3840, 1080);
+    CheckRect("wide", ui.Area(), -960.0, 0.0, 3840.0, 1080.0);
+    SetWindow(960, 1080);
+    CheckRect("tall", ui.Area(), 0.0, -540.0, 1920.0, 2160.0);
+    UIPlace root = ui.Root();
+    UIFound found;
+    check("found", ui.Find(ui.tree.nodes, root, "corner", found));
+    CheckRect("corner", found.place.area, 1140.0, 600.0, 20.0, 40.0);
+    // 3 times the size from its top right, then a quarter turn about the bottom left of what it's in, then 10 right
+    vec4 at = { 1140.0, 600.0, 0.0, 1.0 };
+    at = at * found.place.transform;
+    Near("turned x", at.x, 760.0 + 10.0 - (520.0 - 440.0));
+    Near("turned y", at.y, 440.0 + (1100.0 - 760.0));
+    ui.tree.aspect = UIAspect.LockWidth;
+    CheckRect("lock width", ui.Area(), 0.0, 0.0, 1920.0, 2160.0);
+    SetWindow(0, 0);                                                // minimised
+    ui.Update(0.1);
+    SetWindow(64, 64);
+    gAssets.Release(ui);
+};
+
+void testDrawing()
+{
+    gHud := GetUI("hud");
+    gWhite := GetMaterial("flat");
+    gAssets.Wait();
+    check("hud", gHud.IsLoaded() && gHud.FindNode("score").valid && !gHud.FindNode("scores").valid);
+    Frame();
+    Seen("back", 5, 5, 255, 0, 0);
+    Seen("beside it", 2, 5, 0, 0, 0);
+    Seen("its edge", 31, 31, 255, 0, 0);
+    Seen("past it", 33, 5, 0, 0, 0);
+    Seen("text", 18, 18, 0, 0, 255);                             // from 13 to 23
+    Seen("its shadow", 25, 15, 0, 0, 0);
+    Seen("bar", 17, 50, 0, 255, 255);                            // from 16 to 32, and 44 to 64
+    Seen("bar's end", 33, 50, 0, 0, 0);
+    Seen("under the bar", 17, 42, 0, 0, 0);
+    check("set text", gHud.SetText("score", "") && !gHud.SetText("back", "A") && !gHud.SetText("nobody", "A"));
+    Frame();
+    Seen("no text", 18, 18, 255, 0, 0);
+    gHud.SetText("score", "A");
+    UINode &back := gHud.FindNode("back");
+    back.hidden = true;
+    Frame();
+    Seen("hidden", 5, 5, 0, 0, 0);
+    Seen("and what's in it", 18, 18, 0, 0, 0);
+    back.hidden = false;
+    back.transform.scale = { 0.5, 0.5 };                         // about 18 18, text and all
+    Frame();
+    Seen("smaller", 10, 10, 0, 0, 0);
+    Seen("smaller", 12, 12, 255, 0, 0);
+    Seen("smaller text", 16, 16, 0, 0, 255);
+    Seen("beside smaller text", 14, 18, 255, 0, 0);
+    back.transform.scale = { 1.0, 1.0 };
+};
+
+void testAnimations()
+{
+    UIImage &back := gHud.FindNode("back").part;
+    UITransform &moved := gHud.FindNode("back").transform;
+    gHud.PlayAnim("slide");
+    check("playing", gHud.IsAnimPlaying("slide") && !gHud.IsAnimPlaying("round"));
+    gHud.Update(0.25);                                           // at twice the speed
+    Near("slide", moved.translate.x, 5.0);
+    Near("step", back.color.y, 0.0);
+    gHud.PlayAnim("slide");                                      // again from the start
+    check("only once", gHud.playing.size() == 1);
+    gHud.Update(0.1);
+    Near("slide again", moved.translate.x, 2.0);
+    gHud.Update(5.0);
+    Near("slid", moved.translate.x, 20.0);
+    Near("stepped", back.color.y, 1.0);
+    check("done", !gHud.IsAnimPlaying("slide"));
+    gHud.PlayAnim("slide");
+    gHud.Update(0.0);
+    Near("back at the start", moved.translate.x, 0.0);
+    gHud.StopAnim("slide", true);
+    Near("sent to the end", moved.translate.x, 20.0);
+    gHud.PlayAnim("slide");
+    gHud.Update(0.0);
+    gHud.StopAnim("slide", false);
+    gHud.StopAnim("slide", true);                                // it's not playing
+    Near("left there", moved.translate.x, 0.0);
+    gHud.PlayAnim("nothing");
+
+    Bar &bar := gHud.FindNode("energy").part;
+    gHud.PlayAnim("round");
+    gHud.PlayAnim("slide");
+    gHud.Update(3.25);
+    Near("round", bar.full, 0.25);
+    check("whole numbers", bar.steps == 2 && bar.on);
+    Near("part of a struct", bar.more.pivot.y, 1.0);
+    gHud.Update(0.5);
+    check("off", !bar.on && gHud.IsAnimPlaying("round"));
+    gHud.StopAllAnims(true);
+    Near("all the way", bar.full, 1.0);
+    check("none", gHud.playing.size() == 0);
+    bar.full = 0.5;
+
+    i32 task = gRenderScenes.AddGraphicsTask("ui", [] ()
+    {
+        gDraw.UseMaterial(gWhite);
+        gHud.DrawAnim(gDraw, "slide", 0, gWhite, { 0.0, 0.0, 64.0, 64.0 });
+        gHud.DrawAnim(gDraw, "slide", 9, gWhite, { 0.0, 0.0, 64.0, 64.0 });
+        gHud.DrawAnim(gDraw, "nothing", 0, gWhite, { 0.0, 0.0, 64.0, 64.0 });
+    });
+    gHud.StopAllAnims(false);
+    Frame();
+    Seen("graph's back", 20, 50, 71, 71, 71);                    // 0x10 in linear light, and nothing blends here
+    Seen("graph's line", 32, 32, 255, 255, 0);
+    Seen("graph's start", 4, 12, 255, 255, 255);
+    gRenderScenes.RemoveTask(task);
+};
+
+void Mouse(f32 x, f32 y, UIMouse events) { gHud.SendMouse({ x, y }, events, KeyMod.None); };
+void Called(string &what, string &wanted)
+{
+    check(string.format("{}: got '{}', not '{}'", what, gCalls, wanted), StringSame(gCalls, wanted));
+    gCalls.free();
+};
+void testMouse()
+{
+    UINode &back := gHud.FindNode("back");
+    back.transform.translate = { 0.0, 0.0 };
+    UIMouse all = cast<UIMouse>(255);
+    i32 a = gHud.AddMouseCallback("back", all, [] (UINode &node, UIMouse event, vec2 pos, KeyMod mod) { gCalls += string.format("{} {} {:.0f};", node.name, event, pos.x); });
+    i32 b = gHud.AddMouseCallback("energy", UIMouse.LeftRelease | UIMouse.RightPress, [] (UINode &node, UIMouse event, vec2 pos, KeyMod mod) { gCalls += string.format("bar {};", event); });
+    Mouse(2.0, 2.0, UIMouse.LeftPress | UIMouse.RightPress);
+    Called("outside", "");
+    Mouse(10.0, 10.0, UIMouse.None);
+    Called("in", "back Enter 10;");
+    Mouse(11.0, 10.0, UIMouse.LeftPress);
+    Called("press", "back LeftPress 11;");
+    Mouse(11.0, 10.0, UIMouse.None);
+    Called("held", "");
+    Mouse(50.0, 10.0, UIMouse.LeftRelease);
+    Called("out", "back Exit 50;back LeftRelease 50;bar LeftRelease;");
+    Mouse(30.0, 50.0, UIMouse.RightPress);
+    Called("bar", "bar RightPress;");
+    back.transform.translate = { 40.0, 0.0 };                    // the node goes to the mouse
+    Mouse(50.0, 10.0, UIMouse.None);
+    Called("moved", "back Enter 50;");
+    back.transform.translate = { 0.0, 0.0 };
+    back.transform.rotate = 45.0;
+    Mouse(5.0, 5.0, UIMouse.MiddlePress);                        // in its area, but not once that's turned
+    Called("turned", "back Exit 5;");
+    back.transform.scale = { 0.0, 0.0 };
+    Mouse(18.0, 18.0, UIMouse.MiddlePress);
+    Called("nothing left", "");
+    back.transform.scale = { 1.0, 1.0 };
+    back.transform.rotate = 0.0;
+
+    SetWindow(128, 64);                                             // 1920 goes across it
+    gHud.tree.aspect = UIAspect.LockWidth;
+    Mouse(63.0, 31.0, UIMouse.LeftPress);
+    Called("in its own units", "back Enter 945;back LeftPress 945;");
+    gHud.tree.aspect = UIAspect.Free;
+    SetWindow(64, 64);
+
+    gHud.RemoveMouseCallback(a);
+    gHud.RemoveMouseCallback(b);
+    gHud.AddMouseCallback("back", UIMouse.LeftPress, [] (UINode &node, UIMouse event, vec2 pos, KeyMod mod)                     // changes things itself
+    {
+        gCalls += "once;";
+        gHud.RemoveMouseCallback(gHud.handlers[0].id);
+        gHud.AddMouseCallback("score", UIMouse.LeftPress, [] (UINode &node, UIMouse event, vec2 pos, KeyMod mod) { gCalls += "score;"; });
+    });
+    Mouse(18.0, 18.0, UIMouse.LeftPress);
+    Called("once", "once;");
+    Mouse(10.0, 10.0, UIMouse.LeftPress);                        // score has no size, so it can't be pressed
+    Called("twice", "");
+    gHud.RemoveMouseCallback(gHud.handlers[0].id);
+    gHud.AddMouseCallback("nobody", UIMouse.LeftPress, [] (UINode &node, UIMouse event, vec2 pos, KeyMod mod) { });
+    gHud.RemoveMouseCallback(gHud.handlers[0].id);
+};
+
+void testReload()
+{
+    gHud.AddMouseCallback("back", UIMouse.LeftPress, [] (UINode &node, UIMouse event, vec2 pos, KeyMod mod) { gCalls += node.name; });
+    gHud.PlayAnim("slide");
+    gHud.PlayAnim("round");
+    sleep_ms(1100);                                              // file times are in whole seconds
+    Put("hud.ui", "UINode_Image: back\n\tanchor: 0,0,1,1\n\tcolor: 0,0,1,1\n\tmaterial: flat\nUIAnimation: slide\n\tduration: 1\n\ttrack: back,offsetMin,x\n" + gCurve + "32\n");
+    countup<i> 1..2 { gAssets.Refresh(); gAssets.Wait(); };
+    gAssets.Update();
+    gHud.Update(0.5);
+    check("what's gone has stopped", gHud.playing.size() == 1 && !gHud.FindNode("score").valid);
+    Frame();
+    Seen("changed", 40, 60, 0, 0, 255);
+    Seen("and it plays", 14, 60, 0, 0, 0);
+    Mouse(60.0, 60.0, UIMouse.LeftPress);
+    Called("still called", "back");
+    sleep_ms(1100);
+    Put("hud.ui", "UINode_Wrong: back\n");
+    countup<i> 1..2 { gAssets.Refresh(); gAssets.Wait(); };
+    gAssets.Update();
+    check("a mistake changes nothing", gHud.IsLoaded() && gHud.FindNode("back").valid);
+    gAssets.Release(gHud);
+
+    WriteFiles();
+    UI &first := GetUI("hud");
+    first.PlayAnim("slide");                                     // before it has loaded
+    first.PlayAnim("nothing");
+    first.AddMouseCallback("back", UIMouse.Enter, [] (UINode &node, UIMouse event, vec2 pos, KeyMod mod) { gCalls += "early"; });
+    gAssets.Wait();
+    first.Update(0.25);
+    Near("asked for early", first.FindNode("back").transform.translate.x, 5.0);
+    first.SendMouse({ 15.0, 10.0 }, UIMouse.None, KeyMod.None);
+    Called("early", "early");
+    gAssets.Release(first);
+
+    gFileManager.DeleteFile("src:hud.ui");                       // with "data:" alone
+    gHud := GetUI("hud");
+    gAssets.Wait();
+    check("from data", gHud.IsLoaded() && gHud.tree.animations.size() == 2);
+    Frame();
+    Seen("back from data", 5, 5, 255, 0, 0);
+    Seen("text from data", 18, 18, 0, 0, 255);
+    Seen("bar from data", 17, 50, 0, 255, 255);
+    Seen("bar's end from data", 33, 50, 0, 0, 0);
+    gHud.PlayAnim("slide");
+    gHud.Update(0.5);
+    Near("slide from data", gHud.FindNode("back").transform.translate.x, 10.0);
+};
+
+void EmptyFolder(string &folder)
+{
+    PlatformMakeFolder(folder);
+    dir d;
+    dir_open(folder, d);
+    string entry;
+    dir_entry_type type;
+    array<string> found;
+    while (dir_getnext(d, entry, type) == file_error_code.Success) { if (type == dir_entry_type.File) { found.append(folder + "/" + entry); }; };
+    dir_close(d);
+    iterate<i, path&> found { file_erase(path); };
+};
+
+void test()
+{
+    gValidation = true;
+    gVSync = false;
+    gLogFilters = { "nothing" };
+    gSettings.SetInt("windowWidth", 64);
+    gSettings.SetInt("windowHeight", 64);
+    check("window", gWindow.Open("ui test", true) && gGpu.Start() && gFrames.Start());
+    PlatformMakeFolder("build/test_ui");
+    EmptyFolder("build/test_ui/src");
+    EmptyFolder("build/test_ui/data");
+    gFileManager.MountFolder("src", "build/test_ui/src", 1);
+    gFileManager.MountFolder("data", "build/test_ui/data", 0);
+    gAssets.Start();
+    AddUIKind("UINode_Bar", [] () { Bar &bar := new Bar; UIPart part := bar; return part; });
+    check("scene", gRenderScenes.LoadText("pass: ui\n\tcolorAttachment: swapChainColor\n\t\tclear: 0 0 0 1\nscene: all\n\tpass: ui\n", "scene") && gRenderScenes.SetActiveScene("all"));
+    gRenderScenes.SetView("ui", gView);
+    gRenderScenes.AddGraphicsTask("ui", [] () { gHud.Draw(gDraw); });
+    WriteFiles();
+    testMistakes();
+    testPlaces();
+    testDrawing();
+    testAnimations();
+    testMouse();
+    testReload();
+    gAssets.Release(gHud);
+    gAssets.Release(gWhite);
+    gRenderScenes.Stop();
+    check("all gone", gAssets.assets.size() == 0);
+    gAssets.Stop();
+    gFileManager.UnmountAll();
+    gFrames.Stop();
+    gGpu.Stop();
+    gWindow.Close();
+    gUIKinds.free();
+    gShot.pixels.free();
+    gSettings.settings.free();
+    gLogFilters.free();
+    gLogger.early.free();
+};
+
+i32 main()
+{
+    i32 before = heapAllocations();
+    test();
+    print("{} validation problems, {} failed, {} leaked\n", gGpu.problems.load(), gFailed, heapAllocations() - before);
+    return gFailed;
+};

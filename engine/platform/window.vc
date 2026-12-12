@@ -52,7 +52,7 @@ struct Window
     // Opens it where the settings say. A hidden one is for tests.
     bool Open(string &title, bool hidden)
     {
-        if (!SDL_Init(SDL_InitFlags.video | SDL_InitFlags.joystick | SDL_InitFlags.audio)) { return Failed("SDL_Init"); };
+        if (!SDL_Init(SDL_InitFlags.video | SDL_InitFlags.joystick)) { return Failed("SDL_Init"); };
         fullscreen = gSettings.GetBool("fullscreen", false);
         SDL_WindowFlags flags = SDL_WindowFlags.vulkan | SDL_WindowFlags.resizable | SDL_WindowFlags.high_pixel_density |
             SDL_WindowFlags.hidden;
