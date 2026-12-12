@@ -1,0 +1,137 @@
+// Which squares of the land to draw: small ones near the camera, and bigger ones further off. Each is one of the four quarters
+// of a square twice its size, up to the whole world. Squares side by side are never more than one size apart.
+import "terrain_height.vc";
+
+i32 kTerrainWorld = 16384;             // its width
+i32 kTerrainGrid = 64;                 // quads across each square
+i32 kTerrainLevels = 9;
+
+enum TerrainCorner { NW, NE, SW, SE, Whole };                    // north is +z
+enum TerrainSide { North, East, South, West };
+
+struct TerrainNode
+{
+    vec2 min;                          // x and z
+    vec2 max;
+    f32 scale;                         // the width of one quad
+    i32 level;                         // 0 for the whole world
+    i64 id;                            // the same for the same square every time: its level, then 2 bits for each corner on the way to it
+    TerrainCorner corner = TerrainCorner.Whole;
+    i32 parent = -1;                   // in TerrainTree.nodes
+    i32 children = -1;                 // the first of its four, in TerrainCorner's order
+    i32 stitches;                      // a bit for each TerrainSide that has a bigger square beyond it
+    i32 image = -1;                    // for Terrain
+};
+
+struct TerrainTree
+{
+    array<TerrainNode> nodes;          // the first is the whole world
+    array<i32> leaves;                 // the squares to draw, in nodes
+
+    void Update(vec3 camera)
+    {
+        f32 high = camera.y - TerrainHeight(camera.xz());
+        i32 fewer = 1;                                           // levels, from high up
+        if (high > 16.0) { fewer = ClampI32(cast<i32>(logf(high / 16.0)), 1, 6); };
+        TerrainNode world;
+        world.max = { cast<f32>(kTerrainWorld), cast<f32>(kTerrainWorld) };
+        world.scale = cast<f32>(kTerrainWorld) / cast<f32>(kTerrainGrid);
+        nodes.clear();
+        nodes.append(world);
+        SplitNear(0, camera.xz(), kTerrainLevels - fewer);
+        FindLeaves();
+        Balance();
+        FindLeaves();
+        iterate<i, leaf> leaves { nodes[leaf].stitches = FindStitches(leaf); };
+    };
+
+    // The square beyond one side of this one, which can be bigger, or split into smaller ones. -1 past the edge of the world.
+    i32 Neighbour(i32 node, TerrainSide side)
+    {
+        if (nodes[node].parent < 0) { return -1; };
+        i32 parent = nodes[node].parent;
+        i32 corner = cast<i32>(nodes[node].corner);              // bit 0 is east, and bit 1 is south
+        i32 flip = 1;
+        bool inside = corner % 2 == 0;                           // whether what's beyond it has the same parent
+        if (side == TerrainSide.North || side == TerrainSide.South) { flip = 2; inside = corner < 2; };
+        if (side == TerrainSide.North || side == TerrainSide.West) { inside = !inside; };
+        if (inside) { return nodes[parent].children + (corner ^ flip); };
+        i32 beyond = Neighbour(parent, side);
+        if (beyond < 0 || nodes[beyond].children < 0) { return beyond; };
+        return nodes[beyond].children + (corner ^ flip);
+    };
+
+    // ------------------------------------------------------------------ the rest is for the functions above
+
+    void SplitNear(i32 node, vec2 camera, i32 deepest)           // until the squares within 32 of the camera are the smallest
+    {
+        TerrainNode n = nodes[node];                             // a copy, as splitting moves them
+        vec2 nearest = camera.min(n.max).max(n.min) - camera;
+        if (n.level >= deepest || nearest.dot(nearest) > 1024.0) { return; };
+        Split(node);
+        i32 first = nodes[node].children;
+        countup<i> 0..3 { SplitNear(first + i, camera, deepest); };
+    };
+
+    void Split(i32 node)
+    {
+        nodes[node].children = nodes.size();
+        TerrainNode from = nodes[node];
+        vec2 middle = (from.min + from.max) * 0.5;
+        countup<i> 0..3
+        {
+            TerrainNode n;
+            n.corner = cast<TerrainCorner>(i);
+            n.min = from.min;
+            n.max = from.max;
+            if (i % 2 == 0) { n.max.x = middle.x; } else { n.min.x = middle.x; };
+            if (i < 2) { n.min.y = middle.y; } else { n.max.y = middle.y; };
+            n.scale = from.scale * 0.5;
+            n.level = from.level + 1;
+            n.id = ((from.id | (cast<i64>(i) << cast<u8>(n.level * 2))) & 0xFFFFFFF) | (cast<i64>(n.level) << 28);
+            n.parent = node;
+            nodes.append(n);
+        };
+    };
+
+    void FindLeaves() { leaves.clear(); AddLeaves(0); };
+    void AddLeaves(i32 node)
+    {
+        i32 first = nodes[node].children;
+        if (first < 0) { leaves.append(node); return; };
+        countup<i> 0..3 { AddLeaves(first + i); };
+    };
+
+    void Balance()                     // splits squares that are next to ones less than half their size. It uses up `leaves`
+    {
+        while (leaves.size() > 0)
+        {
+            i32 leaf = leaves[leaves.size() - 1];
+            leaves.remove(leaves.size() - 1);
+            bool again = true;
+            while (again)
+            {
+                again = false;
+                countup<s> 0..3
+                {
+                    i32 beyond = Neighbour(leaf, cast<TerrainSide>(s));
+                    if (beyond < 0 || nodes[beyond].children >= 0 || nodes[leaf].level - nodes[beyond].level < 2) { continue; };
+                    Split(beyond);
+                    countup<i> 0..3 { leaves.append(nodes[beyond].children + i); };
+                    again = true;
+                };
+            };
+        };
+    };
+
+    i32 FindStitches(i32 leaf)
+    {
+        i32 found;
+        countup<s> 0..3
+        {
+            i32 beyond = Neighbour(leaf, cast<TerrainSide>(s));
+            if (beyond >= 0 && nodes[beyond].level < nodes[leaf].level) { found |= 1 << cast<u8>(s); };
+        };
+        return found;
+    };
+};

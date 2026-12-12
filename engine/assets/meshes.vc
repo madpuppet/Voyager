@@ -4,6 +4,8 @@ import "obj.vc";
 import "gfx/frames.vc";
 import "gfx/geometry.vc";
 
+struct MeshPart { i32 first; i32 count; };                       // in its indices
+
 struct StaticMesh : Asset
 {
     AssetInfo info;
@@ -26,7 +28,10 @@ struct StaticMesh : Asset
     };
 
     // Draws it once for each of these, with another material, or with its own if that's nullptr.
-    bool DrawInstances(i32 pass, array<UBO_Model> &models, Material &other)
+    bool DrawInstances(i32 pass, array<UBO_Model> &models, Material &other) { array<MeshPart> all; return DrawParts(pass, models, all, other); };
+
+    // The same, but only a part of it for each. Those that `parts` hasn't enough for are drawn whole.
+    bool DrawParts(i32 pass, array<UBO_Model> &models, array<MeshPart> &parts, Material &other)
     {
         Material &used := material;
         if (other.valid) { used := other; };
@@ -36,7 +41,9 @@ struct StaticMesh : Asset
         {
             pointer p := m;
             gBindings.SetUniforms(UniformSlot.Model, p);
-            gFrames.DrawIndexed(0, geometry.indexCount);
+            MeshPart part = { 0, geometry.indexCount };
+            if (i < parts.size()) { part = parts[i]; };
+            gFrames.DrawIndexed(part.first, part.count);
         };
         return true;
     };

@@ -1,0 +1,136 @@
+// The one mesh that every square of land is drawn with: a flat grid, which terrain.shader moves up and down. It has 16 sets of
+// triangles, one for each way its sides can be next to bigger squares. On those sides it skips every other point, so there's
+// nothing between them to see through.
+import "terrain_tree.vc";
+import "assets/meshes.vc";
+
+struct TerrainMesh
+{
+    array<Vertex_p3f_t2f_c4b> vertices;
+    array<u32> indices;
+    array<MeshPart> parts;             // by TerrainNode.stitches
+
+    void Build()
+    {
+        i32 last = kTerrainGrid - 1;
+        countup<z> 0..kTerrainGrid
+        {
+            countup<x> 0..kTerrainGrid
+            {
+                vec3 pos = { cast<f32>(x), 0.0, cast<f32>(z) };
+                vertices.append({ pos, pos.xz() / cast<f32>(kTerrainGrid), 0xFFFFFFFF });
+            };
+        };
+        countup<sides> 0..15
+        {
+            i32 first = indices.size();
+            countup<z> 1..last - 1
+            {
+                countup<x> 1..last - 1
+                {
+                    Add(x, z + 1, x + 1, z, x, z);
+                    Add(x + 1, z, x, z + 1, x + 1, z + 1);
+                };
+            };
+            if ((sides & 1) != 0) { NorthJoined(last); } else { North(last); };
+            if ((sides & 2) != 0) { EastJoined(last); } else { East(last); };
+            if ((sides & 4) != 0) { SouthJoined(last); } else { South(last); };
+            if ((sides & 8) != 0) { WestJoined(last); } else { West(last); };
+            parts.append({ first, indices.size() - first });
+        };
+    };
+
+    // ------------------------------------------------------------------ the rest is for the function above
+
+    void Add(i32 ax, i32 az, i32 bx, i32 bz, i32 cx, i32 cz)     // a triangle
+    {
+        i32 row = kTerrainGrid + 1;
+        indices.append(cast<u32>(ax + az * row));
+        indices.append(cast<u32>(bx + bz * row));
+        indices.append(cast<u32>(cx + cz * row));
+    };
+
+    void North(i32 last)               // with z across the side, from last to last + 1
+    {
+        i32 out = last + 1;
+        countup<x> 0..last
+        {
+            if (x < last) { Add(x + 1, out, x + 1, last, x, out); };
+            if (x > 0 && x < last) { Add(x + 1, last, x, last, x, out); };
+            if (x == last) { Add(x + 1, out, x, last, x, out); };
+        };
+    };
+    void NorthJoined(i32 last)
+    {
+        i32 out = last + 1;
+        countup<x> 0..last step 2
+        {
+            Add(x + 2, out, x + 1, last, x, out);
+            if (x >= last - 1) { continue; };
+            Add(x + 2, last, x + 1, last, x + 2, out);
+            Add(x + 3, last, x + 2, last, x + 2, out);
+        };
+    };
+
+    void East(i32 last)
+    {
+        i32 out = last + 1;
+        countup<z> 0..last
+        {
+            if (z < last) { Add(last, z + 1, out, z + 1, out, z); };
+            if (z > 0 && z < last) { Add(last, z + 1, out, z, last, z); };
+            if (z == last) { Add(out, z + 1, out, z, last, z); };
+        };
+    };
+    void EastJoined(i32 last)
+    {
+        i32 out = last + 1;
+        countup<z> 0..last step 2
+        {
+            Add(out, z + 2, out, z, last, z + 1);
+            if (z >= last - 1) { continue; };
+            Add(last, z + 1, last, z + 2, out, z + 2);
+            Add(last, z + 2, last, z + 3, out, z + 2);
+        };
+    };
+
+    void South(i32 last)               // from 0 to 1
+    {
+        countup<x> 0..last
+        {
+            if (x < last) { Add(x + 1, 1, x + 1, 0, x, 0); };
+            if (x > 0 && x < last) { Add(x, 1, x + 1, 1, x, 0); };
+            if (x == last) { Add(x, 1, x + 1, 0, x, 0); };
+        };
+    };
+    void SouthJoined(i32 last)
+    {
+        countup<x> 0..last step 2
+        {
+            Add(x + 1, 1, x + 2, 0, x, 0);
+            if (x >= last - 1) { continue; };
+            Add(x + 2, 0, x + 1, 1, x + 2, 1);
+            Add(x + 3, 1, x + 2, 0, x + 2, 1);
+        };
+    };
+
+    void West(i32 last)
+    {
+        countup<z> 0..last
+        {
+            if (z < last) { Add(0, z + 1, 1, z + 1, 0, z); };
+            if (z > 0 && z < last) { Add(1, z + 1, 1, z, 0, z); };
+            if (z == last) { Add(0, z + 1, 1, z, 0, z); };
+        };
+    };
+    void WestJoined(i32 last)
+    {
+        countup<z> 0..last step 2
+        {
+            Add(0, z + 2, 1, z + 1, 0, z);
+            if (z >= last - 1) { continue; };
+            Add(0, z + 2, 1, z + 2, 1, z + 1);
+            Add(1, z + 3, 1, z + 2, 0, z + 2);
+        };
+    };
+};

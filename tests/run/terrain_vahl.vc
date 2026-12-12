@@ -1,0 +1,52 @@
+// TrainDefense2's land has to match its C++ bit for bit: the .expected file is printed by its own code (tests\vahl).
+import "../../examples/traindefense2/terrain_mesh.vc";
+
+u32 Bits(f32 v) { rawptr p := v; u32 &bits := p; return bits; };
+u32 gHash;
+void StartHash() { gHash = 2166136261; };
+void Add(u32 v) { gHash = (gHash ^ v) * 16777619; };
+void AddF32(f32 v) { Add(Bits(v)); };
+
+i32 main()
+{
+    countup<z> -1..33
+    {
+        f32 down = cast<f32>(z) * 500.3;
+        StartHash();
+        countup<x> -5..165 { AddF32(TerrainHeight({ cast<f32>(x) * 100.7, down })); };
+        print("heights {} {:08x} {:08x}\n", z, Bits(TerrainHeight({ cast<f32>(z) * 480.1, down })), gHash);
+    };
+
+    TerrainMesh mesh;
+    mesh.Build();
+    StartHash();
+    iterate<i, v&> mesh.vertices { AddF32(v.pos.x); AddF32(v.pos.y); AddF32(v.pos.z); AddF32(v.texCoord.x); AddF32(v.texCoord.y); Add(v.color); };
+    print("{} vertices {:08x}\n", mesh.vertices.size(), gHash);
+    StartHash();
+    iterate<i, index> mesh.indices { Add(index); };
+    print("{} indices {:08x}\n", mesh.indices.size(), gHash);
+    iterate<i, part&> mesh.parts { print("part {} {} {}\n", i, part.first, part.count); };
+
+    TerrainTree tree;
+    array<f32, 8> above = { 2.0, 17.0, 50.0, 130.0, 400.0, 1000.0, 3000.0, 20000.0 };
+    countup<i> 0..399
+    {
+        vec2 at = { cast<f32>(i * 7919 % 17000) - 300.0, cast<f32>(i * 5417 % 17000) - 300.0 };
+        tree.Update({ at.x, TerrainHeight(at) + above[i % 8], at.y });
+        StartHash();
+        iterate<k, leaf> tree.leaves
+        {
+            TerrainNode &n := tree.nodes[leaf];
+            Add(cast<u32>(n.id));
+            Add(cast<u32>(n.level));
+            Add(cast<u32>(n.stitches));
+            AddF32(n.min.x);
+            AddF32(n.min.y);
+            AddF32(n.max.x);
+            AddF32(n.max.y);
+            AddF32(n.scale);
+        };
+        print("squares {}: {} {:08x}\n", i, tree.leaves.size(), gHash);
+    };
+    return 0;
+};

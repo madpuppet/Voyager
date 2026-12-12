@@ -3,9 +3,10 @@
 
 typedef SDL_Window : rawptr;
 typedef SDL_Joystick : rawptr;
+typedef SDL_Gamepad : rawptr;
 typedef SDL_AudioStream : rawptr;
 
-enum SDL_InitFlags : u32 { none = 0, audio = 0x10, video = 0x20, joystick = 0x200 };
+enum SDL_InitFlags : u32 { none = 0, audio = 0x10, video = 0x20, joystick = 0x200, gamepad = 0x2000 };
 
 enum SDL_WindowFlags : u64
 {
@@ -109,6 +110,11 @@ extern void SDL_CloseJoystick(SDL_Joystick joystick);
 extern u32 SDL_GetJoystickID(SDL_Joystick joystick);
 extern i16 SDL_GetJoystickAxis(SDL_Joystick joystick, i32 axis);
 extern bool SDL_GetJoystickButton(SDL_Joystick joystick, i32 button);
+extern bool SDL_IsGamepad(u32 id);
+extern SDL_Gamepad SDL_OpenGamepad(u32 id);
+extern void SDL_CloseGamepad(SDL_Gamepad gamepad);
+extern i16 SDL_GetGamepadAxis(SDL_Gamepad gamepad, i32 axis);
+extern bool SDL_GetGamepadButton(SDL_Gamepad gamepad, i32 button);
 
 extern rawptr SDL_Vulkan_GetInstanceExtensions(u32 &count);                                  // an array of C strings
 extern bool SDL_Vulkan_CreateSurface(SDL_Window window, rawptr instance, rawptr allocator, u64 &surface);

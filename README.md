@@ -4,7 +4,7 @@ A Vulkan game engine written in [VizC](https://github.com/madpuppet/VizC), porte
 
 * Windows comes first, but the engine stays portable: the window, input, audio and Vulkan surface go through SDL3, and
   operating system calls live in one folder per platform.
-* The first goal is to run TrainDefense2 on it.
+* TrainDefense2 runs on it: `examples\run.ps1 traindefense2`.
 
 ## Building
 
@@ -19,8 +19,9 @@ powershell -ExecutionPolicy Bypass -File tests\run_tests.ps1
 ```
 
 The tests build and run each `tests\run\*.vc` optimised and with `--debug`. The `_vahl` tests compare with the output of
-Vahl's own C++ code (the maths bit for bit); `tests\vahl\make_reference.ps1` remakes that output. The `triangle`, `quad`,
-`assets`, `render_scene` and `ui` tests draw in a hidden window and check the pixels, so they need a graphics card with Vulkan 1.3.
+Vahl's and TrainDefense2's own C++ code (the maths and the land bit for bit); `tests\vahl\make_reference.ps1` remakes that
+output. The `triangle`, `quad`, `assets`, `render_scene`, `ui` and `terrain` tests draw in a hidden window and check the
+pixels, so they need a graphics card with Vulkan 1.3.
 
 ## Layout
 
@@ -35,7 +36,7 @@ Vahl's own C++ code (the maths bit for bit); `tests\vahl\make_reference.ps1` rem
 | `engine/render` | what's in a frame: render scenes, views and drawing shapes |
 | `engine/sound` | playing and mixing sounds |
 | `engine/debug` | the console and the profiler |
-| `examples` | small programs: `examples\run.ps1 triangle`, `quad`, `model`, which draws a TrainDefense2 model, `scene`, which draws its render scene, or `ui`, which shows its UI and plays its sounds |
+| `examples` | small programs: `examples\run.ps1 triangle`, `quad`, `model`, which draws a TrainDefense2 model, `scene`, which draws its render scene, `ui`, which shows its UI and plays its sounds, or `traindefense2`, the game itself |
 | `native` | C code, which `tools\vizc.ps1` builds into a library when it changes: zlib 1.3.1 (its licence is in `zlib.h`) and stb_image 2.29 (public domain) |
 
 ## What's ported
@@ -226,6 +227,21 @@ gAssets.Release(room);
 * `.vatex`, `.vashdr` and `.vamat` files have changed, so keep Voyager's `"data:"` apart from Vahl's.
 * Left out until something needs them: the asset server, and choosing what a platform's compiled files are.
 
+### Coming from TrainDefense2
+
+`examples/traindefense2` is its `Application` and `Terrain`, using its own files. It draws the same picture as the C++ game, to
+the pixel, from where the camera starts.
+
+* `Terrain` is four files: `terrain_height.vc`, `terrain_tree.vc`, which picks the squares to draw, `terrain_mesh.vc` and
+  `terrain.vc`,   which draws them. Only the last needs a graphics card.
+* `TerrainHeight` uses the same height for the plains as the shaders. In the C++ it still had an older one (`* 64 + 64`, where the
+  shaders have `* 128 + 32`), so the height it gave wasn't the land's. `CalcHeight` was a second copy of it, and is gone.
+* Squares aren't limited to 1024, which nothing checked. If more than 256 are to be drawn, those left over aren't, where the C++
+  used one image for two of them.
+* The land is made again when its shader changes. From far outside the world it's still drawn, where the C++ drew it 64 wide.
+* The keyboard and mouse move the camera too. What the C++ had commented out (bees, particles, rooms and UI) is `show.extras=1`.
+* `StaticMesh.DrawParts` draws part of a mesh in each place.
+
 ### Coming from Vahl's PIL
 
 * `PIL` is split up: `gWindow`, `gGpu` and `gFrames`. `VKEY_A` is `Key.A`, `VKEY_1` is `Key.N1` and `VKEYMOD_CTRL` is `KeyMod.Ctrl`.
@@ -236,7 +252,8 @@ gAssets.Release(room);
 * A graphics card is chosen before built-in graphics; Vahl took the first device.
 * `KeyToAscii` follows the player's keyboard layout, instead of always a US one.
 * A window saved on a display that's gone opens where it can be seen.
-* Joysticks can be plugged in while the game runs.
+* Joysticks can be plugged in while the game runs. A gamepad's sticks, triggers and buttons have the same numbers whichever one
+  it is, those an Xbox controller had in Vahl. `gWindow.KeyHeld(key)` is for keys that are held down.
 * `gFrames.EndAndCapture` gives a frame's pixels.
 * Textures and samplers are numbers in two big arrays, as in Vahl, but one is written when it's made, not all of them every
   frame while the GPU reads them.

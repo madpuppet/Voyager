@@ -35,6 +35,7 @@ struct Window
 {
     SDL_Window window;
     SDL_Joystick joystick;
+    SDL_Gamepad gamepad;               // the same one, if SDL knows which of its sticks and buttons are which
     bool fullscreen;
     atomic<i32> width;                 // in pixels, for the render thread. 0 while there's nothing to draw on
     atomic<i32> height;
@@ -42,6 +43,7 @@ struct Window
     array<KeyboardHandler> keyboard;
     i32 nextHandler = 1;
     KeyMod modifiers;                  // held at the last key event
+    array<bool, 512> held;             // by Key
 
     vec2 mouse;                        // from the bottom left, in pixels
     MouseButton buttons;               // held
@@ -52,7 +54,7 @@ struct Window
     // Opens it where the settings say. A hidden one is for tests.
     bool Open(string &title, bool hidden)
     {
-        if (!SDL_Init(SDL_InitFlags.video | SDL_InitFlags.joystick)) { return Failed("SDL_Init"); };
+        if (!SDL_Init(SDL_InitFlags.video | SDL_InitFlags.joystick | SDL_InitFlags.gamepad)) { return Failed("SDL_Init"); };
         fullscreen = gSettings.GetBool("fullscreen", false);
         SDL_WindowFlags flags = SDL_WindowFlags.vulkan | SDL_WindowFlags.resizable | SDL_WindowFlags.high_pixel_density |
             SDL_WindowFlags.hidden;
@@ -70,7 +72,7 @@ struct Window
 
     void Close()
     {
-        if (joystick.valid) { SDL_CloseJoystick(joystick); joystick = nullptr; };
+        CloseJoystick();
         if (window.valid) { SDL_DestroyWindow(window); window = nullptr; };
         keyboard.free();
         SDL_Quit();
@@ -91,17 +93,18 @@ struct Window
                 case cast<u32>(SDL_EventType.window_moved), cast<u32>(SDL_EventType.window_resized): moved = true;
                 case cast<u32>(SDL_EventType.key_down):
                     modifiers = cast<KeyMod>(e.key.mod);
+                    SetHeld(e.key.scancode, true);
                     KeyDown(cast<Key>(e.key.scancode), modifiers);
-                case cast<u32>(SDL_EventType.key_up): modifiers = cast<KeyMod>(e.key.mod);
+                case cast<u32>(SDL_EventType.key_up): modifiers = cast<KeyMod>(e.key.mod); SetHeld(e.key.scancode, false);
                 case cast<u32>(SDL_EventType.mouse_wheel): wheel.x += e.wheel.x; wheel.y += e.wheel.y;
                 case cast<u32>(SDL_EventType.joystick_added):          // also sent for those there at the start
-                    if (!joystick.valid) { joystick = SDL_OpenJoystick(e.joystick.which); };
-                case cast<u32>(SDL_EventType.joystick_removed):
-                    if (joystick.valid && SDL_GetJoystickID(joystick) == e.joystick.which)
+                    if (!joystick.valid)
                     {
-                        SDL_CloseJoystick(joystick);
-                        joystick = nullptr;
+                        joystick = SDL_OpenJoystick(e.joystick.which);
+                        if (SDL_IsGamepad(e.joystick.which)) { gamepad = SDL_OpenGamepad(e.joystick.which); };
                     };
+                case cast<u32>(SDL_EventType.joystick_removed):
+                    if (joystick.valid && SDL_GetJoystickID(joystick) == e.joystick.which) { CloseJoystick(); };
             };
         };
         if (moved) { SavePlace(); };
@@ -127,6 +130,8 @@ struct Window
         iterate<i, handler&> keyboard { if (handler.id == id) { keyboard.remove(i); return; }; };
     };
 
+    bool KeyHeld(Key key) { return held[cast<i32>(key)]; };                      // even if a callback has taken it
+
     void SetFullscreen(bool on)        // alt and return does it too
     {
         fullscreen = on;
@@ -141,14 +146,29 @@ struct Window
         gSettings.Save();
     };
 
-    f32 JoystickAxis(i32 axis)         // -1 to 1. The first four are sticks, which rest near 0
+    // On a gamepad, 0 and 1 are the left stick and 2 and 3 the right one, across then down, and 4 and 5 are the triggers, which
+    // rest at -1. Other joysticks have their own order. -1 to 1, and the first four rest at 0.
+    f32 JoystickAxis(i32 axis)
     {
         if (!joystick.valid) { return 0.0; };
+        if (gamepad.valid)
+        {
+            f32 moved = ClampF32(cast<f32>(SDL_GetGamepadAxis(gamepad, axis)) / 32767.0, -1.0, 1.0);
+            if (axis > 3) { return moved * 2.0 - 1.0; };
+            if (moved > -0.1 && moved < 0.1) { return 0.0; };
+            return moved;
+        };
         f32 value = ClampF32(cast<f32>(SDL_GetJoystickAxis(joystick, axis)) / 32767.0, -1.0, 1.0);
         if (axis <= 3 && value > -0.1 && value < 0.1) { return 0.0; };
         return value;
     };
-    bool JoystickButton(i32 button) { return joystick.valid && SDL_GetJoystickButton(joystick, button); };
+    // On a gamepad: the bottom, right, left and top buttons, the left and right shoulders, back, start, then pressing each stick.
+    bool JoystickButton(i32 button)
+    {
+        array<i32, 10> order = { 0, 1, 2, 3, 9, 10, 4, 6, 7, 8 };                           // in SDL_GamepadButton
+        if (gamepad.valid) { return button >= 0 && button < 10 && SDL_GetGamepadButton(gamepad, order[button]); };
+        return joystick.valid && SDL_GetJoystickButton(joystick, button);
+    };
 
     // ------------------------------------------------------------------ the rest is for the functions above
 
@@ -157,6 +177,14 @@ struct Window
         Error(what + ": " + StringFromC(SDL_GetError()));
         return false;
     };
+
+    void CloseJoystick()
+    {
+        if (gamepad.valid) { SDL_CloseGamepad(gamepad); gamepad = nullptr; };
+        if (joystick.valid) { SDL_CloseJoystick(joystick); joystick = nullptr; };
+    };
+
+    void SetHeld(u32 scancode, bool down) { if (scancode < 512) { held[cast<i32>(scancode)] = down; }; };
 
     SDL_Rect WindowedPlace()
     {

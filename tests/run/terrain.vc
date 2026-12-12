@@ -1,0 +1,183 @@
+// TrainDefense2's land on the graphics card, with small files this writes itself: what is made for each place and what is kept,
+// changing the shader, and that nothing shows between the squares. The Vulkan validation layer has to have nothing to say.
+import "assets/assets.vc";
+import "render/render_scene.vc";
+import "../../examples/traindefense2/terrain.vc";
+
+i32 gFailed;
+void check(string &what, bool ok) { if (!ok) { print("FAILED: {}\n", what); gFailed += 1; }; };
+
+struct UBO_Flat { vec4 color; texidx4 tex; smpidx4 smp; };
+
+Screenshot gShot;
+View gView;
+
+void Put(string &name, string &text) { check("write " + name, gFileManager.SaveFile("src:" + name, text)); };
+
+void WriteFiles(string &color)
+{
+    // The land is flat: 1.5 under the sea west of the middle of the world, and 1.5 over it to the east. On slopes there can be
+    // gaps a pixel wide, as the images have 64 heights for the 65 points across a square, so two sizes don't quite meet.
+    Put("terrain_generate.shader", "UBO_TerrainGenerate GEN;\nCOMPUTE_SHADER_CODE\nTHREADS 16 16 1\nvoid main() {\nivec2 at = ivec2(gl_GlobalInvocationID.xy);\nimageStore(globalImagesR16[nonuniformEXT(GEN.images.x)], at, vec4(GEN.pos.x < 8192.0 ? 0.4995 : 0.5005));\nfor (int x = 0; x < 4; x++) for (int y = 0; y < 4; y++) imageStore(globalImagesRGB8[nonuniformEXT(GEN.images.y)], at * 4 + ivec2(x, y), vec4(" + color + ", 1.0));\n}\n");
+    Put("terrain_generate.material", "compute\n\tshader: terrain_generate\n\tubo: UBO_TerrainGenerate\n\t\tpos: 0, 0, 0, 0\n");
+    Put("terrain.shader", "UBO_Flat Material;\nVS_IN Vertex_p3f_t2f_c4b\nVS_TO_FS vec2 uv\nFS_OUT vec4 outColor\nVERTEX_SHADER_CODE\nvoid main() {\nuv = texCoord;\nvec4 at = Model.model * vec4(pos, 1.0);\nat.y = (texture(sampler2D(globalTextures2d[Model.data.x], globalSamplers[Material.smp.x]), uv).x - 0.5) * 3000.0;\ngl_Position = View.proj * View.view * at;\n}\nFRAGMENT_SHADER_CODE\nvoid main() { outColor = texture(sampler2D(globalTextures2d[Model.data.y], globalSamplers[Material.smp.x]), uv); }\n");
+    Put("terrain.material", "renderpass: main\n\tshader: terrain\n\tcull: back\n\tzread: true\n\tzwrite: true\n\tubo: UBO_Flat\n\t\tsmp: nnnccn\n");
+    Put("flat.shader", "UBO_Flat Material;\nVS_IN Vertex_p3f_t2f_c4b\nFS_OUT vec4 outColor\nVERTEX_SHADER_CODE\nvoid main() { gl_Position = View.proj * View.view * Model.model * vec4(pos, 1.0); }\nFRAGMENT_SHADER_CODE\nvoid main() { outColor = Material.color; }\n");
+    Put("water.material", "renderpass: main\n\tshader: flat\n\tcull: none\n\tzread: true\n\tzwrite: true\n\tubo: UBO_Flat\n\t\tcolor: 0, 0, 1, 1\n");
+    Put("white.material", "renderpass: main\n\tshader: flat\n\tubo: UBO_Flat\n\t\tcolor: 1, 1, 1, 1\n");
+    Put("vahl_font.fnt", "font: vahl_font\n\tpages: 1\n\tpageWidth: 8\n\tpageHeight: 8\n\tfontSize: 8\n\tlineHeight: 8\n\tchars: 1\n\t\tchar: 65\n\t\t\tsize: 8,8\n\t\t\tadvance: 8\n");
+    Put("vahl_font_page0.material", "renderpass: main\n\tshader: flat\n\tubo: UBO_Flat\n\t\tcolor: 1, 1, 1, 1\n");
+};
+
+vec3 Eye() { return gView.camera.rows[3].xyz(); };
+
+void Frame(vec3 eye)                   // looking straight down, and keeps the picture
+{
+    gView.camera = LookAt(eye, { eye.x, 0.0, eye.z + 0.01 }, { 0.0, 0.0, 1.0 });
+    if (!gFrames.Begin()) { check("begin", false); return; };
+    gRenderScenes.Draw();
+    check("capture", gFrames.EndAndCapture(gShot));
+};
+
+i32 Count(i32 r, i32 g, i32 b)         // pixels of this colour
+{
+    i32 found;
+    countup<i> 0..gShot.width * gShot.height - 1
+    {
+        rawptr pixel := gShot.pixels[i * 4];
+        array<u8, 4> &got := pixel;
+        if (AbsI32(cast<i32>(got[0]) - r) <= 2 && AbsI32(cast<i32>(got[1]) - g) <= 2 && AbsI32(cast<i32>(got[2]) - b) <= 2) { found += 1; };
+    };
+    return found;
+};
+i32 All() { return gShot.width * gShot.height; };
+
+void testImages()
+{
+    vec3 first = { 5000.0, 300.0, 5000.0 };
+    Frame(first);
+    i32 made = gTerrain.generated;
+    check("one for each square", made == gTerrain.tree.leaves.size() && made > 20 && gTerrain.found.size() == made);
+    check("all land", Count(0, 255, 0) == All());
+    Frame(first);
+    check("kept", gTerrain.generated == made);
+    vec3 near = { 5200.0, 300.0, 5000.0 };
+    Frame(near);
+    i32 more = gTerrain.generated - made;
+    check(string.format("most are kept: {} of {}", more, gTerrain.tree.leaves.size()), more > 0 && more < gTerrain.tree.leaves.size() / 2);
+
+    // enough places for the 256 to run out many times
+    countup<i> 0..40
+    {
+        vec3 at = { cast<f32>(i * 7919 % 14000) + 1000.0, 60.0, cast<f32>(i * 5417 % 14000) + 1000.0 };
+        Frame(at);
+        check(string.format("no gaps at {} {}: {}", at.x, at.z, All() - Count(0, 255, 0)), Count(0, 255, 0) == All());
+        hashtable<bool> seen;
+        iterate<k, leaf> gTerrain.tree.leaves
+        {
+            TerrainNode &node := gTerrain.tree.nodes[leaf];
+            check("its own image", node.image >= 0 && !seen.contains(cast<i64>(node.image)) && gTerrain.images[node.image].id == node.id);
+            seen.insert(cast<i64>(node.image), true);
+        };
+        check("as many as are in use", gTerrain.found.size() <= 256);
+    };
+    check("all in use", gTerrain.found.size() == 256);
+    made = gTerrain.generated;
+    Frame(first);
+    check("made again", gTerrain.generated > made);
+
+    gTerrain.locked = true;
+    i32 squares = gTerrain.tree.leaves.size();
+    vec3 far = { 12000.0, 300.0, 9000.0 };
+    Frame(far);
+    check("locked", gTerrain.tree.leaves.size() == squares && Count(0, 255, 0) == All());
+    gTerrain.locked = false;
+};
+
+void testWater()
+{
+    gTerrain.showWater = true;
+    vec3 at = { 8192.0, 60.0, 5000.0 };
+    Frame(at);
+    i32 sea = Count(0, 0, 255);
+    check(string.format("half sea: {} of {}", sea, All()), AbsI32(sea - All() / 2) <= 512 && sea + Count(0, 255, 0) == All());
+    gTerrain.showWater = false;
+};
+
+void testReload()
+{
+    vec3 at = { 5000.0, 300.0, 5000.0 };
+    Frame(at);
+    i32 made = gTerrain.generated;
+    sleep_ms(1100);                                              // file times are in whole seconds
+    WriteFiles("1.0, 0.0, 0.0");
+    countup<i> 1..2 { gAssets.Refresh(); gAssets.Wait(); };
+    gAssets.Update();
+    Frame(at);
+    check("made with the new shader", gTerrain.generated == made + gTerrain.tree.leaves.size() && Count(255, 0, 0) == All());
+};
+
+void test()
+{
+    gValidation = true;
+    gVSync = false;
+    gLogFilters = { "nothing" };                                 // the device's name differs
+    gSettings.SetInt("windowWidth", 256);
+    gSettings.SetInt("windowHeight", 256);
+    check("window", gWindow.Open("terrain test", true) && gGpu.Start() && gFrames.Start());
+    gFileManager.MountFolder("src", "build/test_terrain/src", 1);
+    gFileManager.MountFolder("data", "build/test_terrain/data", 0);
+    gAssets.Start();
+    WriteFiles("0.0, 1.0, 0.0");
+    check("scene", gRenderScenes.LoadText("pass: main\n\tcolorAttachment: swapChainColor\n\t\tclear: 1 0 1 1\n\tdepthAttachment: swapChainDepth\n\t\tclear: 1 0\nscene: land\n\tpass: main\n", "scene"));
+    gView.fov = DegToRad(70.0);
+    gView.nearPlane = 1.0;
+    gView.farPlane = 40000.0;
+    gTerrain.showWater = false;
+    gTerrain.Start();
+    gAssets.Wait();
+    gAssets.Update();
+    gRenderScenes.SetView("main", gView);
+    gRenderScenes.AddComputeTask("main", [] () { gTerrain.Update(Eye()); });
+    gRenderScenes.AddGraphicsTask("main", [] () { gTerrain.Draw(gDrawPass); });
+    gRenderScenes.SetActiveScene("land");
+    testImages();
+    testWater();
+    testReload();
+    gTerrain.Stop();
+    gRenderScenes.Stop();
+    check("all gone", gAssets.assets.size() == 0);
+    gAssets.Stop();
+    gFileManager.UnmountAll();
+    gFrames.Stop();
+    gGpu.Stop();
+    gWindow.Close();
+    gShot.pixels.free();
+    gSettings.settings.free();
+    gLogFilters.free();
+    gLogger.early.free();
+};
+
+void EmptyFolder(string &folder)
+{
+    PlatformMakeFolder(folder);
+    dir d;
+    dir_open(folder, d);
+    string entry;
+    dir_entry_type type;
+    array<string> found;
+    while (dir_getnext(d, entry, type) == file_error_code.Success) { if (type == dir_entry_type.File) { found.append(folder + "/" + entry); }; };
+    dir_close(d);
+    iterate<i, path&> found { file_erase(path); };
+};
+
+i32 main()
+{
+    PlatformMakeFolder("build/test_terrain");
+    EmptyFolder("build/test_terrain/src");
+    EmptyFolder("build/test_terrain/data");
+    i32 before = heapAllocations();
+    test();
+    print("{} validation problems, {} failed, {} leaked\n", gGpu.problems.load(), gFailed, heapAllocations() - before);
+    return gFailed;
+};

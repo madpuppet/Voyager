@@ -1,0 +1,203 @@
+// TrainDefense2's land (its Terrain class). The graphics card works out the heights and colours of each square the first time
+// it's needed, with terrain_generate.shader, and 256 squares are kept.
+//
+//     gTerrain.Start();                                         // once gAssets and gRenderScenes have loaded
+//     gRenderScenes.AddComputeTask("main", [] () { gTerrain.Update(eye); });
+//     gRenderScenes.AddGraphicsTask("main", [] () { gTerrain.Draw(gDrawPass); });
+//     gTerrain.Stop();                                          // before gAssets.Stop
+import "terrain_mesh.vc";
+import "core/cmdline.vc";
+import "render/draw.vc";
+import "assets/fonts.vc";
+import "assets/textures.vc";
+import "render/view.vc";
+
+struct UBO_TerrainGenerate { vec4 pos; ivec4 images; texidx4 tex; };           // the square's corner, its scale and half the world
+
+struct TerrainImage                    // what has been worked out for a square
+{
+    Texture &heights;
+    Texture &colors;
+    i64 id = -1;                       // the square's
+    i64 used;                          // the frame it was last drawn in
+};
+
+struct Terrain
+{
+    bool showWater = true;
+    bool showTree;
+    bool locked;                       // keeps the squares there are, to look at them from somewhere else
+
+    TerrainTree tree;
+    array<MeshPart> parts;
+    array<TerrainImage> images;
+    hashtable<i32> found;              // in images, by the square's id
+    i64 frame;
+    i32 generated;                     // images, in all
+    VkPipeline generator;              // what they were made with
+    array<UBO_Model> models;           // the squares, to draw
+    array<MeshPart> shapes;
+    StaticMesh &mesh;
+    Material &generate;
+    Material &water;
+    Material &white;
+    Font &font;
+
+    void AddCmdLine()
+    {
+        pointer p := showWater; CmdLineAdd("show.water", "draw the water", p);
+        p := showTree; CmdLineAdd("terrain.debug", "show the squares of land on a map", p);
+        p := locked; CmdLineAdd("terrain.lock", "keep the squares of land as they are", p);
+    };
+
+    void Start()
+    {
+        countup<i> 0..255
+        {
+            TerrainImage image;
+            image.colors := MakeTargetTexture(string.format("terrain_rgb8_{}", i), kTerrainGrid * 4, kTerrainGrid * 4, PixelFormat.R8G8B8A8_UNORM);
+            image.heights := MakeTargetTexture(string.format("terrain_r16_{}", i), kTerrainGrid, kTerrainGrid, PixelFormat.R16_UNORM);
+            images.append(image);
+        };
+        TerrainMesh build;
+        build.Build();
+        parts = build.parts;
+        mesh := MakeMesh("terrain", build.vertices, build.indices, "terrain");
+        generate := GetMaterial("terrain_generate");
+        water := GetMaterial("water");
+        white := GetMaterial("white");
+        font := GetFont("vahl_font");
+    };
+
+    void Stop()
+    {
+        iterate<i, image&> images { gAssets.Release(image.heights); gAssets.Release(image.colors); };
+        gAssets.Release(mesh);
+        gAssets.Release(generate);
+        gAssets.Release(water);
+        gAssets.Release(white);
+        gAssets.Release(font);
+        Terrain none;
+        Terrain &self := this;
+        self = none;
+    };
+
+    void Update(vec3 camera)           // in a frame, but outside a pass
+    {
+        if (!locked || tree.leaves.size() == 0) { tree.Update(camera); };
+        MaterialPass &pass := generate.FindPass(kComputePass);
+        if (!pass.valid) { return; };
+        if (pass.pipeline.pipeline.handle != generator)          // the shader has changed, so they're all out of date
+        {
+            generator = pass.pipeline.pipeline.handle;
+            found.free();
+            iterate<i, image&> images { image.id = -1; image.used = -1; };
+        };
+        frame += 1;
+        array<i32> missing;                                      // leaves
+        iterate<i, leaf> tree.leaves
+        {
+            TerrainNode &node := tree.nodes[leaf];
+            i32 &at := found.find(node.id);
+            node.image = -1;
+            if (at.valid) { node.image = at; images[at].used = frame; } else { missing.append(leaf); };
+        };
+        iterate<i, leaf> missing { TakeImage(tree.nodes[leaf]); };
+        Generate(missing);
+    };
+
+    void Draw(i32 pass)
+    {
+        if (!generate.IsLoaded()) { return; };
+        models.clear();
+        shapes.clear();
+        iterate<i, leaf> tree.leaves
+        {
+            TerrainNode &node := tree.nodes[leaf];
+            if (node.image < 0) { continue; };
+            UBO_Model model;
+            model.model = mat_scale({ node.scale, node.scale, node.scale }) * mat_translate({ node.min.x, 0.0, node.min.y });
+            model.data.x = images[node.image].heights.Index();
+            model.data.y = images[node.image].colors.Index();
+            models.append(model);
+            shapes.append(parts[node.stitches]);
+        };
+        Material &own;
+        mesh.DrawParts(pass, models, shapes, own);
+        if (showWater && water.IsLoaded()) { mesh.DrawParts(pass, models, shapes, water); };
+    };
+
+    void DrawTree(DrawList &list, vec3 camera, vec3 ahead)       // a map, and how many squares there are of each size
+    {
+        if (!showTree || !font.IsLoaded() || !white.IsLoaded()) { return; };
+        array<i32, 9> counts;
+        iterate<i, leaf> tree.leaves { counts[tree.nodes[leaf].level] += 1; };
+        vec4 color = { 1.0, 1.0, 1.0, 1.0 };
+        font.DrawText(list, string.format("Terrain: {}", tree.leaves.size()), { 20.0, 60.0, 400.0, 30.0 }, 0.0, Alignment.CenterLeft, 32.0, color, -3.0, TextFlags.None);
+        iterate<i, count> counts
+        {
+            rect place = { 300.0 + 100.0 * cast<f32>(i), 60.0, 400.0, 30.0 };
+            font.DrawText(list, string.format("{}:{}", i, count), place, 0.0, Alignment.CenterLeft, 32.0, color, -3.0, TextFlags.None);
+        };
+        font.DrawText(list, string.format("Camera: {},{}", camera.x, camera.z), { 400.0, 10.0, 400.0, 30.0 }, 0.0, Alignment.CenterLeft, 32.0, color, -3.0, TextFlags.None);
+
+        list.UseMaterial(white);
+        iterate<i, leaf> tree.leaves
+        {
+            rect area = rectFromMinMax(tree.nodes[leaf].min * 0.1 + 101.0, tree.nodes[leaf].max * 0.1 + 99.0);
+            list.AddOutline(area, 0.0, 0xFFFFFFFF);
+        };
+        vec2 from = camera.xz() * 0.1 + 100.0;
+        vec2 to = from + ahead.xz().normalized() * 100.0;
+        list.StartPrimitive(PrimType.LineList);
+        list.AddVert({ from.x, from.y, 0.0 }, { 0.0, 0.0 }, 0xFFFF0000);
+        list.AddVert({ to.x, to.y, 0.0 }, { 0.0, 0.0 }, 0xFF0000FF);
+        list.EndPrimitive();
+    };
+
+    // ------------------------------------------------------------------ the rest is for the functions above
+
+    void TakeImage(TerrainNode &node)  // the one that was drawn the longest ago. None if they're all being drawn
+    {
+        i32 oldest = 0;
+        iterate<i, image&> images { if (image.used < images[oldest].used) { oldest = i; }; };
+        TerrainImage &image := images[oldest];
+        if (image.used == frame) { return; };
+        if (image.id >= 0) { found.remove(image.id); };
+        image.id = node.id;
+        image.used = frame;
+        found.insert(node.id, oldest);
+        node.image = oldest;
+    };
+
+    void Generate(array<i32> &missing)
+    {
+        if (missing.size() == 0) { return; };
+        Log("Terrain", string.format("Generate {} Images", missing.size()));
+        UseImages(missing, ImageUse.Storage);
+        UBO_TerrainGenerate &u := generate.Uniforms(kComputePass);
+        iterate<i, leaf> missing
+        {
+            TerrainNode &node := tree.nodes[leaf];
+            if (node.image < 0) { continue; };
+            u.pos = { node.min.x, node.min.y, node.scale, cast<f32>(kTerrainWorld / 2) };
+            u.images.x = images[node.image].heights.ImageIndex();
+            u.images.y = images[node.image].colors.ImageIndex();
+            generate.Dispatch(16, 16, 1);
+            generated += 1;
+        };
+        UseImages(missing, ImageUse.ShaderRead);
+    };
+    void UseImages(array<i32> &squares, ImageUse use)
+    {
+        iterate<i, leaf> squares
+        {
+            i32 image = tree.nodes[leaf].image;
+            if (image < 0) { continue; };
+            images[image].heights.gpu.Use(gFrames.commands, use);
+            images[image].colors.gpu.Use(gFrames.commands, use);
+        };
+    };
+};
+
+Terrain gTerrain;

@@ -1,0 +1,368 @@
+// TrainDefense2 itself (its Application class), on Voyager: flying over 16 km of land. It uses TrainDefense2's own files, which
+// it only reads.
+//   powershell -ExecutionPolicy Bypass -File examples\run.ps1 traindefense2 [game=../TrainDefense2] [terrain.debug=1]
+//       [show.water=0] [show.extras=1] [validation=1]
+//
+// W, A, S and D move, E and Q go up and down, and Shift is faster. Hold the left button and drag to look around. A joystick works
+// as it did: sticks to move and turn, and triggers for speed. 1 to 6 do what its buttons did, with the UI, the train's volume and
+// pitch, and the reverb; T starts and stops the train.
+//
+// show.extras=1 draws what TrainDefense2 has turned off: the bees, the particles and the viking rooms, which are around the corner
+// of the world at 0,0,0, and the UI. The key under Escape opens the console: try terrain.debug, terrain.lock or show.profile.
+import "assets/assets.vc";
+import "core/cmdline.vc";
+import "core/settings.vc";
+import "core/threads.vc";
+import "core/time.vc";
+import "debug/console.vc";
+import "debug/profiler.vc";
+import "maths/random.vc";
+import "render/render_scene.vc";
+import "sound/sound_player.vc";
+import "terrain.vc";
+
+string gGameFolder = "../TrainDefense2";
+bool gShowExtras;
+bool gStreamTiles = true;
+
+i32 kBees = 10000;
+i32 kParticles = 5000;
+i32 kRoomsAcross = 5;
+i32 kTiles = 300;
+
+struct Bee { vec3 pos; vec3 vel; };
+struct Tile { Texture &texture; };
+
+struct Application
+{
+    View view;
+    View targetView;                   // for the particles
+    vec3 cameraPos = { 479.420135, 76.9049606, 350.812408 };
+    vec3 cameraTurn = { 0.268169045, -17.5948067, 0.0 };         // pitch, yaw and roll
+    vec2 mouse;
+
+    StaticMesh &room;
+    Material &roomMaterial;
+    Material &beeMaterial;
+    Material &particleMaterial;
+    Material &tonemap;
+    Material &white;
+    Font &font;
+    UI &hud;
+    array<Bee> bees;
+    DrawList beeList;                  // filled by workers while the rest of the frame is set up
+    DrawList particleList;
+    array<UBO_Model> rooms;
+
+    f32 step;                          // seconds since the last frame
+    f32 time;
+    array<bool, 6> buttons;            // held last frame
+    i32 train;
+    f32 trainVolume = 1.0;
+    f32 trainPitch = 1.0;
+    i32 reverb;
+    array<Tile> tiles;                 // loaded one at a time, to test loading while playing
+    f32 tileWait;
+
+    void Start()
+    {
+        view.fov = DegToRad(70.0);
+        view.nearPlane = 1.0;
+        view.farPlane = 40000.0;
+        targetView = view;
+        targetView.fov = DegToRad(130.0);
+        targetView.camera.rows[3].z = -3.0;
+
+        room := GetMesh("viking_room");
+        roomMaterial := GetMaterial("viking_room");
+        beeMaterial := GetMaterial("bee");
+        particleMaterial := GetMaterial("particles");
+        tonemap := GetMaterial("tonemap");
+        white := GetMaterial("white");
+        font := GetFont("vahl_font");
+        hud := GetUI("test");
+        hud.PlayAnim("on");
+        hud.AddMouseCallback("bcHud", UIMouse.LeftPress, [] (UINode &node, UIMouse event, vec2 pos, KeyMod mod) { gApp.hud.PlayAnim("wobble"); });
+
+        countup<y> 0..kRoomsAcross - 1
+        {
+            countup<x> 0..kRoomsAcross - 1
+            {
+                UBO_Model place;
+                place.model = mat_translate({ cast<f32>(x) * 1.44, 0.0, cast<f32>(y) * 1.44 });
+                rooms.append(place);
+            };
+        };
+        countup<i> 1..kBees { bees.append({ RandomVec(1.0), RandomVec(1.0) }); };
+    };
+
+    void Stop()
+    {
+        iterate<i, tile&> tiles { gAssets.Release(tile.texture); };
+        tiles.free();
+        beeList.Free();
+        particleList.Free();
+    };
+
+    void Update()
+    {
+        step = MinF32(cast<f32>(gFrameTimer.delta), 0.1);
+        time += step;
+        PressButtons();
+        MoveCamera();
+        hud.Update(step);
+        LoadTiles();
+    };
+
+    // The joystick's buttons, or 1 to 6. The second, third, fourth and fifth are held, to change the train.
+    void PressButtons()
+    {
+        countup<i> 0..5
+        {
+            bool held = gWindow.JoystickButton(i) || (!gConsole.open && gWindow.KeyHeld(cast<Key>(cast<i32>(Key.N1) + i)));
+            bool pressed = held && !buttons[i];
+            buttons[i] = held;
+            if (!held) { continue; };
+            switch (i)
+            {
+                case 0: if (pressed) { gSounds.Play("passenger_fling"); hud.StopAllAnims(true); hud.PlayAnim("on"); };
+                case 1: if (pressed) { hud.StopAllAnims(true); hud.PlayAnim("idle"); }; trainVolume = MinF32(trainVolume + step, 2.0);
+                case 2: trainVolume = MaxF32(trainVolume - step, 0.0);
+                case 3: trainPitch = MinF32(trainPitch + step, 2.0);
+                case 4: trainPitch = MaxF32(trainPitch - step, 0.25);
+                default: if (pressed) { NextReverb(); };
+            };
+        };
+        gSounds.SetVolume(train, trainVolume);
+        gSounds.SetPitch(train, trainPitch);
+    };
+
+    void NextReverb()
+    {
+        array<string, 3> names = { "", "cave", "valley" };
+        reverb = (reverb + 1) % 3;
+        if (reverb == 0) { gSounds.ClearMixerReverb("sound"); } else { gSounds.SetMixerReverb("sound", names[reverb]); };
+    };
+
+    void StartTrain()                  // or stops it
+    {
+        if (gSounds.IsPlaying(train)) { gSounds.StopSound(train); return; };
+        train = gSounds.PlayWith("train", { trainVolume, trainPitch, true, false });
+    };
+
+    void MoveCamera()
+    {
+        f32 fast;
+        if (gWindow.joystick.valid) { fast = (gWindow.JoystickAxis(4) * 0.5 + 0.5) * 0.1 + (gWindow.JoystickAxis(5) * 0.5 + 0.5) * 0.9; };
+        f32 speed = LerpF32(10.0, 1000.0, fast) * step;
+        vec3 move = { gWindow.JoystickAxis(0) * speed, 0.0, -gWindow.JoystickAxis(1) * speed };
+        cameraTurn.y += gWindow.JoystickAxis(2) * step;
+        cameraTurn.x += gWindow.JoystickAxis(3) * step;
+
+        speed = 100.0 * step;
+        if (cast<bool>(gWindow.modifiers & KeyMod.Shift)) { speed *= 10.0; };
+        if (!gConsole.open)
+        {
+            move.x += (Held(Key.D) - Held(Key.A)) * speed;
+            move.y += (Held(Key.E) - Held(Key.Q)) * speed;
+            move.z += (Held(Key.W) - Held(Key.S)) * speed;
+        };
+        if ((gWindow.buttons & MouseButton.Left) != MouseButton.None)
+        {
+            cameraTurn.y += (gWindow.mouse.x - mouse.x) * 0.004;
+            cameraTurn.x = ClampF32(cameraTurn.x - (gWindow.mouse.y - mouse.y) * 0.004, -1.5, 1.5);
+        };
+        mouse = gWindow.mouse;
+
+        mat4x4 camera = mat_euler(cameraTurn.x, cameraTurn.y, cameraTurn.z);
+        cameraPos += camera.rows[0].xyz() * move.x + camera.rows[2].xyz() * move.z;
+        cameraPos.y += move.y;
+        camera.rows[3] = { cameraPos.x, cameraPos.y, cameraPos.z, 1.0 };
+        view.camera = camera;
+        if (hud.IsLoaded()) { view.orthoRect = hud.Area(); };
+    };
+    f32 Held(Key key) { if (gWindow.KeyHeld(key)) { return 1.0; }; return 0.0; };
+
+    void LoadTiles()                   // the next, a tenth of a second after the last has loaded
+    {
+        if (!gStreamTiles || tiles.size() == kTiles) { return; };
+        if (tiles.size() > 0 && !tiles[tiles.size() - 1].texture.IsLoaded()) { return; };
+        tileWait -= step;
+        if (tileWait > 0.0) { return; };
+        tileWait = 0.1;
+        Tile tile;
+        tile.texture := GetTexture(string.format("map_{:03}", tiles.size()));
+        tiles.append(tile);
+    };
+
+    // ------------------------------------------------------------------ on the workers
+
+    void MoveBees()
+    {
+        beeList.Clear();
+        beeList.UseMaterial(beeMaterial);
+        beeList.StartPrimitive(PrimType.TriangleList);
+        vec3 right = view.camera.rows[0].xyz() * 0.1;            // they face the camera
+        vec3 up = view.camera.rows[1].xyz() * 0.1;
+        iterate<i, bee&> bees
+        {
+            bee.pos += bee.vel * step;
+            if (bee.pos.length() > 20.0) { bee.vel = bee.pos * -0.02 + RandomVec(0.5); };
+            vec3 bottom = bee.pos - up;
+            vec3 top = bee.pos + up;
+            beeList.AddVert(bottom + right, { 1.0, 1.0 }, 0xFFFFFFFF);
+            beeList.AddVert(bottom - right, { 0.0, 1.0 }, 0xFFFFFFFF);
+            beeList.AddVert(top - right, { 0.0, 0.0 }, 0xFFFFFFFF);
+            beeList.AddVert(bottom + right, { 1.0, 1.0 }, 0xFFFFFFFF);
+            beeList.AddVert(top - right, { 0.0, 0.0 }, 0xFFFFFFFF);
+            beeList.AddVert(top + right, { 1.0, 0.0 }, 0xFFFFFFFF);
+        };
+        beeList.EndPrimitive();
+    };
+
+    void MoveParticles()
+    {
+        particleList.Clear();
+        particleList.UseMaterial(particleMaterial);
+        particleList.StartPrimitive(PrimType.TriangleList);
+        vec3 right = { 0.1, 0.0, 0.0 };
+        vec3 up = { 0.0, 0.1, 0.0 };
+        countup<i> 0..kParticles - 1
+        {
+            f32 t = time * 5.0 + cast<f32>(i) * 0.02;
+            vec3 pos = { sinf(t) + sinf(t * 1.73), cosf(t) + cosf(t * 1.43), sinf(t * 0.5) + cosf(t * 0.5) };
+            particleList.AddVert(pos + right - up, { 0.0, 0.0 }, 0xFFFFFFFF);
+            particleList.AddVert(pos - right - up, { 1.0, 0.0 }, 0xFFFFFFFF);
+            particleList.AddVert(pos + right + up, { 0.0, 1.0 }, 0xFFFFFFFF);
+            particleList.AddVert(pos - right + up, { 1.0, 1.0 }, 0xFFFFFFFF);
+            particleList.AddVert(pos + right + up, { 0.0, 1.0 }, 0xFFFFFFFF);
+            particleList.AddVert(pos - right - up, { 1.0, 0.0 }, 0xFFFFFFFF);
+        };
+        particleList.EndPrimitive();
+    };
+
+    // ------------------------------------------------------------------ drawing
+
+    void DrawMain()
+    {
+        if (gShowExtras)
+        {
+            Material &own;
+            if (roomMaterial.valid) { room.DrawInstances(gDrawPass, rooms, roomMaterial); } else { room.DrawInstances(gDrawPass, rooms, own); };
+            beeList.Draw();
+        };
+        gProfiler.BeginGpu("terrain");
+        gTerrain.Draw(gDrawPass);
+        gProfiler.EndGpu();
+    };
+
+    void DrawUI()
+    {
+        gTerrain.DrawTree(gDraw, cameraPos, view.camera.rows[2].xyz());
+        if (!gShowExtras) { return; };
+        hud.Draw(gDraw);
+        hud.DrawAnim(gDraw, "on", 1, white, { 200.0, 200.0, 800.0, 800.0 });
+        gDraw.UseMaterial(white);
+        gDraw.AddQuad({ 0.0, 520.0, 2000.0, 1.0 }, 0.0, 0xFF80FFFF);
+        Alignment align = cast<Alignment>(cast<i32>(time * 0.5) % 9);
+        font.DrawText(gDraw, "Train Defense", { 100.0, 300.0, 1000.0, 300.0 }, 0.0, align, 64.0 + sinf(time) * 32.0, { 0.7, 0.6, 0.5, 1.0 }, 6.0, TextFlags.ScaleToFit);
+    };
+};
+
+Application gApp;
+
+u32 gSeed = 1234;                      // only for the bees
+vec3 RandomVec(f32 size) { vec3 v; v.x = RandomF32(gSeed, -size, size); v.y = RandomF32(gSeed, -size, size); v.z = RandomF32(gSeed, -size, size); return v; };
+
+void AddTasks()
+{
+    gRenderScenes.SetView("particles_to_texture", gApp.targetView);
+    gRenderScenes.AddGraphicsTask("particles_to_texture", [] () { if (gShowExtras) { gApp.particleList.Draw(); }; });
+    gRenderScenes.SetView("main", gApp.view);
+    gRenderScenes.AddComputeTask("main", [] () { gProfiler.Begin("terrain"); gTerrain.Update(gApp.cameraPos); gProfiler.End(); });
+    gRenderScenes.AddGraphicsTask("main", [] () { gApp.DrawMain(); });
+    gRenderScenes.AddGraphicsTask("tonemap", [] () { if (gApp.tonemap.Bind(gDrawPass)) { gFrames.Draw(0, 3); }; });
+    gRenderScenes.SetView("ui", gApp.view);
+    gRenderScenes.AddGraphicsTask("ui", [] () { gApp.DrawUI(); });
+    gRenderScenes.SetView("_systemui", gApp.view);
+    gRenderScenes.AddGraphicsTask("_systemui", [] () { gProfiler.Draw(gDraw, gApp.view.orthoRect); gConsole.Draw(gDraw, gApp.view.orthoRect); });
+    gRenderScenes.SetActiveScene("standard");
+};
+
+i32 main(array<string> &args)
+{
+    pointer p := gVSync; CmdLineAdd("vsync", "wait for the display", p);
+    p := gValidation; CmdLineAdd("validation", "check Vulkan calls", p);
+    p := gGameFolder; CmdLineAdd("game", "TrainDefense2's folder", p);
+    p := gShowExtras; CmdLineAdd("show.extras", "draw the bees, particles, rooms and UI", p);
+    p := gStreamTiles; CmdLineAdd("stream.tiles", "load the map's pictures while playing", p);
+    p := gApp.cameraPos.x; CmdLineAdd("camera.x", "where the camera starts", p);
+    p := gApp.cameraPos.y; CmdLineAdd("camera.y", "where the camera starts", p);
+    p := gApp.cameraPos.z; CmdLineAdd("camera.z", "where the camera starts", p);
+    gTerrain.AddCmdLine();
+    gProfiler.AddCmdLine();
+    CmdLineParse(args);
+    PlatformMakeFolder("build/local");
+    PlatformMakeFolder("build/scene_data");
+    gFileManager.MountFolder("local", "build/local", 2);
+    gFileManager.MountFolder("project", gGameFolder, 0);
+    gFileManager.MountFolder("src", gGameFolder + "/assets", 1);
+    gFileManager.MountFolder("data", "build/scene_data", 0);
+    gSettings.Load();
+    if (!gWindow.Open("TrainDefense2", false) || !gGpu.Start() || !gFrames.Start()) { return 1; };
+    gAssets.Start();
+    gSounds.Start();
+    if (!gRenderScenes.Load("project:project_renderscene.shad") || !gSounds.Load("sounds")) { return 1; };
+    gApp.Start();
+    gTerrain.Start();
+    AddTasks();
+    gProfiler.Start("white_ortho", "hack");
+    gConsole.Start("white_ortho", "hack");
+    gWindow.AddKeyboardCallback([] (Key key, KeyMod mod) { if (key != Key.T) { return false; }; gApp.StartTrain(); return true; });
+
+    WorkerFarm &farm := new WorkerFarm;
+    farm.Start(ThreadGUID.Tasks, "tasks", 2);
+    i64 checked = timer_now();
+    while (!gWindow.PollEvents())
+    {
+        gProfiler.Frame();
+        gFrameTimer.Update();
+        if (SecondsSince(checked) >= 1.0) { gAssets.Refresh(); checked = timer_now(); };
+        gAssets.Update();
+        gConsole.Update(cast<f32>(gFrameTimer.delta));
+        gProfiler.Begin("update");
+        gApp.Update();
+        gProfiler.End();
+        if (gShowExtras)
+        {
+            farm.AddTask([] () { gProfiler.Begin("bees"); gApp.MoveBees(); gProfiler.End(); }, false);
+            farm.AddTask([] () { gProfiler.Begin("particles"); gApp.MoveParticles(); gProfiler.End(); }, false);
+        };
+        gProfiler.Begin("wait for the GPU");
+        bool drawing = gFrames.Begin();
+        gProfiler.End();
+        farm.Wait();
+        if (!drawing) { sleep_ms(10); continue; };
+        gProfiler.Begin("draw");
+        gRenderScenes.Draw();
+        gProfiler.End();
+        gProfiler.Begin("show");
+        gFrames.End();
+        gProfiler.End();
+    };
+
+    farm.Stop();
+    delete farm;
+    gApp.Stop();
+    gTerrain.Stop();
+    gConsole.Stop();
+    gProfiler.Stop();
+    gSounds.Stop();
+    gRenderScenes.Stop();
+    gAssets.Stop();
+    gFrames.Stop();
+    gGpu.Stop();
+    gWindow.Close();
+    gFileManager.UnmountAll();
+    return 0;
+};
