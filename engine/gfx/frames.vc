@@ -37,6 +37,19 @@ struct Screenshot
     array<u8> pixels;                  // red, green, blue and alpha, from the top left
 };
 
+// How a pass starts. `viewport` and `scissor` are parts of what it draws on: 0 to 1, from the top left.
+struct PassSettings
+{
+    bool clearColor = true;            // or keep what's there
+    vec4 color;
+    bool clearDepth = true;
+    f32 depth = 1.0;                   // the furthest
+    rect viewport = { 0.0, 0.0, 1.0, 1.0 };
+    rect scissor = { 0.0, 0.0, 1.0, 1.0 };
+    f32 minDepth;
+    f32 maxDepth = 1.0;
+};
+
 struct Frames
 {
     VkSwapchainKHR swapchain;
@@ -84,6 +97,7 @@ struct Frames
     {
         gGpu.WaitIdle();
         gGpu.RunLater(true);
+        gVertexMemory.Stop();
         gGpuTimers.Stop();
         gBindings.Stop();
         DestroyImages();
@@ -131,6 +145,7 @@ struct Frames
         imageUse = ImageUse.Undefined;
         gBindings.BeginFrame(commands, index);
         gGpuTimers.BeginFrame(commands, index);
+        gVertexMemory.BeginFrame(index);
         SetPrimType(PrimType.TriangleList);
         return true;
     };
@@ -148,13 +163,31 @@ struct Frames
     // Starts drawing on the whole window, cleared to a colour.
     void BeginPass(vec4 clear)
     {
+        PassSettings settings;
+        settings.color = clear;
+        GpuTexture &none;
+        BeginWindowPass(none, settings);
+    };
+    void BeginWindowPass(GpuTexture &depth, PassSettings &settings)             // `depth` has to be the window's size, or nullptr
+    {
+        PassSettings used = settings;
+        if (imageUse == ImageUse.Undefined) { used.clearColor = true; };        // nothing is there to keep yet
         Use(ImageUse.ColorAttachment);
-        StartPass(images[cast<i32>(image)].view, cast<VkImageView>(0), extent, clear);
+        passDepth := depth;
+        VkImageView depthView;
+        if (depth.valid) { depth.Use(commands, ImageUse.DepthAttachment); depthView = depth.view; };
+        StartPass(images[cast<i32>(image)].view, depthView, extent, used);
     };
 
     // Starts drawing on textures made by MakeTarget, of one size, cleared to a colour and to the furthest depth. Either can be
     // nullptr. Shaders can read them once the pass has ended.
     void BeginTexturePass(GpuTexture &color, GpuTexture &depth, vec4 clear)
+    {
+        PassSettings settings;
+        settings.color = clear;
+        BeginTexturePassWith(color, depth, settings);
+    };
+    void BeginTexturePassWith(GpuTexture &color, GpuTexture &depth, PassSettings &settings)
     {
         passColor := color;
         passDepth := depth;
@@ -163,7 +196,7 @@ struct Frames
         VkExtent2D size;
         if (depth.valid) { depth.Use(commands, ImageUse.DepthAttachment); depthView = depth.view; size = { cast<u32>(depth.width), cast<u32>(depth.height) }; };
         if (color.valid) { color.Use(commands, ImageUse.ColorAttachment); colorView = color.view; size = { cast<u32>(color.width), cast<u32>(color.height) }; };
-        StartPass(colorView, depthView, size, clear);
+        StartPass(colorView, depthView, size, settings);
     };
 
     void EndPass()
@@ -184,6 +217,7 @@ struct Frames
         vkCmdBindVertexBuffers(commands, 0, 1, geometry.vertices.buffer, start);
         if (geometry.indices.size > 0) { vkCmdBindIndexBuffer(commands, geometry.indices.buffer, 0, VkIndexType.VK_INDEX_TYPE_UINT32); };
     };
+    void BindVertices(VkBuffer vertices, u64 start) { vkCmdBindVertexBuffers(commands, 0, 1, vertices, start); };    // see gVertexMemory
     void SetPrimType(PrimType type) { vkCmdSetPrimitiveTopology(commands, cast<VkPrimitiveTopology>(cast<i32>(type))); };
     void Draw(i32 first, i32 count)
     {
@@ -203,29 +237,41 @@ struct Frames
 
     // ------------------------------------------------------------------ the rest is for the functions above
 
-    void StartPass(VkImageView colorView, VkImageView depthView, VkExtent2D size, vec4 clear)
+    void StartPass(VkImageView colorView, VkImageView depthView, VkExtent2D size, PassSettings &settings)
     {
         VkRenderingAttachmentInfo color;
         color.imageView = colorView;
         color.imageLayout = VkImageLayout.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        color.loadOp = VkAttachmentLoadOp.VK_ATTACHMENT_LOAD_OP_CLEAR;
+        color.loadOp = VkAttachmentLoadOp.VK_ATTACHMENT_LOAD_OP_LOAD;
+        if (settings.clearColor) { color.loadOp = VkAttachmentLoadOp.VK_ATTACHMENT_LOAD_OP_CLEAR; };
         color.storeOp = VkAttachmentStoreOp.VK_ATTACHMENT_STORE_OP_STORE;
+        vec4 clear = settings.color;
         color.clearValue.color.float32 = { clear.x, clear.y, clear.z, clear.w };
         VkRenderingAttachmentInfo depth;
         depth.imageView = depthView;
         depth.imageLayout = VkImageLayout.VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-        depth.loadOp = VkAttachmentLoadOp.VK_ATTACHMENT_LOAD_OP_CLEAR;
+        depth.loadOp = VkAttachmentLoadOp.VK_ATTACHMENT_LOAD_OP_LOAD;
+        if (settings.clearDepth) { depth.loadOp = VkAttachmentLoadOp.VK_ATTACHMENT_LOAD_OP_CLEAR; };
         depth.storeOp = VkAttachmentStoreOp.VK_ATTACHMENT_STORE_OP_STORE;
-        depth.clearValue.depthStencil = { 1.0, 0 };
+        depth.clearValue.depthStencil = { settings.depth, 0 };
         VkRenderingInfo info;
         info.renderArea.extent = size;
         info.layerCount = 1;
         if (colorView != cast<VkImageView>(0)) { info.colorAttachmentCount = 1; info.pColorAttachments := color; };
         if (depthView != cast<VkImageView>(0)) { info.pDepthAttachment := depth; };
         vkCmdBeginRendering(commands, info);
-        VkViewport viewport = { 0.0, 0.0, cast<f32>(size.width), cast<f32>(size.height), 0.0, 1.0 };
+        f32 w = cast<f32>(size.width);
+        f32 h = cast<f32>(size.height);
+        rect v = settings.viewport;
+        VkViewport viewport = { v.x * w, v.y * h, v.w * w, v.h * h, settings.minDepth, settings.maxDepth };
         vkCmdSetViewport(commands, 0, 1, viewport);
-        vkCmdSetScissor(commands, 0, 1, info.renderArea);
+        rect s = settings.scissor;                                              // to whole pixels, so that neighbours share an edge
+        i32 left = ClampI32(RoundF32(s.x * w), 0, cast<i32>(size.width));
+        i32 top = ClampI32(RoundF32(s.y * h), 0, cast<i32>(size.height));
+        i32 right = ClampI32(RoundF32(s.x2() * w), left, cast<i32>(size.width));
+        i32 bottom = ClampI32(RoundF32(s.y2() * h), top, cast<i32>(size.height));
+        VkRect2D scissor = { { left, top }, { cast<u32>(right - left), cast<u32>(bottom - top) } };
+        vkCmdSetScissor(commands, 0, 1, scissor);
     };
 
     bool Finish(Screenshot &shot)

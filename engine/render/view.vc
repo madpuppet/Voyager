@@ -1,0 +1,23 @@
+// Where a pass is seen from (Vahl's View). +y is up, +z goes into the screen, and the front of a triangle is clockwise.
+// Passes can share one. Change it on the drawing thread, before gRenderScenes.Draw.
+import "gfx/uniforms.vc";
+
+struct View
+{
+    mat4x4 camera = { { { 1.0, 0.0, 0.0, 0.0 }, { 0.0, 1.0, 0.0, 0.0 }, { 0.0, 0.0, 1.0, 0.0 }, { 0.0, 0.0, 0.0, 1.0 } } };    // where it is, as LookAt gives
+    f32 fov = 1.5707963;               // from top to bottom, in radians
+    f32 nearPlane = 0.5;
+    f32 farPlane = 20.0;
+    rect orthoRect = { 0.0, 0.0, 1.0, 1.0 };                     // what 2D drawing sees, from the bottom left
+    f32 orthoNear;
+    f32 orthoFar = 1.0;
+
+    UBO_View Uniforms(f32 aspectRatio)
+    {
+        UBO_View u;
+        u.view = inverse(camera);
+        u.proj = mat_perspective(fov, aspectRatio, nearPlane, farPlane);
+        u.ortho = OrthoProj(orthoRect, orthoNear, orthoFar);
+        return u;
+    };
+};

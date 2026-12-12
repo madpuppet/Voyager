@@ -1,0 +1,387 @@
+// The passes that make up a frame, from Vahl's project_renderscene.shad (Vahl's RenderSceneManager):
+//
+//     texture: sceneColor                     something to draw on, which materials can then use by name
+//         format: R8G8B8A8_UNORM              a PixelFormat
+//         size: 256 256                       without it, it's always the window's size
+//     pass: main
+//         colorAttachment: sceneColor         one of the textures, or swapChainColor for the window
+//             clear: 0 0.7 1 0                without it, what's there is kept
+//         depthAttachment: sceneDepth         swapChainDepth is always there
+//             clear: 1 0
+//         viewport: 0 0 1 1                   parts of what it draws on, from the top left
+//         scissor: 0 0 1 1
+//         depth: 0 1
+//     scene: standard                         the passes to draw, in order
+//         pass: main
+//
+// Every scene also ends with the pass _systemui, over everything on the window, for things like the frame rate.
+//
+//     gAssets.Start();
+//     gRenderScenes.Load("project:project_renderscene.shad");          // before loading any materials
+//     gRenderScenes.SetView("main", camera);
+//     gRenderScenes.AddGraphicsTask("main", [] () { room.Draw(gDrawPass); });
+//     gRenderScenes.SetActiveScene("standard");
+//     ... if (gFrames.Begin()) { gRenderScenes.Draw(); gFrames.End(); };
+//     gRenderScenes.Stop();                                            // before gAssets.Stop
+import "assets/assets.vc";
+import "core/shad.vc";
+import "core/threads.vc";
+import "core/time.vc";
+import "draw.vc";
+import "view.vc";
+
+struct SceneTexture
+{
+    string name;
+    bool window;                       // it is the window
+    i32 width;                         // 0 if it follows the window's size
+    i32 height;
+    PixelFormat format;
+    Texture &texture;
+};
+
+struct ScenePass
+{
+    string name;
+    i32 pass;                          // from AddRenderPass
+    i32 color = -1;                    // in gRenderScenes.textures
+    i32 depth = -1;
+    PassSettings settings;
+    View &view;
+};
+
+struct Scene { string name; array<i32> passes; };                // in gRenderScenes.passes
+
+struct SceneTask { i32 handle; i32 pass; bool compute; bool enabled; thread_function run; };
+
+struct RenderScenes
+{
+    array<SceneTexture> textures;
+    array<ScenePass> passes;
+    array<Scene> scenes;
+    i32 active = -1;
+    i64 started;                       // when UBO_Global's time is 0
+    mutex access;                      // of the tasks, which can change on any thread
+    array<SceneTask> tasks;
+    i32 lastHandle;
+
+    // False if there's a mistake in it, which it says, and then there are no scenes.
+    bool Load(string &path)
+    {
+        array<u8> block;
+        if (!gFileManager.LoadFile(path, block)) { Error("couldn't read " + path); return false; };
+        string &text := block;
+        return LoadText(text, path);
+    };
+
+    bool LoadText(string &text, string &path)
+    {
+        Stop();
+        started = timer_now();
+        SceneTexture window;
+        window.name = "swapChainColor";
+        window.window = true;
+        textures.append(window);
+        array<ShadNode> roots = ShadParse(text);
+        if (ReadTextures(roots, path) && ReadPasses(roots, path) && ReadScenes(roots, path)) { return true; };
+        Stop();
+        return false;
+    };
+
+    void Stop()                        // on the drawing thread
+    {
+        iterate<i, t&> textures { if (t.texture.valid) { gAssets.Release(t.texture); }; };
+        textures.free();
+        passes.free();
+        scenes.free();
+        active = -1;
+        lock (access) { tasks.free(); };
+        gDraw.Free();
+        gRenderPasses.free();
+    };
+
+    bool SetActiveScene(string &name)
+    {
+        iterate<i, s&> scenes { if (StringEqual(s.name, name)) { active = i; return true; }; };
+        Error("there's no render scene called " + name);
+        return false;
+    };
+
+    // The view has to stay until Stop. A pass without one draws in pixels, from the bottom left of its viewport.
+    bool SetView(string &pass, View &view)
+    {
+        i32 found = FindPass(pass);
+        if (found < 0) { Error("there's no pass to see called " + pass); return false; };
+        passes[found].view := view;
+        return true;
+    };
+
+    // What to do in a pass, in the order they're added. Graphics tasks draw in gDrawPass. Compute tasks come before any of the
+    // pass's drawing. They give a handle for the two below, or -1 if there's no such pass.
+    i32 AddGraphicsTask(string &pass, thread_function &task) { return AddTask(pass, task, false); };
+    i32 AddComputeTask(string &pass, thread_function &task) { return AddTask(pass, task, true); };
+    bool RemoveTask(i32 handle)
+    {
+        lock (access) { iterate<i, t&> tasks { if (t.handle == handle) { tasks.remove(i); return true; }; }; };
+        return false;
+    };
+    bool SetTaskEnabled(i32 handle, bool enabled)
+    {
+        lock (access) { iterate<i, t&> tasks { if (t.handle == handle) { t.enabled = enabled; return true; }; }; };
+        return false;
+    };
+
+    void Draw()                        // the active scene, between gFrames.Begin and End. Without one, the window is black
+    {
+        i32 width = cast<i32>(gFrames.extent.width);
+        i32 height = cast<i32>(gFrames.extent.height);
+        if (active < 0) { gFrames.BeginPass({ 0.0, 0.0, 0.0, 1.0 }); gFrames.EndPass(); return; };
+        iterate<i, t&> textures { if (t.texture.valid && t.width == 0) { t.texture.Resize(width, height); }; };
+        UBO_Global global;
+        global.time = cast<f32>(SecondsSince(started));
+        pointer p := global;
+        gBindings.SetUniforms(UniformSlot.Global, p);
+        array<i32> order = scenes[active].passes;                // a task can change the active scene
+        iterate<i, pass> order { DrawPass(pass, width, height); };
+    };
+
+    // ------------------------------------------------------------------ the rest is for the functions above
+
+    void DrawPass(i32 index, i32 width, i32 height)
+    {
+        ScenePass &pass := passes[index];
+        GpuTexture &color;
+        GpuTexture &depth;
+        if (pass.depth >= 0) { depth := textures[pass.depth].texture.gpu; width = depth.width; height = depth.height; };
+        bool window = pass.color >= 0 && textures[pass.color].window;
+        if (pass.color >= 0 && !window) { color := textures[pass.color].texture.gpu; width = color.width; height = color.height; };
+
+        rect part = pass.settings.viewport;
+        f32 w = part.w * cast<f32>(width);
+        f32 h = part.h * cast<f32>(height);
+        View pixels;
+        pixels.orthoRect = { 0.0, 0.0, w, h };
+        View &view := pixels;
+        if (pass.view.valid) { view := pass.view; };
+        UBO_View seen = view.Uniforms(w / h);
+        pointer p := seen;
+        gGpuTimers.Begin(pass.name);
+        gBindings.SetUniforms(UniformSlot.View, p);
+        RunTasks(index, true);
+        if (window) { gFrames.BeginWindowPass(depth, pass.settings); }
+        else { gFrames.BeginTexturePassWith(color, depth, pass.settings); };
+        gDrawPass = pass.pass;
+        RunTasks(index, false);
+        gDrawPass = -1;
+        gFrames.EndPass();
+        gGpuTimers.End();
+    };
+
+    void RunTasks(i32 pass, bool compute)
+    {
+        array<SceneTask> running;                                // so a task can add and remove tasks
+        lock (access) { iterate<i, t&> tasks { if (t.pass == pass && t.compute == compute && t.enabled) { running.append(t); }; }; };
+        iterate<i, t&> running
+        {
+            t.run();
+            if (!compute) { gDraw.Flush(); };
+        };
+    };
+
+    i32 AddTask(string &pass, thread_function &task, bool compute)
+    {
+        i32 found = FindPass(pass);
+        if (found < 0) { Error("there's no pass to add a task to called " + pass); return -1; };
+        lock (access)
+        {
+            lastHandle += 1;
+            tasks.append({ lastHandle, found, compute, true, task });
+            return lastHandle;
+        };
+    };
+
+    i32 FindPass(string &name) { iterate<i, p&> passes { if (StringEqual(p.name, name)) { return i; }; }; return -1; };
+    i32 FindTexture(string &name) { iterate<i, t&> textures { if (StringEqual(t.name, name)) { return i; }; }; return -1; };
+
+    bool Mistake(string &path, string &what) { Error(path + ": " + what); return false; };
+
+    bool ReadTextures(array<ShadNode> &roots, string &path)
+    {
+        iterate<i, node&> roots
+        {
+            if (!node.IsName("texture")) { continue; };
+            SceneTexture t;
+            t.name = node.Text(0);
+            if (t.name.size() == 0 || FindTexture(t.name) >= 0 || StringEqual(t.name, "swapChainDepth"))
+            {
+                return Mistake(path, string.format("there can't be a texture called '{}', or there are two", t.name));
+            };
+            iterate<c, line&> node.children
+            {
+                ShadNode values = SplitValues(line);
+                string format = line.Text(0);
+                if (line.IsName("size"))
+                {
+                    t.width = values.I32(0);
+                    t.height = values.I32(1);
+                    if (t.width < 1 || t.height < 1) { return Mistake(path, t.name + " needs a width and a height in its size"); };
+                }
+                elif (line.IsName("format"))
+                {
+                    if (!PixelFormat.from_string(format, t.format)) { return Mistake(path, string.format("{} can't be '{}'", t.name, format)); };
+                }
+                else { return Mistake(path, string.format("a texture has no '{}'", line.field)); };
+            };
+            if (t.format == PixelFormat.Undefined) { return Mistake(path, t.name + " needs a format"); };
+            if (!AddTexture(t)) { return false; };
+        };
+        return true;
+    };
+
+    bool AddTexture(SceneTexture &t)
+    {
+        VkFormatFeatureFlags needed = VkFormatFeatureFlags.VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT;
+        if (PixelFormatFind(t.format).depth && !FormatCan(t.format, needed))
+        {
+            PixelFormat other = PixelFormat.D32_SFLOAT;                        // which every graphics card has
+            Log("RenderScene", string.format("{} is {}, as this graphics device has no {}", t.name, other, t.format));
+            t.format = other;
+        };
+        i32 width = t.width;
+        i32 height = t.height;
+        if (width == 0) { width = MaxI32(gWindow.PixelWidth(), 1); height = MaxI32(gWindow.PixelHeight(), 1); };
+        t.texture := MakeTargetTexture(t.name, width, height, t.format);
+        if (!t.texture.valid) { return false; };
+        textures.append(t);
+        return true;
+    };
+
+    bool ReadPasses(array<ShadNode> &roots, string &path)
+    {
+        iterate<i, node&> roots
+        {
+            if (!node.IsName("pass")) { continue; };
+            ScenePass pass;
+            pass.name = node.Text(0);
+            pass.settings.clearColor = false;
+            pass.settings.clearDepth = false;
+            if (pass.name.size() == 0 || FindPass(pass.name) >= 0)
+            {
+                return Mistake(path, string.format("there can't be a pass called '{}', or there are two", pass.name));
+            };
+            iterate<c, line&> node.children
+            {
+                ShadNode values = SplitValues(line);
+                if (line.IsName("colorAttachment") || line.IsName("depthAttachment"))
+                {
+                    if (!ReadAttachment(line, pass, path)) { return false; };
+                }
+                elif (line.IsName("viewport")) { pass.settings.viewport = values.Rect(0); }
+                elif (line.IsName("scissor")) { pass.settings.scissor = values.Rect(0); }
+                elif (line.IsName("depth")) { pass.settings.minDepth = values.F32(0); pass.settings.maxDepth = values.F32(1); }
+                else { return Mistake(path, string.format("a pass has no '{}'", line.field)); };
+            };
+            rect part = pass.settings.viewport;
+            if (part.w <= 0.0 || part.h <= 0.0) { return Mistake(path, pass.name + "'s viewport has no size"); };
+            if (!AddPass(pass, path)) { return false; };
+        };
+        if (FindPass("_systemui") >= 0) { return true; };
+        ScenePass system;
+        system.name = "_systemui";
+        system.color = 0;
+        system.settings.clearColor = false;
+        return AddPass(system, path);
+    };
+
+    bool ReadAttachment(ShadNode &node, ScenePass &pass, string &path)
+    {
+        string name = node.Text(0);
+        bool isDepth = node.IsName("depthAttachment");
+        if ((isDepth && pass.depth >= 0) || (!isDepth && pass.color >= 0))
+        {
+            return Mistake(path, string.format("{} can only have one {}", pass.name, node.field));
+        };
+        if (isDepth && StringEqual(name, "swapChainDepth") && FindTexture(name) < 0)            // it's only made if it's used
+        {
+            SceneTexture t;
+            t.name = name;
+            t.format = PixelFormat.D32_SFLOAT;
+            if (!AddTexture(t)) { return false; };
+        };
+        i32 found = FindTexture(name);
+        if (found < 0 || isDepth != PixelFormatFind(textures[found].format).depth)
+        {
+            return Mistake(path, string.format("{} can't have '{}' as its {}", pass.name, name, node.field));
+        };
+        if (isDepth) { pass.depth = found; } else { pass.color = found; };
+        iterate<c, line&> node.children
+        {
+            if (!line.IsName("clear")) { return Mistake(path, string.format("an attachment has no '{}'", line.field)); };
+            ShadNode values = SplitValues(line);
+            if (isDepth) { pass.settings.clearDepth = true; pass.settings.depth = values.F32(0); }
+            else { pass.settings.clearColor = true; pass.settings.color = values.Vec4(0); };
+        };
+        return true;
+    };
+
+    bool AddPass(ScenePass &pass, string &path)
+    {
+        if (pass.color < 0 && pass.depth < 0) { return Mistake(path, pass.name + " has nothing to draw on"); };
+        VkFormat color;
+        VkFormat depth;
+        if (pass.depth >= 0) { depth = PixelFormatFind(textures[pass.depth].format).format; };
+        if (pass.color >= 0)
+        {
+            SceneTexture &t := textures[pass.color];
+            color = PixelFormatFind(t.format).format;
+            if (t.window) { color = gFrames.format; };
+            if (pass.depth >= 0 && (t.width != textures[pass.depth].width || t.height != textures[pass.depth].height))
+            {
+                return Mistake(path, pass.name + "'s attachments aren't the same size");
+            };
+        };
+        pass.pass = AddRenderPass(pass.name, color, depth);
+        passes.append(pass);
+        return true;
+    };
+
+    bool ReadScenes(array<ShadNode> &roots, string &path)
+    {
+        i32 system = FindPass("_systemui");
+        iterate<i, node&> roots
+        {
+            if (node.IsName("texture") || node.IsName("pass")) { continue; };
+            if (!node.IsName("scene")) { return Mistake(path, string.format("'{}' isn't a texture, a pass or a scene", node.field)); };
+            Scene scene;
+            scene.name = node.Text(0);
+            iterate<c, line&> node.children
+            {
+                string name = line.Text(0);
+                i32 pass = FindPass(name);
+                if (!line.IsName("pass") || pass < 0)
+                {
+                    return Mistake(path, string.format("the scene {} can't have '{}: {}'", scene.name, line.field, name));
+                };
+                scene.passes.append(pass);
+            };
+            if (scene.passes.size() == 0 || scene.passes[scene.passes.size() - 1] != system) { scene.passes.append(system); };
+            scenes.append(scene);
+        };
+        return true;
+    };
+};
+
+// This file has spaces between its numbers, where others have commas.
+ShadNode SplitValues(ShadNode &line)
+{
+    ShadNode out;
+    out.field = line.field;
+    iterate<i, value&> line.values
+    {
+        array<string> parts = StringSplit(value, ' ');
+        iterate<p, part&> parts { if (part.size() > 0) { out.values.append(part); }; };
+    };
+    return out;
+};
+
+RenderScenes gRenderScenes;

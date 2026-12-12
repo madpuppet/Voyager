@@ -1,4 +1,4 @@
-// Textures, shaders, materials, meshes and the like, by name (Vahl's AssetManager, AssetFactory and AssetLoadedManager).
+// Textures, shaders, materials, meshes, fonts and the like, by name (Vahl's AssetManager, AssetFactory and AssetLoadedManager).
 //
 //     gAssets.Start();                                          // once gFrames has started and the files are mounted
 //     StaticMesh &room := GetMesh("viking_room");               // loads in the background, with everything it needs
@@ -17,6 +17,7 @@ import "textures.vc";
 import "shaders.vc";
 import "materials.vc";
 import "meshes.vc";
+import "fonts.vc";
 
 enum AssetState { Loading, Loaded, Failed };
 
@@ -83,7 +84,7 @@ struct Assets
         stopping = false;
         farm := new WorkerFarm;
         farm.Start(ThreadGUID.AssetManager, "assets", ClampI32(cpu_count() - 2, 2, 8));
-        kinds = { TextureKind(), ShaderKind(), MaterialKind(), MeshKind() };
+        kinds = { TextureKind(), ShaderKind(), MaterialKind(), MeshKind(), FontKind() };
     };
 
     // On the drawing thread, before gFrames.Stop. Frees every asset, whether or not it's been released.

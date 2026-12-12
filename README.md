@@ -19,8 +19,8 @@ powershell -ExecutionPolicy Bypass -File tests\run_tests.ps1
 ```
 
 The tests build and run each `tests\run\*.vc` optimised and with `--debug`. The `_vahl` tests compare with the output of
-Vahl's own C++ code (the maths bit for bit); `tests\vahl\make_reference.ps1` remakes that output. The `triangle`, `quad` and
-`assets` tests draw in a hidden window and check the pixels, so they need a graphics card with Vulkan 1.3.
+Vahl's own C++ code (the maths bit for bit); `tests\vahl\make_reference.ps1` remakes that output. The `triangle`, `quad`,
+`assets` and `render_scene` tests draw in a hidden window and check the pixels, so they need a graphics card with Vulkan 1.3.
 
 ## Layout
 
@@ -31,8 +31,9 @@ Vahl's own C++ code (the maths bit for bit); `tests\vahl\make_reference.ps1` rem
 | `engine/platform/<platform>` | every other operating system call, behind the same `Platform...` functions on each platform |
 | `engine/gfx` | Vulkan |
 | `engine/gfx/shaders` | what shaders include: `#include "bindings.glsl"` |
-| `engine/assets` | textures, shaders, materials and meshes, from files |
-| `examples` | small programs: `examples\run.ps1 triangle`, `quad`, or `model`, which draws a TrainDefense2 model |
+| `engine/assets` | textures, shaders, materials, meshes and fonts, from files |
+| `engine/render` | what's in a frame: render scenes, views and drawing shapes |
+| `examples` | small programs: `examples\run.ps1 triangle`, `quad`, `model`, which draws a TrainDefense2 model, or `scene`, which draws its render scene |
 | `native` | C code, which `tools\vizc.ps1` builds into a library when it changes: zlib 1.3.1 (its licence is in `zlib.h`) and stb_image 2.29 (public domain) |
 
 ## What's ported
@@ -70,6 +71,47 @@ Vahl's own C++ code (the maths bit for bit); `tests\vahl\make_reference.ps1` rem
 | `engine/assets/shaders.vc` | `Shader` |
 | `engine/assets/materials.vc` | `Material` |
 | `engine/assets/meshes.vc`, `obj.vc` | `StaticMesh` |
+| `engine/assets/fonts.vc` | `BitmapFont` |
+| `engine/render/render_scene.vc` | `RenderSceneManager`, and `renderscene.py` |
+| `engine/render/view.vc` | `View` |
+| `engine/render/draw.vc` | `ImmDynamicRenderer` and `DefDynamicRenderer` |
+
+### Coming from Vahl's render scenes
+
+```c
+gAssets.Start();
+gRenderScenes.Load("project:project_renderscene.shad");         // before loading any materials
+gRenderScenes.SetView("main", camera);
+gRenderScenes.AddGraphicsTask("main", [] () { room.Draw(gDrawPass); });
+gRenderScenes.AddGraphicsTask("ui", [] ()
+{
+    gDraw.UseMaterial(white);
+    gDraw.AddQuad({ 20.0, 20.0, 400.0, 50.0 }, 0.0, 0xFFFFFFFF);
+    font.DrawText(gDraw, "Score: 10", { 20.0, 20.0, 400.0, 50.0 }, 0.0, Alignment.Center, 32.0, red, 3.0, TextFlags.None);
+});
+gRenderScenes.SetActiveScene("standard");
+...
+if (gFrames.Begin()) { gRenderScenes.Draw(); gFrames.End(); };
+```
+
+* TrainDefense2's `project_renderscene.shad` works as it is. The program reads it when it starts, so no code is generated from it,
+  and a mistake in it says what's wrong.
+* A texture's `size` counts. `renderscene.py` made every texture the window's size, so TrainDefense2's `bee`, which asks for
+  256 by 256, was bigger in Vahl.
+* A depth format that the graphics card doesn't have becomes `D32_SFLOAT`. AMD cards generally lack `D24_UNORM_S8_UINT`.
+* A pass can have one `colorAttachment`.
+* A task's handle is its own. In Vahl every pass counted from 1, so removing a task could take one from another pass instead.
+* Each pass is timed by `gGpuTimers`, under its name.
+* `View` is plain fields: `camera.fov`, and `camera.camera = LookAt(...)`. A pass without one draws in pixels, from the bottom left.
+* `ImmDynamicRenderer` and `DefDynamicRenderer` are one struct, `DrawList`. `gDraw` is for drawing straight away. Other lists can be
+  filled on any thread, and `Draw` puts one in the pass that's being drawn, which is the order that `drawOrder` gave.
+* `UseMaterial` can come before or after `StartPrimitive`. In Vahl, a material set before starting lines drew as triangles.
+* What's drawn one after another with one material is sent to the GPU as one thing.
+* There's no limit of 65536 triangles, after which Vahl left the rest out.
+* `RenderText` is `DrawText`, and says which list the text goes in.
+* A font's characters can be on several pages. Vahl drew them all with the first page's material.
+* `show.font` is the global `gShowFontBorders`, for a program to put on its command line.
+* Left out: the `assetserver` scene, and `BFRF_WordWrap`, which did nothing.
 
 ### Coming from Vahl's assets
 
@@ -127,7 +169,7 @@ gAssets.Release(room);
 * A pipeline's vertex inputs come from its vertex struct by reflection, so a new vertex format is only a struct.
 * `SamplerWrap_MirrorRepeat` and `MirrorClamp` did each other's job in Vahl.
 * Vahl had arrays of 3D and cube textures too, which nothing put anything in. They're left out until something needs them.
-* Still to come: the sound device.
+* Still to come: the sound device, and drawing on a thread of its own.
 
 ### Coming from Vahl's core
 

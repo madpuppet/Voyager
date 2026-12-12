@@ -1,0 +1,448 @@
+// Render scenes, views, draw lists and fonts, with small files it writes itself: passes that clear, keep, share a depth texture
+// and draw on part of it, tasks, text in every corner, and mistakes in files. The errors it prints are the ones it expects. The
+// Vulkan validation layer has to have nothing to say, if it's installed.
+import "assets/assets.vc";
+import "render/render_scene.vc";
+
+i32 gFailed;
+void check(string &what, bool ok) { if (!ok) { print("FAILED: {}\n", what); gFailed += 1; }; };
+void Near(string &what, f32 got, f32 wanted) { check(string.format("{}: got {:.3f}, not {:.3f}", what, got, wanted), AbsF32(got - wanted) < 0.001); };
+
+struct UBO_Flat { vec4 color; texidx4 tex; smpidx4 smp; };
+
+Screenshot gShot;
+Material &gFlat;
+Material &gOther;
+Material &gShow;
+Material &gShowSmall;
+Material &gDeep;
+View gView;
+string gOrder;
+
+void Put(string &name, string &text) { check("write " + name, gFileManager.SaveFile("src:" + name, text)); };
+
+void Frame()                           // draws the scene, and keeps the picture
+{
+    if (!gFrames.Begin()) { check("begin", false); return; };
+    gRenderScenes.Draw();
+    check("capture", gFrames.EndAndCapture(gShot));
+};
+void Seen(string &what, i32 x, i32 y, i32 r, i32 g, i32 b)       // from the bottom left, as everything 2D is
+{
+    rawptr pixel := gShot.pixels[((gShot.height - 1 - y) * gShot.width + x) * 4];
+    array<u8, 4> &got := pixel;
+    bool same = AbsI32(cast<i32>(got[0]) - r) <= 2 && AbsI32(cast<i32>(got[1]) - g) <= 2 && AbsI32(cast<i32>(got[2]) - b) <= 2;
+    check(string.format("{} at {} {}: got {} {} {}, not {} {} {}", what, x, y, got[0], got[1], got[2], r, g, b), same);
+};
+
+string gShaderStart = "UBO_Flat Material;\nVS_IN Vertex_p3f_t2f_c4b\nVS_TO_FS vec4 tint\nVS_TO_FS vec2 uv\nFS_OUT vec4 outColor\nVERTEX_SHADER_CODE\nvoid main() { gl_Position = View.";
+string gShaderEnd = " * Model.model * vec4(pos, 1.0); tint = color; uv = texCoord; }\nFRAGMENT_SHADER_CODE\nvoid main() { outColor = tint * Material.color";
+string gTextured = " * texture(sampler2D(globalTextures2d[Material.tex.x], globalSamplers[Material.smp.x]), uv)";
+
+string gScene = "texture: small\n\tformat: R8G8B8A8_UNORM\n\tsize: 16 8\n\ntexture: scene\n\tformat: R8G8B8A8_UNORM\ntexture: depths\n\tformat: D24_UNORM_S8_UINT\n\npass: small\n\tcolorAttachment: small\n\t\tclear: 1 0 0 1\npass: main\n\tcolorAttachment: scene\n\t\tclear: 0 0 1 1\n\tdepthAttachment: depths\n\t\tclear: 1 0\npass: more\n\tcolorAttachment: scene\n\tdepthAttachment: depths\npass: corner\n\tcolorAttachment: swapChainColor\n\tdepthAttachment: swapChainDepth\n\t\tclear: 1 0\n\tviewport: 0.5 0 0.5 0.5\n\tscissor: 0.5 0 0.25 1\npass: ui\n\tcolorAttachment: swapChainColor\npass: cleared\n\tcolorAttachment: swapChainColor\n\t\tclear: 0 1 0 1\nscene: whole\n\tpass: small\n\tpass: main\n\tpass: more\n\tpass: ui\n\tpass: corner\nscene: plain\n\tpass: cleared\n\t# the same as without this\n\tpass: _systemui\nscene: nothing\n";
+
+void WriteFiles()
+{
+    Put("ortho.shader", gShaderStart + "ortho" + gShaderEnd + "; }\n");
+    Put("camera.shader", gShaderStart + "proj * View.view" + gShaderEnd + "; }\n");
+    Put("show.shader", gShaderStart + "ortho" + gShaderEnd + gTextured + "; }\n");
+    string all = "renderpass: small, main, more, ui, corner, cleared, _systemui\n\tshader: ortho\n\tblend: blend\n";
+    Put("flat.material", all + "\tubo: UBO_Flat\n\t\tcolor: 1, 1, 1, 1\n");
+    Put("other.material", all + "\tubo: UBO_Flat\n\t\tcolor: 0, 1, 1, 1\n");
+    Put("white_ortho.material", all + "\tubo: UBO_Flat\n\t\tcolor: 1, 1, 1, 1\n");
+    Put("deep.material", "renderpass: main, more, corner\n\tshader: camera\n\tzread: true\n\tzwrite: true\n\tubo: UBO_Flat\n\t\tcolor: 1, 1, 1, 1\n");
+    Put("show.material", "renderpass: ui\n\tshader: show\n\tubo: UBO_Flat\n\t\tcolor: 1, 1, 1, 1\n\t\ttex: scene\n\t\tsmp: nnnccn\n");
+    Put("showsmall.material", "renderpass: ui\n\tshader: show\n\tubo: UBO_Flat\n\t\tcolor: 1, 1, 1, 1\n\t\ttex: small\n\t\tsmp: nnnccn\n");
+
+    // three characters, 10 high, over two pages
+    string chars = "\tchars: 4\n\t\tchar: 65\n\t\t\tpos: 10,20\n\t\t\tsize: 12,12\n\t\t\tpage: 0\n\t\t\toffset: -1,-1\n\t\t\tadvance: 14\n\t\tchar: 98\n\t\t\tpos: 0,0\n\t\t\tsize: 8,22\n\t\t\tpage: 1\n\t\t\toffset: 1,-5\n\t\t\tadvance: 10\n\t\tchar: 233\n\t\t\tpos: 0,0\n\t\t\tsize: 12,12\n\t\t\tpage: 0\n\t\t\toffset: -1,-1\n\t\t\tadvance: 20\n\t\tchar: 32\n\t\t\tadvance: 5\n";
+    Put("test.fnt", "font: test\n\tpages: 2\n\tpageWidth: 100\n\tpageHeight: 50\n\tfontSize: 10\n\tlineHeight: 12\n\tcropSDF: 1\n" + chars);
+    Put("test_page0.material", all + "\tubo: UBO_Flat\n\t\tcolor: 1, 1, 1, 1\n");
+    Put("test_page1.material", all + "\tubo: UBO_Flat\n\t\tcolor: 0, 1, 0, 1\n");
+    Put("nopages.fnt", "font: nopages\n" + chars);
+    Put("wrongpage.fnt", "font: wrongpage\n\tpages: 1\n" + chars);
+    Put("lost.fnt", "font: lost\n\tpages: 1\n\tchars: 1\n\t\tchar: 65\n\t\t\tsize: 10,10\n\t\t\tadvance: 10\n");
+};
+
+void testMistake(string &why, string &text)
+{
+    check(why, !gRenderScenes.LoadText(text, why) && gRenderScenes.passes.size() == 0 && gRenderPasses.size() == 0 && gAssets.assets.size() == 0);
+};
+void testMistakes()
+{
+    string texture = "texture: t\n\tformat: R8G8B8A8_UNORM\n\tsize: 4 4\n";
+    string depth = "texture: d\n\tformat: D32_SFLOAT\n\tsize: 8 8\n";
+    check("no file", !gRenderScenes.Load("src:nothing.shad"));
+    testMistake("no format", "texture: t\n\tsize: 4 4\n");
+    testMistake("bad format", "texture: t\n\tformat: RGB\n");
+    testMistake("bad size", "texture: t\n\tformat: R8_UNORM\n\tsize: 4\n");
+    testMistake("two textures", texture + texture);
+    testMistake("the window's name", "texture: swapchaincolor\n\tformat: R8_UNORM\n");
+    testMistake("a misspelling", "texture: t\n\tfromat: R8_UNORM\n");
+    testMistake("not a thing", texture + "passes: p\n");
+    testMistake("nothing to draw on", "pass: p\n");
+    testMistake("no such texture", "pass: p\n\tcolorAttachment: t\n");
+    testMistake("depth as colour", depth + "pass: p\n\tcolorAttachment: d\n");
+    testMistake("colour as depth", texture + "pass: p\n\tdepthAttachment: t\n");
+    testMistake("two colours", texture + "pass: p\n\tcolorAttachment: t\n\tcolorAttachment: swapChainColor\n");
+    testMistake("different sizes", texture + depth + "pass: p\n\tcolorAttachment: t\n\tdepthAttachment: d\n");
+    testMistake("a size and the window", depth + "pass: p\n\tcolorAttachment: swapChainColor\n\tdepthAttachment: d\n");
+    testMistake("no viewport", texture + "pass: p\n\tcolorAttachment: t\n\tviewport: 0 0 1\n");
+    testMistake("two passes", texture + "pass: p\n\tcolorAttachment: t\npass: P\n\tcolorAttachment: t\n");
+    testMistake("no such pass", "scene: s\n\tpass: p\n");
+    check("no scenes", !gRenderScenes.SetActiveScene("standard"));
+};
+
+void testView()
+{
+    View view;
+    UBO_View u = view.Uniforms(2.0);
+    vec4 at = { 0.0, 0.0, 0.5, 1.0 };                            // a default one is at 0 0 0, looking along +z
+    vec4 near = at * u.view * u.proj;
+    Near("near", near.z / near.w, 0.0);
+    at.z = 20.0;
+    vec4 far = at * u.view * u.proj;
+    Near("far", far.z / far.w, 1.0);
+    view.camera = LookAt({ 0.0, 5.0, 0.0 }, { 10.0, 5.0, 0.0 }, { 0.0, 1.0, 0.0 });
+    u = view.Uniforms(2.0);
+    vec4 ahead = { 10.0, 5.0, 0.0, 1.0 };
+    vec4 seen = ahead * u.view;
+    Near("ahead x", seen.x, 0.0);
+    Near("ahead z", seen.z, 10.0);
+    vec4 up = { 10.0, 15.0, 0.0, 1.0 };                          // the top edge, with 90 degrees to see
+    seen = up * u.view * u.proj;
+    Near("top", seen.y / seen.w, -1.0);
+    vec4 side = { 10.0, 5.0, -20.0, 1.0 };                       // +z ahead and +y up put +x on the right
+    seen = side * u.view * u.proj;
+    Near("right", seen.x / seen.w, 1.0);
+    view.orthoRect = { 0.0, 0.0, 40.0, 20.0 };
+    u = view.Uniforms(2.0);
+    vec4 corner = { 40.0, 20.0, 1.0, 1.0 };
+    seen = corner * u.ortho;
+    Near("corner x", seen.x, 1.0);
+    Near("corner y", seen.y, -1.0);
+    Near("corner z", seen.z, 1.0);
+};
+
+void AddSquare(DrawList &list, Material &material, f32 z, u32 color)                        // facing a camera that looks along +z
+{
+    list.UseMaterial(material);
+    list.AddQuad({ -0.5, -0.5, 1.0, 1.0 }, z, color);
+};
+
+void testPasses()
+{
+    check("load", gRenderScenes.LoadText(gScene, "scene"));
+    check("formats", gRenderPasses.size() == 7 && gRenderPasses[0].color == VkFormat.VK_FORMAT_R8G8B8A8_UNORM &&
+        gRenderPasses[0].depth == VkFormat.VK_FORMAT_UNDEFINED && gRenderPasses[3].depth == VkFormat.VK_FORMAT_D32_SFLOAT &&
+        gRenderPasses[4].color == gFrames.format);
+    gFlat := GetMaterial("flat");
+    gOther := GetMaterial("other");
+    gShow := GetMaterial("show");
+    gDeep := GetMaterial("deep");
+    gShowSmall := GetMaterial("showsmall");
+    gAssets.Wait();
+    check("materials", gFlat.IsLoaded() && gOther.IsLoaded() && gShow.IsLoaded() && gDeep.IsLoaded() && gShowSmall.IsLoaded());
+    check("sizes", gRenderScenes.textures[1].texture.gpu.width == 16 && gRenderScenes.textures[2].texture.gpu.width == 64);
+
+    Frame();                                                     // no scene is active yet
+    Seen("no scene", 30, 30, 0, 0, 0);
+    check("active", gRenderScenes.SetActiveScene("PLAIN"));
+    Frame();
+    Seen("cleared", 30, 30, 0, 255, 0);
+    check("nothing", gRenderScenes.SetActiveScene("nothing"));   // only _systemui, with nothing there to keep
+    Frame();
+    Seen("nothing", 30, 30, 0, 0, 0);
+
+    gView.fov = 1.5707963;                                       // at z 1, it sees -1 to 1
+    gView.camera = LookAt({ 0.0, 0.0, -1.0 }, { 0.0, 0.0, 0.0 }, { 0.0, 1.0, 0.0 });
+    check("views", gRenderScenes.SetView("main", gView) && gRenderScenes.SetView("more", gView) && gRenderScenes.SetView("corner", gView));
+    check("no view", !gRenderScenes.SetView("none", gView));
+    gRenderScenes.AddGraphicsTask("small", [] () { gDraw.UseMaterial(gFlat); gDraw.AddQuad({ 0.0, 0.0, 8.0, 4.0 }, 0.0, 0xFFFFFFFF); });
+    gRenderScenes.AddGraphicsTask("main", [] () { AddSquare(gDraw, gDeep, 0.0, 0xFF0000FF); });
+    gRenderScenes.AddGraphicsTask("more", [] ()                  // keeps what main drew, and its depths
+    {
+        DrawList list;
+        AddSquare(list, gDeep, 0.0, 0xFFFFFFFF);
+        list.DrawAt(mat_translate({ 0.5, 0.0, 0.5 }));           // a little of it is behind
+    });
+    gRenderScenes.AddGraphicsTask("ui", [] ()
+    {
+        gDraw.UseMaterial(gShow);
+        gDraw.AddQuad({ 0.0, 0.0, 64.0, 64.0 }, 0.0, 0xFFFFFFFF);
+        gDraw.UseMaterial(gShowSmall);
+        gDraw.AddQuad({ 0.0, 0.0, 16.0, 8.0 }, 0.0, 0xFFFFFFFF);
+    });
+    gRenderScenes.AddGraphicsTask("corner", [] () { AddSquare(gDraw, gDeep, 0.0, 0xFF00FF00); });
+    check("whole", gRenderScenes.SetActiveScene("whole"));
+    Frame();
+    Seen("main's clear", 8, 54, 0, 0, 255);
+    Seen("main", 20, 30, 255, 0, 0);
+    Seen("main is in front", 40, 30, 255, 0, 0);
+    Seen("more", 52, 30, 255, 255, 255);
+    Seen("small", 4, 2, 255, 255, 255);
+    Seen("small's clear", 12, 6, 255, 0, 0);
+    Seen("corner", 42, 48, 0, 255, 0);                           // its square goes from 40 to 56, but is cut off at 48
+    Seen("corner's edge", 46, 48, 0, 255, 0);
+    Seen("scissored", 50, 48, 0, 0, 255);
+    check("timed", gGpuTimers.frames[0].times.size() + gGpuTimers.frames[1].times.size() >= 6);
+    gAssets.Release(gShowSmall);
+};
+
+void Begin() { gRenderScenes.tasks.clear(); check("plain", gRenderScenes.SetActiveScene("plain")); };
+
+void Note(string &what) { gOrder += what; };
+void testTasks()
+{
+    Begin();
+    i32 a = gRenderScenes.AddGraphicsTask("cleared", [] () { Note("a"); });
+    i32 b = gRenderScenes.AddGraphicsTask("_systemui", [] () { Note("b"); });
+    i32 c = gRenderScenes.AddComputeTask("cleared", [] () { Note("c"); });
+    i32 d = gRenderScenes.AddGraphicsTask("cleared", [] () { Note("d"); });
+    check("no pass", gRenderScenes.AddGraphicsTask("none", [] () { }) == -1);
+    Frame();
+    check("order " + gOrder, StringSame(gOrder, "cadb"));
+    gOrder = "";
+    check("disable", gRenderScenes.SetTaskEnabled(a, false) && gRenderScenes.RemoveTask(c) && !gRenderScenes.RemoveTask(c));
+    Frame();
+    check("order " + gOrder, StringSame(gOrder, "db"));
+    gOrder = "";
+    gRenderScenes.SetTaskEnabled(a, true);
+    gRenderScenes.AddGraphicsTask("cleared", [a, b, d] ()        // while they're running
+    {
+        Note("e");
+        gRenderScenes.RemoveTask(d);
+        gRenderScenes.RemoveTask(b);
+        gRenderScenes.AddGraphicsTask("_systemui", [] () { Note("f"); });
+        gRenderScenes.SetActiveScene("nothing");
+    });
+    Frame();
+    check("order " + gOrder, StringSame(gOrder, "adef"));
+    gOrder = "";
+    Frame();
+    check("order " + gOrder, StringSame(gOrder, "f"));
+    gOrder.free();
+};
+
+void testLists()
+{
+    Begin();
+    DrawList list;
+    list.AddQuad({ 0.0, 0.0, 1.0, 1.0 }, 0.0, 0xFFFFFFFF);
+    check("no material", list.commands.size() == 0 && list.vertices.size() == 0);
+    list.UseMaterial(gFlat);
+    list.AddQuad({ 0.0, 0.0, 1.0, 1.0 }, 0.0, 0xFFFFFFFF);
+    list.AddQuad({ 0.0, 0.0, 1.0, 1.0 }, 0.0, 0xFFFFFFFF);
+    check("joined", list.commands.size() == 1 && list.commands[0].count == 12);
+    list.AddOutline({ 0.0, 0.0, 1.0, 1.0 }, 0.0, 0xFFFFFFFF);
+    list.AddOutline({ 0.0, 0.0, 1.0, 1.0 }, 0.0, 0xFFFFFFFF);
+    check("strips aren't joined", list.commands.size() == 3 && list.commands[2].first == 17);
+    list.UseMaterial(gOther);
+    list.AddQuad({ 0.0, 0.0, 1.0, 1.0 }, 0.0, 0xFFFFFFFF);
+    check("another material", list.commands.size() == 4 && list.commands[3].first == 22);
+    list.StartPrimitive(PrimType.LineList);
+    list.EndPrimitive();
+    check("nothing in it", list.commands.size() == 4);
+    list.Clear();
+    check("cleared", list.commands.size() == 0 && list.vertices.size() == 0);
+
+    gRenderScenes.AddGraphicsTask("cleared", [] ()               // 12 MB of vertices: the memory has to grow in the frame
+    {
+        gDraw.UseMaterial(gFlat);
+        gDraw.AddQuad({ 0.0, 0.0, 16.0, 64.0 }, 0.0, 0xFF0000FF);
+        gDraw.Flush();
+        countup<i> 1..80000 { gDraw.AddQuad({ 16.0, 0.0, 16.0, 64.0 }, 0.0, 0xFFFFFFFF); };
+        gDraw.Flush();
+        gDraw.UseMaterial(gOther);
+        gDraw.AddQuad({ 32.0, 0.0, 16.0, 64.0 }, 0.0, 0xFFFFFFFF);
+        gDraw.AddOutline({ 50.5, 10.5, 10.0, 20.0 }, 0.0, 0xFFFFFFFF);
+        gDraw.UseMaterial(gShow);                                // not for this pass, so it draws nothing
+        gDraw.AddQuad({ 0.0, 0.0, 64.0, 64.0 }, 0.0, 0xFFFFFFFF);
+        gDraw.UseMaterial(gFlat);
+        gDraw.StartPrimitive(PrimType.LineList);
+        gDraw.AddVert({ 50.0, 40.5, 0.0 }, { 0.0, 0.0 }, 0xFFFF0000);
+        gDraw.AddVert({ 60.0, 40.5, 0.0 }, { 0.0, 0.0 }, 0xFFFF0000);
+        gDraw.EndPrimitive();
+    });
+    gRenderScenes.AddGraphicsTask("cleared", [] ()               // triangles again, after lines
+    {
+        gDraw.UseMaterial(gFlat);
+        gDraw.AddQuad({ 52.0, 50.0, 8.0, 8.0 }, 0.0, 0x80000000);
+    });
+    countup<i> 1..3 { Frame(); };
+    Seen("first", 8, 30, 255, 0, 0);
+    Seen("many", 24, 30, 255, 255, 255);
+    Seen("last", 40, 30, 0, 255, 255);
+    Seen("outline's left", 50, 20, 0, 255, 255);
+    Seen("outline's top", 55, 30, 0, 255, 255);
+    Seen("outline's inside", 55, 20, 0, 255, 0);
+    Seen("line", 55, 40, 0, 0, 255);
+    Seen("beside the line", 55, 42, 0, 255, 0);
+    Seen("see through", 56, 54, 0, 188, 0);
+};
+
+Font &gFont;
+TextFlags gFlags;
+string gText;
+
+void Corners(Alignment align, f32 x, f32 y)                      // where the crop's edge of "A" should be, and its size 8 high
+{
+    array<TextBox> boxes = gFont.Layout("A", { 10.0, 20.0, 100.0, 50.0 }, align, 8.0, TextFlags.None);
+    Near(string.format("{} x", align), boxes[0].x1 + 0.8, x);
+    Near(string.format("{} y", align), boxes[0].y1 + 0.8, y);
+    Near(string.format("{} height", align), boxes[0].y2 - boxes[0].y1, 9.6);
+};
+
+void testFonts()
+{
+    Begin();
+    gFont := GetFont("test");
+    DrawList none;
+    vec4 white = { 1.0, 1.0, 1.0, 1.0 };
+    Font &nopages := GetFont("nopages");
+    gAssets.Wait();                                              // so that the errors are always in this order
+    Font &wrongpage := GetFont("wrongpage");
+    gAssets.Wait();
+    Font &lost := GetFont("lost");
+    gAssets.Wait();
+    check("font", gFont.IsLoaded() && gFont.pages.size() == 2 && gFont.chars.size() == 4 && gFont.about.lineHeight == 12);
+    check("bad fonts", nopages.info.HasFailed() && wrongpage.info.HasFailed());
+    check("defaults", lost.IsLoaded() && lost.about.fontSize == 32 && lost.about.pageSize.x == 1024);
+    nopages.DrawText(none, "A", { 0.0, 0.0, 10.0, 10.0 }, 0.0, Alignment.Center, 10.0, white, 0.0, TextFlags.None);
+    check("not loaded", none.vertices.size() == 0);
+
+    Near("width", gFont.CalcWidth("A b", 10.0), 29.0);
+    Near("double", gFont.CalcWidth("A b", 20.0), 58.0);
+    Near("unknown", gFont.CalcWidth("A?\n", 10.0), 14.0);
+    Near("accent", gFont.CalcWidth("\xC3\xA9", 10.0), 20.0);
+    Corners(Alignment.TopLeft, 10.0, 62.0);
+    Corners(Alignment.TopCenter, 56.0, 62.0);
+    Corners(Alignment.TopRight, 102.0, 62.0);
+    Corners(Alignment.CenterLeft, 10.0, 41.0);
+    Corners(Alignment.Center, 56.0, 41.0);
+    Corners(Alignment.CenterRight, 102.0, 41.0);
+    Corners(Alignment.BottomLeft, 10.0, 20.0);
+    Corners(Alignment.BottomCenter, 56.0, 20.0);
+    Corners(Alignment.BottomRight, 102.0, 20.0);
+    array<TextBox> boxes = gFont.Layout("AAAA", { 0.0, 0.0, 28.0, 10.0 }, Alignment.BottomLeft, 10.0, TextFlags.ScaleToFit);
+    Near("fits", boxes[3].x2 - boxes[3].x1, 6.0);
+    boxes = gFont.Layout("A", { 0.0, 0.0, 28.0, 10.0 }, Alignment.BottomLeft, 10.0, TextFlags.ScaleToFit);
+    Near("fits already", boxes[0].x2 - boxes[0].x1, 12.0);
+    boxes = gFont.Layout("A", { 0.3, 0.6, 28.0, 10.0 }, Alignment.BottomLeft, 10.0, TextFlags.PixelPerfect);
+    Near("whole x", boxes[0].x1, -1.0);
+    Near("whole y", boxes[0].y1, 0.0);
+    check("no text", gFont.Layout("??", { 0.0, 0.0, 28.0, 10.0 }, Alignment.Center, 10.0, TextFlags.None).size() == 0);
+
+    gFont.DrawText(none, "Ab", { 0.0, 0.0, 64.0, 64.0 }, 0.5, Alignment.BottomLeft, 10.0, white, 2.0, TextFlags.None);
+    check("pages", none.commands.size() == 4 && none.vertices.size() == 24);                // shadows, then characters, by page
+    Vertex_p3f_t2f_c4b &v := none.vertices[12];
+    Near("u", v.texCoord.x, 0.1);
+    Near("v", v.texCoord.y, 0.64);
+    Near("z", v.pos.z, 0.5);
+    Near("next z", none.vertices[18].pos.z, 0.501);
+    none.Clear();
+
+    gText = "Ab A";
+    i32 task = gRenderScenes.AddGraphicsTask("_systemui", [] ()
+    {
+        vec4 red = { 1.0, 0.0, 0.0, 1.0 };
+        vec4 half = { 1.0, 1.0, 0.0, 1.0 };
+        gFont.DrawText(gDraw, gText, { 4.0, 10.0, 60.0, 30.0 }, 0.0, Alignment.BottomLeft, 10.0, red, 2.0, gFlags);
+        gFont.DrawText(gDraw, "b", { 4.0, 40.0, 60.0, 20.0 }, 0.0, Alignment.TopLeft, 10.0, half, 0.0, gFlags);
+    });
+    Frame();
+    Seen("A", 8, 14, 255, 0, 0);                                 // from 3 9 to 15 21
+    Seen("its shadow", 16, 10, 0, 0, 0);
+    Seen("past it", 2, 14, 0, 255, 0);
+    Seen("the space", 30, 12, 0, 255, 0);
+    Seen("the next A", 38, 14, 255, 0, 0);
+    Seen("b is tinted", 6, 50, 0, 255, 0);
+    Seen("b in red", 22, 14, 0, 0, 0);                           // its page is green, and red times green is black
+
+    gShowFontBorders = true;
+    Frame();
+    gAssets.Wait();
+    Frame();
+    Seen("border", 3, 15, 255, 0, 0);                            // under the text
+    Seen("area", 50, 10, 138, 225, 138);                         // half grey 0x80 and half green, in linear light
+    gShowFontBorders = false;
+    gRenderScenes.RemoveTask(task);
+    gText.free();
+
+    // with "data:" alone, then changed
+    gAssets.Release(nopages);
+    gAssets.Release(wrongpage);
+    gAssets.Release(lost);
+    gAssets.Release(gFont);
+    gFileManager.DeleteFile("src:test.fnt");
+    gFont := GetFont("test");
+    gAssets.Wait();
+    check("from data", gFont.IsLoaded() && gFont.chars.size() == 4 && gFont.about.cropSDF == 1);
+    Near("width from data", gFont.CalcWidth("A b", 10.0), 29.0);
+    sleep_ms(1100);                                              // file times are in whole seconds
+    Put("test.fnt", "font: test\n\tpages: 1\n\tfontSize: 10\n\tchars: 2\n\t\tchar: 65\n\t\t\tsize: 1,1\n\t\t\tadvance: 3\n\t\tchar: 65\n\t\t\tsize: 2,2\n\t\t\tadvance: 4\n");
+    countup<i> 1..2 { gAssets.Refresh(); gAssets.Wait(); };
+    gAssets.Update();
+    check("reloaded", gFont.pages.size() == 1);
+    Near("new width", gFont.CalcWidth("A b", 10.0), 4.0);        // the last of two
+    gAssets.Release(gFont);
+};
+
+void test()
+{
+    gValidation = true;
+    gVSync = false;
+    gLogFilters = { "nothing" };                                 // the device's name differs
+    gSettings.SetInt("windowWidth", 64);
+    gSettings.SetInt("windowHeight", 64);
+    check("window", gWindow.Open("render scene test", true) && gGpu.Start() && gFrames.Start());
+    gFileManager.MountFolder("src", "build/test_render/src", 1);
+    gFileManager.MountFolder("data", "build/test_render/data", 0);
+    gAssets.Start();
+    WriteFiles();
+    testView();
+    testMistakes();
+    testPasses();
+    testTasks();
+    testLists();
+    testFonts();
+    gAssets.Release(gFlat);
+    gAssets.Release(gOther);
+    gAssets.Release(gShow);
+    gAssets.Release(gDeep);
+    gRenderScenes.Stop();
+    check("all gone", gAssets.assets.size() == 0);
+    gAssets.Stop();
+    gFileManager.UnmountAll();
+    gFrames.Stop();
+    gGpu.Stop();
+    gWindow.Close();
+    gShot.pixels.free();
+    gSettings.settings.free();
+    gLogFilters.free();
+    gLogger.early.free();
+};
+
+void EmptyFolder(string &folder)
+{
+    PlatformMakeFolder(folder);
+    dir d;
+    dir_open(folder, d);
+    string entry;
+    dir_entry_type type;
+    array<string> found;
+    while (dir_getnext(d, entry, type) == file_error_code.Success) { if (type == dir_entry_type.File) { found.append(folder + "/" + entry); }; };
+    dir_close(d);
+    iterate<i, path&> found { file_erase(path); };
+};
+
+i32 main()
+{
+    PlatformMakeFolder("build/test_render");
+    EmptyFolder("build/test_render/src");
+    EmptyFolder("build/test_render/data");
+    i32 before = heapAllocations();
+    test();
+    print("{} validation problems, {} failed, {} leaked\n", gGpu.problems.load(), gFailed, heapAllocations() - before);
+    return gFailed;
+};

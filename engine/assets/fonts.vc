@@ -1,0 +1,285 @@
+// Text drawn with pictures of its characters, from .fnt files (Vahl's BitmapFont). The material for each page of characters is
+// <name>_page0.material, <name>_page1.material and so on.
+//
+//     Font &font := GetFont("vahl_font");
+//     font.DrawText(gDraw, "Score: 10", { 20.0, 20.0, 400.0, 30.0 }, 0.0, Alignment.CenterLeft, 32.0, white, -3.0, TextFlags.None);
+import "assets.vc";
+import "core/shad.vc";
+import "render/draw.vc";
+
+enum Alignment { TopLeft, TopCenter, TopRight, CenterLeft, Center, CenterRight, BottomLeft, BottomCenter, BottomRight };
+
+enum TextFlags
+{
+    None = 0,
+    PixelPerfect = 1,                  // characters start on whole numbers
+    ScaleToFit = 2                     // smaller if it's wider than its area
+};
+
+bool gShowFontBorders;                 // outlines of the areas and characters, to help lay text out
+
+struct FontInfo { i32 pageCount; ivec2 pageSize = { 1024, 1024 }; i32 fontSize = 32; i32 lineHeight = 2; i32 cropSDF; };
+struct FontChar { i32 id; ivec2 pos; ivec2 size; ivec2 offset; i32 advance; i32 page; };
+struct FontPage { Material &material; };
+
+struct TextBox { f32 x1; f32 y1; f32 x2; f32 y2; i32 glyph; };   // glyph: in Font's chars
+
+struct Font : Asset
+{
+    AssetInfo info;
+    FontInfo about;
+    array<FontChar> chars;
+    hashtable<i32> places;             // in chars, by code point
+    array<FontPage> pages;
+    Material &white;                   // for the borders, once they've been asked for
+
+    bool IsLoaded() { return info.IsLoaded(); };
+    AssetInfo &Info() { return info; };
+
+    f32 CalcWidth(string &text, f32 size)                        // 0 until it has loaded
+    {
+        f32 width = 0.0;
+        if (!info.IsLoaded()) { return width; };
+        array<u32> codes = StringToUnicode(text);
+        iterate<i, code> codes { i32 at = FindChar(code); if (at >= 0) { width += cast<f32>(chars[at].advance); }; };
+        return width * size / cast<f32>(about.fontSize);
+    };
+
+    // One line of UTF-8 text somewhere in `area`. Characters that the font doesn't have are left out. `shadow` is how far down
+    // and right a black copy goes, or 0.
+    void DrawText(DrawList &list, string &text, rect area, f32 z, Alignment align, f32 size, vec4 color, f32 shadow, TextFlags flags)
+    {
+        if (!info.IsLoaded()) { return; };
+        array<TextBox> boxes = Layout(text, area, align, size, flags);
+        if (gShowFontBorders) { DrawBorders(list, area, z, boxes); };
+        if (shadow != 0.0) { DrawBoxes(list, boxes, z, shadow, 0xFF000000); };
+        DrawBoxes(list, boxes, z, 0.0, ColorToU32(color));
+    };
+
+    array<TextBox> Layout(string &text, rect area, Alignment align, f32 size, TextFlags flags)
+    {
+        array<TextBox> boxes;
+        f32 scale = size / cast<f32>(about.fontSize);
+        if (cast<bool>(flags & TextFlags.ScaleToFit))
+        {
+            f32 width = CalcWidth(text, size);
+            if (width > area.w) { scale = scale * area.w / width; };
+        };
+        f32 x = 0.0;
+        f32 top = -10000.0;
+        array<u32> codes = StringToUnicode(text);
+        iterate<i, code> codes
+        {
+            TextBox box;
+            box.glyph = FindChar(code);
+            if (box.glyph < 0) { continue; };
+            FontChar &c := chars[box.glyph];
+            f32 left = x + cast<f32>(c.offset.x);
+            box.x1 = left * scale;
+            box.x2 = (left + cast<f32>(c.size.x)) * scale;
+            box.y1 = cast<f32>(c.offset.y) * scale;
+            box.y2 = cast<f32>(c.offset.y + c.size.y) * scale;
+            x += cast<f32>(c.advance);
+            top = MaxF32(top, box.y2);
+            boxes.append(box);
+        };
+        if (boxes.size() == 0) { return boxes; };
+
+        // The text goes from the baseline to its highest character, without the blurred edges that SDF fonts have.
+        f32 crop = cast<f32>(about.cropSDF) * scale;
+        f32 left = boxes[0].x1 + crop;
+        f32 right = boxes[boxes.size() - 1].x2 - crop;
+        top -= crop;
+        i32 column = cast<i32>(align) % 3;
+        i32 row = cast<i32>(align) / 3;
+        f32 moveX = area.x - left;
+        if (column == 1) { moveX = area.x + area.w / 2.0 - (right - left) / 2.0 - left; };
+        if (column == 2) { moveX = area.x2() - right; };
+        f32 moveY = area.y2() - top;
+        if (row == 1) { moveY = area.y + area.h / 2.0 - top / 2.0; };
+        if (row == 2) { moveY = area.y; };
+        bool whole = cast<bool>(flags & TextFlags.PixelPerfect);
+        iterate<i, b&> boxes
+        {
+            f32 w = b.x2 - b.x1;
+            f32 h = b.y2 - b.y1;
+            b.x1 += moveX;
+            b.y1 += moveY;
+            if (whole) { b.x1 = floorf(b.x1 + 0.5); b.y1 = floorf(b.y1 + 0.5); };
+            b.x2 = b.x1 + w;
+            b.y2 = b.y1 + h;
+        };
+        return boxes;
+    };
+
+    void DrawBoxes(DrawList &list, array<TextBox> &boxes, f32 z, f32 shadow, u32 color)
+    {
+        f32 perU = 1.0 / cast<f32>(about.pageSize.x);
+        f32 perV = 1.0 / cast<f32>(about.pageSize.y);
+        iterate<p, page&> pages
+        {
+            list.UseMaterial(page.material);
+            list.StartPrimitive(PrimType.TriangleList);
+            iterate<i, b&> boxes
+            {
+                FontChar &c := chars[b.glyph];
+                if (c.page != p) { continue; };
+                f32 x1 = b.x1 + shadow;
+                f32 x2 = b.x2 + shadow;
+                f32 y1 = b.y1 - shadow;
+                f32 y2 = b.y2 - shadow;
+                f32 u1 = cast<f32>(c.pos.x) * perU;
+                f32 u2 = cast<f32>(c.pos.x + c.size.x) * perU;
+                f32 v1 = cast<f32>(c.pos.y + c.size.y) * perV;
+                f32 v2 = cast<f32>(c.pos.y) * perV;
+                f32 depth = z + cast<f32>(i % 2) * 0.001;        // so that neighbours that overlap don't flicker
+                list.AddVert({ x1, y1, depth }, { u1, v1 }, color);
+                list.AddVert({ x1, y2, depth }, { u1, v2 }, color);
+                list.AddVert({ x2, y1, depth }, { u2, v1 }, color);
+                list.AddVert({ x2, y2, depth }, { u2, v2 }, color);
+                list.AddVert({ x2, y1, depth }, { u2, v1 }, color);
+                list.AddVert({ x1, y2, depth }, { u1, v2 }, color);
+            };
+            list.EndPrimitive();
+        };
+    };
+
+    void DrawBorders(DrawList &list, rect area, f32 z, array<TextBox> &boxes)
+    {
+        if (!white.valid) { white := GetMaterial("white_ortho"); };
+        list.UseMaterial(white);
+        list.AddOutline(area, z, 0x80808080);
+        iterate<i, b&> boxes { list.AddOutline({ b.x1, b.y1, b.x2 - b.x1, b.y2 - b.y1 }, z, 0xFFFFFFFF); };
+    };
+
+    i32 FindChar(u32 code) { i64 key = cast<i64>(code); if (places.contains(key)) { return places.find(key); }; return -1; };
+
+    // ------------------------------------------------------------------ loading
+
+    bool Build(array<SourceFile> &files)
+    {
+        string path = files[0].path;
+        string &text := files[0].data;
+        array<ShadNode> roots = ShadParse(text);
+        iterate<r, root&> roots
+        {
+            if (!root.IsName("font")) { continue; };
+            iterate<i, line&> root.children
+            {
+                i32 value = line.I32(0);
+                string field = line.field.lower();
+                switch (field)
+                {
+                    case "pages": about.pageCount = value;
+                    case "pagewidth": about.pageSize.x = value;
+                    case "pageheight": about.pageSize.y = value;
+                    case "fontsize": about.fontSize = value;
+                    case "lineheight": about.lineHeight = value;
+                    case "cropsdf": about.cropSDF = value;
+                    case "chars": ReadChars(line);
+                    default: break;
+                };
+            };
+        };
+        if (Index()) { return true; };
+        Error(path + " isn't a font: it needs pages, sizes above 0, and characters that are on its pages");
+        return false;
+    };
+    void ReadChars(ShadNode &list)
+    {
+        iterate<i, node&> list.children
+        {
+            FontChar c;
+            c.id = node.I32(0);
+            iterate<n, line&> node.children
+            {
+                if (line.IsName("pos")) { c.pos = line.IVec2(0); }
+                elif (line.IsName("size")) { c.size = line.IVec2(0); }
+                elif (line.IsName("offset")) { c.offset = line.IVec2(0); }
+                elif (line.IsName("advance")) { c.advance = line.I32(0); }
+                elif (line.IsName("page")) { c.page = line.I32(0); };
+            };
+            chars.append(c);
+        };
+    };
+    bool Index()                       // false if something isn't right
+    {
+        if (about.pageCount < 1 || about.pageCount > 256 || about.fontSize < 1 || chars.size() == 0) { return false; };
+        if (about.pageSize.x < 1 || about.pageSize.y < 1) { return false; };
+        iterate<i, c&> chars
+        {
+            if (c.page < 0 || c.page >= about.pageCount) { return false; };
+            i64 key = cast<i64>(c.id);
+            if (places.contains(key)) { places.remove(key); };   // the last of two is the one that counts
+            places.insert(key, i);
+        };
+        return true;
+    };
+
+    void Write(BinaryWriter &writer)   // as Vahl's .vafnt, though the characters there are in no particular order
+    {
+        pointer p := about;
+        writer.Write(p);
+        writer.WriteU32(cast<u32>(chars.size()));
+        iterate<i, c&> chars { writer.WriteU32(cast<u32>(c.id)); p := c; writer.Write(p); };
+    };
+    bool Read(BinaryReader &reader)
+    {
+        pointer p := about;
+        if (!reader.Read(p)) { return false; };
+        u32 count = reader.ReadU32();
+        countup<i> 1..cast<i32>(count)
+        {
+            FontChar c;
+            reader.ReadU32();
+            p := c;
+            if (!reader.Read(p)) { return false; };
+            chars.append(c);
+        };
+        return Index();
+    };
+
+    void AskFor()
+    {
+        Asset me := this;
+        countup<i> 0..about.pageCount - 1
+        {
+            FontPage page;
+            page.material := GetMaterial(string.format("{}_page{}", info.name, i));
+            gAssets.WaitFor(me, page.material);
+            pages.append(page);
+        };
+    };
+    bool Make() { return true; };      // a page whose material didn't load isn't drawn
+    bool TakeOver(Asset newer)
+    {
+        Font &other := newer;
+        array<FontPage> old = pages;
+        pages = other.pages;
+        other.pages = old;
+        about = other.about;
+        chars = other.chars;
+        places = other.places;
+        return true;
+    };
+    void Free()
+    {
+        iterate<i, page&> pages { gAssets.Release(page.material); };
+        pages.free();
+        if (white.valid) { gAssets.Release(white); };
+        white := nullptr;
+    };
+};
+
+AssetKind FontKind()
+{
+    AssetKind kind;
+    kind.name = "Font";
+    kind.ext = ".vafnt";
+    kind.version = 2;
+    kind.sources = { ".fnt" };
+    kind.make = [] () { Font &f := new Font; Asset a := f; return a; };
+    return kind;
+};
+
+Font &GetFont(string &name) { Font &f := gAssets.Get("Font", name, false); return f; };

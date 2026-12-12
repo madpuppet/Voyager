@@ -1,0 +1,219 @@
+// TrainDefense2's render scene, with what its Application.cpp draws in it: particles in a texture, the viking room and a swarm
+// of bees wearing that texture, the tonemap pass, then text and shapes over the top. Hold the left button and drag to look around.
+//   powershell -ExecutionPolicy Bypass -File examples\run.ps1 scene [game=../TrainDefense2] [bees=1000] [show.font=1] [validation=1]
+import "assets/assets.vc";
+import "core/cmdline.vc";
+import "core/settings.vc";
+import "core/threads.vc";
+import "core/time.vc";
+import "maths/random.vc";
+import "render/render_scene.vc";
+
+string gGameFolder = "../TrainDefense2";
+i32 gBeeCount = 1000;
+
+struct Bee { vec3 pos; vec3 vel; };
+
+struct Scene1                          // everything the tasks share
+{
+    View camera;
+    View particleView;
+    vec2 turn = { 0.7, 0.45 };         // round and up, in radians
+    StaticMesh &room;
+    Material &beeMaterial;
+    Material &particleMaterial;
+    Material &tonemap;
+    Material &white;
+    Font &font;
+    Font &small;
+    array<Bee> bees;
+    DrawList beeList;                  // filled by workers while the rest of the frame is set up
+    DrawList particleList;
+    f32 time;
+    f32 frameTime;
+};
+Scene1 gScene;
+
+u32 gSeed = 1234;
+vec3 RandomVec(f32 size) { vec3 v; v.x = RandomF32(gSeed, -size, size); v.y = RandomF32(gSeed, -size, size); v.z = RandomF32(gSeed, -size, size); return v; };
+
+void Start()
+{
+    gScene.room := GetMesh("viking_room");
+    gScene.beeMaterial := GetMaterial("bee");
+    gScene.particleMaterial := GetMaterial("particles");
+    gScene.tonemap := GetMaterial("tonemap");
+    gScene.white := GetMaterial("white");
+    gScene.font := GetFont("vahl_font");
+    gScene.small := GetFont("hack");
+    gScene.camera.fov = DegToRad(70.0);
+    gScene.camera.nearPlane = 0.05;
+    gScene.camera.farPlane = 100.0;
+    gScene.particleView.fov = DegToRad(130.0);
+    gScene.particleView.nearPlane = 1.0;
+    countup<i> 1..gBeeCount { gScene.bees.append({ RandomVec(1.0), RandomVec(0.2) }); };
+
+    gRenderScenes.SetView("particles_to_texture", gScene.particleView);
+    gRenderScenes.AddGraphicsTask("particles_to_texture", [] () { gScene.particleList.Draw(); });
+    gRenderScenes.SetView("main", gScene.camera);
+    gRenderScenes.AddGraphicsTask("main", [] () { DrawRoom(); gScene.beeList.Draw(); });
+    gRenderScenes.AddGraphicsTask("tonemap", [] () { if (gScene.tonemap.Bind(gDrawPass)) { gFrames.Draw(0, 3); }; });
+    gRenderScenes.SetView("ui", gScene.camera);
+    gRenderScenes.AddGraphicsTask("ui", [] () { DrawUI(); });
+    gRenderScenes.SetView("_systemui", gScene.camera);
+    gRenderScenes.AddGraphicsTask("_systemui", [] () { DrawFrameRate(); });
+    gRenderScenes.SetActiveScene("standard");
+};
+
+void DrawRoom()
+{
+    UBO_Model place;
+    f32 size = 1.6 / MaxF32(gScene.room.bounds.size.length(), 0.001);
+    place.model = mat_euler(-1.5707963, 0.0, 0.0) * mat_scale({ size, size, size });         // it was made with z up
+    pointer p := place;
+    gBindings.SetUniforms(UniformSlot.Model, p);
+    gScene.room.Draw(gDrawPass);
+};
+
+void DrawUI()
+{
+    rect all = gScene.camera.orthoRect;
+    vec4 color = { 0.7, 0.6, 0.5, 1.0 };
+    Alignment align = cast<Alignment>(cast<i32>(gScene.time * 0.5) % 9);
+    f32 size = 64.0 + sinf(gScene.time) * 32.0;
+    rect area = { 100.0, all.h - 400.0, all.w - 200.0, 300.0 };
+    gDraw.UseMaterial(gScene.white);
+    gDraw.AddOutline(area, 0.0, 0x40FFFFFF);
+    gScene.font.DrawText(gDraw, "Train Defense", area, 0.0, align, size, color, 6.0, TextFlags.ScaleToFit);
+
+    color = { 1.0, 1.0, 1.0, 1.0 };
+    string text = string.format("{} bees, {} particles", gScene.bees.size(), gScene.particleList.vertices.size() / 6);
+    rect strip = { 20.0, 20.0, gScene.font.CalcWidth(text, 32.0) + 40.0, 50.0 };
+    gDraw.UseMaterial(gScene.white);
+    gDraw.AddQuad(strip, 0.0, 0x80402000);
+    gScene.font.DrawText(gDraw, text, strip, 0.0, Alignment.Center, 32.0, color, -3.0, TextFlags.None);
+};
+
+void DrawFrameRate()
+{
+    vec4 color = { 1.0, 1.0, 1.0, 1.0 };
+    string text = string.format("{:.1f}ms {:.0f}fps", gScene.frameTime * 1000.0, 1.0 / gScene.frameTime);
+    rect area = { gScene.camera.orthoRect.w - 420.0, 20.0, 400.0, 30.0 };
+    gScene.small.DrawText(gDraw, text, area, 0.0, Alignment.CenterRight, 32.0, color, 3.0, TextFlags.None);
+};
+
+void MoveBees(f32 step)
+{
+    DrawList &list := gScene.beeList;
+    list.Clear();
+    list.UseMaterial(gScene.beeMaterial);
+    list.StartPrimitive(PrimType.TriangleList);
+    vec4 x = gScene.camera.camera.rows[0] * 0.07;                // they face the camera
+    vec4 y = gScene.camera.camera.rows[1] * 0.07;
+    vec3 right = { x.x, x.y, x.z };
+    vec3 up = { y.x, y.y, y.z };
+    iterate<i, bee&> gScene.bees
+    {
+        bee.pos += bee.vel * step;
+        if (bee.pos.length() > 2.0) { bee.vel = bee.pos * -0.1 + RandomVec(0.2); };
+        vec3 bottom = bee.pos - up;
+        vec3 top = bee.pos + up;
+        list.AddVert(bottom + right, { 1.0, 1.0 }, 0xFFFFFFFF);
+        list.AddVert(bottom - right, { 0.0, 1.0 }, 0xFFFFFFFF);
+        list.AddVert(top - right, { 0.0, 0.0 }, 0xFFFFFFFF);
+        list.AddVert(bottom + right, { 1.0, 1.0 }, 0xFFFFFFFF);
+        list.AddVert(top - right, { 0.0, 0.0 }, 0xFFFFFFFF);
+        list.AddVert(top + right, { 1.0, 0.0 }, 0xFFFFFFFF);
+    };
+    list.EndPrimitive();
+};
+
+void MoveParticles()
+{
+    DrawList &list := gScene.particleList;
+    list.Clear();
+    list.UseMaterial(gScene.particleMaterial);
+    list.StartPrimitive(PrimType.TriangleList);
+    vec3 right = { 0.1, 0.0, 0.0 };
+    vec3 up = { 0.0, 0.1, 0.0 };
+    countup<i> 0..4999
+    {
+        f32 t = gScene.time * 5.0 + cast<f32>(i) * 0.02;
+        vec3 pos = { sinf(t) + sinf(t * 1.73), cosf(t) + cosf(t * 1.43), sinf(t * 0.5) + cosf(t * 0.5) };
+        list.AddVert(pos + right - up, { 0.0, 0.0 }, 0xFFFFFFFF);
+        list.AddVert(pos - right - up, { 1.0, 0.0 }, 0xFFFFFFFF);
+        list.AddVert(pos + right + up, { 0.0, 1.0 }, 0xFFFFFFFF);
+        list.AddVert(pos - right + up, { 1.0, 1.0 }, 0xFFFFFFFF);
+        list.AddVert(pos + right + up, { 0.0, 1.0 }, 0xFFFFFFFF);
+        list.AddVert(pos - right - up, { 1.0, 0.0 }, 0xFFFFFFFF);
+    };
+    list.EndPrimitive();
+};
+
+void MoveCamera()
+{
+    if ((gWindow.buttons & MouseButton.Left) == MouseButton.None) { gScene.turn.x += gScene.frameTime * 0.15; };
+    vec3 eye = { sinf(gScene.turn.x) * cosf(gScene.turn.y), sinf(gScene.turn.y), cosf(gScene.turn.x) * cosf(gScene.turn.y) };
+    gScene.camera.camera = LookAt(eye * 1.7, { 0.0, 0.1, 0.0 }, { 0.0, 1.0, 0.0 });
+    f32 aspect = cast<f32>(gWindow.PixelWidth()) / cast<f32>(MaxI32(gWindow.PixelHeight(), 1));
+    gScene.camera.orthoRect = { 0.0, 0.0, 1080.0 * aspect, 1080.0 };                        // the UI is always 1080 high
+};
+
+i32 main(array<string> &args)
+{
+    pointer p := gVSync; CmdLineAdd("vsync", "wait for the display", p);
+    p := gValidation; CmdLineAdd("validation", "check Vulkan calls", p);
+    p := gGameFolder; CmdLineAdd("game", "TrainDefense2's folder", p);
+    p := gBeeCount; CmdLineAdd("bees", "how many bees", p);
+    p := gShowFontBorders; CmdLineAdd("show.font", "outline text", p);
+    CmdLineParse(args);
+    PlatformMakeFolder("build/local");
+    PlatformMakeFolder("build/scene_data");
+    gFileManager.MountFolder("local", "build/local", 2);
+    gFileManager.MountFolder("project", gGameFolder, 0);
+    gFileManager.MountFolder("src", gGameFolder + "/assets", 1);
+    gFileManager.MountFolder("data", "build/scene_data", 0);
+    gSettings.Load();
+    if (!gWindow.Open("Voyager scene", false) || !gGpu.Start() || !gFrames.Start()) { return 1; };
+    gAssets.Start();
+    if (!gRenderScenes.Load("project:project_renderscene.shad")) { return 1; };
+    Start();
+
+    WorkerFarm &farm := new WorkerFarm;
+    farm.Start(ThreadGUID.Tasks, "tasks", 2);
+    i64 last = timer_now();
+    i64 checked = last;
+    vec2 mouse = gWindow.mouse;
+    while (!gWindow.PollEvents())
+    {
+        gScene.frameTime = ClampF32(cast<f32>(SecondsSince(last)), 0.0001, 0.1);
+        last = timer_now();
+        gScene.time += gScene.frameTime;
+        if ((gWindow.buttons & MouseButton.Left) != MouseButton.None)
+        {
+            gScene.turn.x += (gWindow.mouse.x - mouse.x) * 0.005;
+            gScene.turn.y = ClampF32(gScene.turn.y - (gWindow.mouse.y - mouse.y) * 0.005, -1.4, 1.4);
+        };
+        mouse = gWindow.mouse;
+        if (SecondsSince(checked) >= 1.0) { gAssets.Refresh(); checked = timer_now(); };
+        gAssets.Update();
+        MoveCamera();
+        farm.AddTask([] () { MoveBees(gScene.frameTime); }, false);
+        farm.AddTask([] () { MoveParticles(); }, false);
+        bool drawing = gFrames.Begin();
+        farm.Wait();
+        if (!drawing) { sleep_ms(10); continue; };
+        gRenderScenes.Draw();
+        gFrames.End();
+    };
+
+    farm.Stop();
+    delete farm;
+    gRenderScenes.Stop();
+    gAssets.Stop();
+    gFrames.Stop();
+    gGpu.Stop();
+    gWindow.Close();
+    gFileManager.UnmountAll();
+    return 0;
+};

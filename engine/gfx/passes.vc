@@ -8,6 +8,7 @@ struct RenderPass
     VkFormat depth;
 };
 array<RenderPass> gRenderPasses;
+i32 gDrawPass = -1;                    // the one being drawn, which a DrawList draws in. gRenderScenes sets it
 
 // Before loading any materials. Gives the pass's number, which is what materials and meshes draw with.
 i32 AddRenderPass(string &name, VkFormat color, VkFormat depth)

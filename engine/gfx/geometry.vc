@@ -1,6 +1,7 @@
 // Vertices and triangles on the GPU (Vahl's VahlGeometryBuffer).
 import "gpu.vc";
 import "maths/vmath.vc";
+import "maths/math_utils.vc";
 
 enum PrimType { PointList, LineList, LineStrip, TriangleList, TriangleStrip, TriangleFan };
 
@@ -53,3 +54,44 @@ struct Geometry
 
     void Free() { gGpu.DestroyBuffer(vertices); gGpu.DestroyBuffer(indices); indexCount = 0; };
 };
+
+// Vertices that are only for the frame being recorded, as DrawList's are. It grows to fit. For the drawing thread.
+struct VertexMemory
+{
+    array<GpuBuffer, 2> buffers;       // one for each frame in progress
+    i32 index;
+    i32 used;                          // bytes
+
+    void BeginFrame(i32 frame) { index = frame; used = 0; };                    // gFrames calls these two
+    void Stop()
+    {
+        iterate<i, b&> buffers { if (b.size > 0) { gGpu.DestroyBuffer(b); }; };
+        used = 0;
+    };
+
+    // Copies them in. They start `start` bytes into `buffer`: gFrames.BindVertices(buffer, start);
+    bool Add(rawptr first, i32 bytes, VkBuffer &buffer, u64 &start)
+    {
+        GpuBuffer &b := buffers[index];
+        if (cast<u64>(used) + cast<u64>(bytes) > b.size)
+        {
+            i32 size = MaxI32(1048576, MaxI32(cast<i32>(b.size) * 2, bytes));
+            if (b.size > 0)                                                     // the frame has already drawn from it
+            {
+                GpuBuffer old = b;
+                gGpu.Later([old] () { gGpu.DestroyBuffer(old); });
+                GpuBuffer none;
+                b = none;
+            };
+            used = 0;
+            if (!gGpu.MakeBuffer(cast<u64>(size), VkBufferUsageFlags.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, true, b)) { return false; };
+        };
+        memcpy(cast<rawptr>(cast<i64>(b.mapped) + cast<i64>(used)), first, cast<u64>(bytes));
+        buffer = b.buffer;
+        start = cast<u64>(used);
+        used += (bytes + 15) / 16 * 16;
+        return true;
+    };
+};
+
+VertexMemory gVertexMemory;

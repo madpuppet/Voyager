@@ -1,0 +1,26 @@
+ERROR: couldn't read src:nothing.shad
+ERROR: no format: t needs a format
+ERROR: bad format: t can't be 'RGB'
+ERROR: bad size: t needs a width and a height in its size
+ERROR: two textures: there can't be a texture called 't', or there are two
+ERROR: the window's name: there can't be a texture called 'swapchaincolor', or there are two
+ERROR: a misspelling: a texture has no 'fromat'
+ERROR: not a thing: 'passes' isn't a texture, a pass or a scene
+ERROR: nothing to draw on: p has nothing to draw on
+ERROR: no such texture: p can't have 't' as its colorAttachment
+ERROR: depth as colour: p can't have 'd' as its colorAttachment
+ERROR: colour as depth: p can't have 't' as its depthAttachment
+ERROR: two colours: p can only have one colorAttachment
+ERROR: different sizes: p's attachments aren't the same size
+ERROR: a size and the window: p's attachments aren't the same size
+ERROR: no viewport: p's viewport has no size
+ERROR: two passes: there can't be a pass called 'P', or there are two
+ERROR: no such pass: the scene s can't have 'pass: p'
+ERROR: there's no render scene called standard
+ERROR: there's no pass to see called none
+ERROR: there's no pass to add a task to called none
+ERROR: a primitive was drawn without a material
+ERROR: src:nopages.fnt isn't a font: it needs pages, sizes above 0, and characters that are on its pages
+ERROR: src:wrongpage.fnt isn't a font: it needs pages, sizes above 0, and characters that are on its pages
+ERROR: there's no Material called lost_page0: it needs a .material file
+0 validation problems, 0 failed, 0 leaked

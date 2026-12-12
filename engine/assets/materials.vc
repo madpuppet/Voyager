@@ -50,6 +50,7 @@ struct MaterialPass
     array<TextureUse> images;
     Shader &shader;
     ShaderPipeline &pipeline;
+    ShaderPipeline &lines;             // the same for lines, once some have been drawn
 };
 i32 kComputePass = -2;
 
@@ -63,14 +64,23 @@ struct Material : Asset
     AssetInfo &Info() { return info; };
 
     // Draws with it from now on. False if it hasn't loaded, or isn't for this pass.
-    bool Bind(i32 pass)
+    bool Bind(i32 pass) { return BindFor(pass, false); };
+    bool BindFor(i32 pass, bool lines)                           // `lines` for PrimType.LineList and LineStrip
     {
         MaterialPass &found := FindPass(pass);
         if (!found.valid) { return false; };
         iterate<i, t&> found.textures { PutNumber(found.values, t.offset, t.texture.Index()); };            // they change when reloaded
         iterate<i, t&> found.images { PutNumber(found.values, t.offset, t.texture.ImageIndex()); };
         gBindings.SetUniforms(UniformSlot.Material, Uniforms(pass));
-        gFrames.BindPipeline(found.pipeline.pipeline);
+        if (!lines) { gFrames.BindPipeline(found.pipeline.pipeline); return true; };
+        if (!found.lines.valid)
+        {
+            PipelineSettings settings = found.pipeline.settings;
+            settings.lines = true;
+            found.lines := found.shader.FindPipeline(settings);
+            if (!found.lines.valid) { return false; };
+        };
+        gFrames.BindPipeline(found.lines.pipeline);
         return true;
     };
 

@@ -1,0 +1,109 @@
+// Triangles and lines that are made as the program goes: 2D shapes, text and particles (Vahl's ImmDynamicRenderer and
+// DefDynamicRenderer).
+//
+//     gDraw.UseMaterial(white);
+//     gDraw.AddQuad({ 10.0, 10.0, 200.0, 50.0 }, 0.0, 0xFFFFFFFF);
+//     gDraw.StartPrimitive(PrimType.LineList);
+//     gDraw.AddVert(...); ...
+//     gDraw.EndPrimitive();
+//
+// gDraw is for the drawing thread. What's in it is drawn at the end of each gRenderScenes task, or before that by Flush.
+//
+// A program can have lists of its own, filled on any thread, such as particles in a task. Then in the pass they're for:
+//     particles.Draw();
+// They keep what's in them, to draw again, until Clear. The materials have to stay until then.
+import "assets/materials.vc";
+import "gfx/frames.vc";
+import "gfx/geometry.vc";
+import "gfx/passes.vc";
+
+struct DrawCommand { Material &material; PrimType type; i32 first; i32 count; };
+
+struct DrawList
+{
+    array<Vertex_p3f_t2f_c4b> vertices;
+    array<DrawCommand> commands;
+    Material &material;
+    PrimType type;
+    i32 start;                         // of the primitive, in vertices
+
+    void UseMaterial(Material &newMaterial) { material := newMaterial; };       // for the primitives that end from now on
+
+    // Between these, AddVert adds the corners of as many triangles or lines as you like, or of one strip.
+    void StartPrimitive(PrimType newType) { type = newType; start = vertices.size(); };
+    void AddVert(vec3 pos, vec2 texCoord, u32 color) { vertices.append({ pos, texCoord, color }); };
+    void EndPrimitive()
+    {
+        i32 count = vertices.size() - start;
+        if (count == 0) { return; };
+        if (!material.valid) { Error("a primitive was drawn without a material"); vertices.set_size(start); return; };
+        bool whole = type == PrimType.TriangleList || type == PrimType.LineList;
+        if (whole && commands.size() > 0)                        // it can go with the last one
+        {
+            DrawCommand &last := commands[commands.size() - 1];
+            rawptr a := last.material;
+            rawptr b := material;
+            if (a == b && last.type == type) { last.count += count; return; };
+        };
+        DrawCommand command;
+        command.material := material;
+        command.type = type;
+        command.first = start;
+        command.count = count;
+        commands.append(command);
+    };
+
+    // Whole primitives. The texture goes over the whole rect.
+    void AddQuad(rect r, f32 z, u32 color)
+    {
+        StartPrimitive(PrimType.TriangleList);
+        AddVert({ r.x, r.y, z }, { 0.0, 1.0 }, color);
+        AddVert({ r.x2(), r.y, z }, { 1.0, 1.0 }, color);
+        AddVert({ r.x, r.y2(), z }, { 0.0, 0.0 }, color);
+        AddVert({ r.x2(), r.y2(), z }, { 1.0, 0.0 }, color);
+        AddVert({ r.x, r.y2(), z }, { 0.0, 0.0 }, color);
+        AddVert({ r.x2(), r.y, z }, { 1.0, 1.0 }, color);
+        EndPrimitive();
+    };
+    void AddOutline(rect r, f32 z, u32 color)
+    {
+        StartPrimitive(PrimType.LineStrip);
+        AddVert({ r.x, r.y, z }, { 0.0, 1.0 }, color);
+        AddVert({ r.x2(), r.y, z }, { 1.0, 1.0 }, color);
+        AddVert({ r.x2(), r.y2(), z }, { 1.0, 0.0 }, color);
+        AddVert({ r.x, r.y2(), z }, { 0.0, 0.0 }, color);
+        AddVert({ r.x, r.y, z }, { 0.0, 1.0 }, color);
+        EndPrimitive();
+    };
+
+    void Clear() { vertices.clear(); commands.clear(); start = 0; };
+    void Free() { vertices.free(); commands.free(); start = 0; };
+
+    // In gDrawPass, on the drawing thread. Materials that haven't loaded, or aren't for this pass, draw nothing.
+    void Draw() { DrawAt(mat_identity()); };
+    void DrawAt(mat4x4 place)
+    {
+        if (commands.size() == 0) { return; };
+        VkBuffer buffer;
+        u64 from;
+        rawptr first := vertices[0];
+        if (!gVertexMemory.Add(first, vertices.size() * Vertex_p3f_t2f_c4b.reflect.size, buffer, from)) { return; };
+        gFrames.BindVertices(buffer, from);
+        UBO_Model model;
+        model.model = place;
+        pointer p := model;
+        gBindings.SetUniforms(UniformSlot.Model, p);
+        iterate<i, c&> commands
+        {
+            if (!c.material.BindFor(gDrawPass, c.type == PrimType.LineList || c.type == PrimType.LineStrip)) { continue; };
+            gFrames.SetPrimType(c.type);
+            gFrames.Draw(c.first, c.count);
+        };
+        gFrames.SetPrimType(PrimType.TriangleList);
+    };
+
+    // Draws it now and empties it: before drawing something else that has to be on top, or changing a material's uniforms.
+    void Flush() { Draw(); Clear(); };
+};
+
+DrawList gDraw;
