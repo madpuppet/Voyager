@@ -1,0 +1,141 @@
+// The .shad text format that Vahl's materials, UI, sounds and settings use: one "field: value, value" a line, with the
+// lines indented under another as its children. # starts a comment, and "quotes" keep , : # and spaces in a value.
+import "strings.vc";
+import "serializer.vc";
+import "maths/vmath.vc";
+
+// Its fields are in the order Vahl saves them, so Write and Read make a compiled .shad the same as Vahl's.
+struct ShadNode
+{
+    i32 indent;
+    string field;
+    array<string> values;
+    array<ShadNode> children;
+
+    bool IsName(string &name) { return StringEqual(field, name); };
+
+    // Values are by position. One that isn't there is empty, 0 or false.
+    string Text(i32 i) { string none; if (i >= values.size()) { return none; }; return values[i]; };
+    bool Bool(i32 i) { return StringToBool(Text(i)); };
+    i32 I32(i32 i) { return StringToI32(Text(i)); };
+    f32 F32(i32 i) { return StringToF32(Text(i)); };
+    u64 Hex64(i32 i) { return StringToHex64(Text(i)); };
+    i32 Find(i32 i, array<string> &names) { return StringFindInList(Text(i), names); };      // an enum: use from_string
+    vec2 Vec2(i32 i) { vec2 v; v.x = F32(i); v.y = F32(i + 1); return v; };
+    vec3 Vec3(i32 i) { vec3 v; v.x = F32(i); v.y = F32(i + 1); v.z = F32(i + 2); return v; };
+    vec4 Vec4(i32 i) { vec4 v; v.x = F32(i); v.y = F32(i + 1); v.z = F32(i + 2); v.w = F32(i + 3); return v; };
+    ivec2 IVec2(i32 i) { ivec2 v; v.x = I32(i); v.y = I32(i + 1); return v; };
+    ivec3 IVec3(i32 i) { ivec3 v; v.x = I32(i); v.y = I32(i + 1); v.z = I32(i + 2); return v; };
+    ivec4 IVec4(i32 i) { ivec4 v; v.x = I32(i); v.y = I32(i + 1); v.z = I32(i + 2); v.w = I32(i + 3); return v; };
+    rect Rect(i32 i) { rect r; r.x = F32(i); r.y = F32(i + 1); r.w = F32(i + 2); r.h = F32(i + 3); return r; };
+    vec2 Range(i32 i) { if (values.size() > i + 1) { return Vec2(i); }; vec2 v; v.x = F32(i); v.y = v.x; return v; };
+};
+
+struct ShadParser
+{
+    string &text;
+    i32 at;
+    bool lineEnd;                      // the last token was the line's last
+
+    u8 Peek() { if (at < text.size()) { return text[at]; }; return 0; };
+    bool AtEnd() { return at >= text.size(); };
+    bool AtLineEnd() { return AtEnd() || text[at] == '\n' || text[at] == '\r'; };
+    void SkipSpaces() { while (Peek() == ' ' || Peek() == '\t') { at += 1; }; };
+    void SkipComment() { if (Peek() == '#') { while (!AtLineEnd()) { at += 1; }; }; };
+
+    // Goes to the first character of the next line that has something on it, and gives its indent. -1 at the end.
+    i32 NextLine()
+    {
+        while (!AtEnd())
+        {
+            i32 start = at;
+            SkipSpaces();
+            i32 indent = at - start;
+            SkipComment();
+            if (!AtLineEnd()) { return indent; };
+            at += 1;
+        };
+        return -1;
+    };
+
+    // The text up to `stop` or the end of the line, without the spaces around it.
+    string Token(u8 stop)
+    {
+        string token;
+        i32 keep = 0;                  // quoted characters, which trimming leaves alone
+        bool quotes = false;
+        SkipSpaces();
+        while (!AtLineEnd())
+        {
+            u8 c = text[at];
+            if (!quotes && (c == stop || c == '#')) { break; };
+            at += 1;
+            if (c == '"') { quotes = !quotes; keep = token.size(); continue; };
+            if (c == '\\' && !AtLineEnd()) { c = text[at]; at += 1; };
+            token.append(c);
+        };
+        if (Peek() == stop && !AtEnd()) { at += 1; };
+        SkipSpaces();
+        SkipComment();
+        lineEnd = AtLineEnd();
+        i32 size = token.size();
+        while (size > keep && (token[size - 1] == ' ' || token[size - 1] == '\t')) { size -= 1; };
+        token.set_size(size);
+        return token;
+    };
+};
+
+array<ShadNode> ShadParse(string &text)
+{
+    array<ShadNode> roots;
+    ShadParser parser;
+    parser.text := text;
+    while (true)
+    {
+        ShadNode node;
+        node.indent = parser.NextLine();
+        if (node.indent < 0) { return roots; };
+        node.field = parser.Token(':');
+        while (!parser.lineEnd)
+        {
+            string value = parser.Token(',');
+            if (value.size() > 0) { node.values.append(value); };
+        };
+        if (node.field.size() > 0) { ShadAdd(roots, node); };
+    };
+    return roots;
+};
+
+// Puts it in the list it lines up with: this one, or one under its last node. A tab counts as one space.
+void ShadAdd(array<ShadNode> &nodes, ShadNode &node)
+{
+    if (nodes.size() == 0 || node.indent == nodes[0].indent) { nodes.append(node); }
+    else { ShadAdd(nodes[nodes.size() - 1].children, node); };
+};
+
+string ShadToText(array<ShadNode> &nodes) { string out; ShadAppendText(out, nodes, 0); return out; };
+void ShadAppendText(string &out, array<ShadNode> &nodes, i32 indent)
+{
+    iterate<n, node&> nodes
+    {
+        countup<i> 1..indent { out += " "; };
+        ShadAppendToken(out, node.field);
+        out += ":";
+        iterate<i, value&> node.values
+        {
+            if (i > 0) { out += ","; };
+            out += " ";
+            ShadAppendToken(out, value);
+        };
+        out += "\n";
+        ShadAppendText(out, node.children, indent + 4);
+    };
+};
+void ShadAppendToken(string &out, string &token)
+{
+    bool quotes = token.size() > 0 && (token[0] == ' ' || token[token.size() - 1] == ' ');
+    iterate<i, c> token { if (c == ',' || c == ':' || c == '#' || c == '\t') { quotes = true; }; };
+    if (quotes) { out += "\""; };
+    iterate<i, c> token { if (c == '"' || c == '\\') { out += "\\"; }; out.append(c); };
+    if (quotes) { out += "\""; };
+};

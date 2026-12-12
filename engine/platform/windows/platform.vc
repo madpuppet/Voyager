@@ -8,6 +8,7 @@ extern i32 GetFileAttributesExW(rawptr path, i32 level, WinFileData &data);
 extern i32 MoveFileExW(rawptr from, rawptr to, u32 flags);
 extern i32 CreateDirectoryW(rawptr path, rawptr security);
 extern u32 GetEnvironmentVariableW(rawptr name, rawptr text, u32 chars);
+extern void OutputDebugStringW(rawptr text);
 
 struct WinFileData                     // WIN32_FILE_ATTRIBUTE_DATA
 {
@@ -72,4 +73,11 @@ string PlatformLocalFolder(string &game)
     path += "/" + game;
     PlatformMakeFolder(path);
     return path;
+};
+
+// Shows text in the debugger's output window, if there is one.
+void PlatformDebugPrint(string &text)
+{
+    array<u16> wide = WinWide(text);
+    OutputDebugStringW(WinData(wide));
 };

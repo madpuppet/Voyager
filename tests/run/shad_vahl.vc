@@ -1,0 +1,39 @@
+// .shad files have to parse as Vahl parses them: the .expected file is printed by Vahl's own code (tests\vahl). Given no
+// files, it reads tests\vahl\sample.shad.
+import "core/shad.vc";
+
+void Show(array<ShadNode> &nodes, i32 depth)
+{
+    iterate<n, node&> nodes
+    {
+        countup<i> 1..depth { print("  "); };
+        print("[{}] {}:", node.field, node.indent);
+        iterate<i, value&> node.values { print(" [{}]", value); };
+        print("\n");
+        Show(node.children, depth + 1);
+    };
+};
+
+i32 main(array<string> &args)
+{
+    if (args.size() < 2) { args.append("tests/vahl/sample.shad"); };
+    countup<i> 1..args.size() - 1
+    {
+        file f;
+        if (file_open(args[i], file_open_mode.Read, f) != file_error_code.Success) { print("can't open {}\n", args[i]); return 1; };
+        i64 size;
+        file_size(f, size);
+        string text;
+        file_read(f, size, text, size);
+        file_close(f);
+        array<ShadNode> roots = ShadParse(text);
+        Show(roots, 0);
+        BinaryWriter writer;
+        pointer p := roots;
+        writer.Write(p);
+        u64 hash = 14695981039346656037;
+        iterate<k, b> writer.data { hash = (hash ^ cast<u64>(b)) * 1099511628211; };
+        print("compiled {} {:016x}\n", writer.data.size(), hash);
+    };
+    return 0;
+};

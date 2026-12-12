@@ -1,0 +1,73 @@
+// Logging, to the output, the debugger and a file. Each line has a filter word, and "log=File,Asset" on the command line
+// shows only those (and Any).
+import "cmdline.vc";
+import "files.vc";
+
+bool gLogEnabled = true;
+bool gLogToFile = true;
+string gLogFile = "local:log.txt";
+array<string> gLogFilters;
+
+struct Logger
+{
+    mutex access;
+    FileHandle out;
+    string early;                      // what was logged before the file was open
+    bool closed;
+};
+Logger gLogger;
+
+void LogAddCmdLine()
+{
+    pointer p := gLogEnabled; CmdLineAdd("logenable", "enable logging", p);
+    p := gLogToFile; CmdLineAdd("logtofile", "enable logging to file", p);
+    p := gLogFile; CmdLineAdd("logfile", "set path to log file", p);
+    p := gLogFilters; CmdLineAdd("log", "select log filters to show", p);
+};
+
+// Starts the file, once its file system is mounted. It gets everything logged before this too.
+void LogOpenFile()
+{
+    lock (gLogger.access)
+    {
+        if (gLogToFile && gFileManager.OpenFile(gLogFile, true, gLogger.out)) { gFileManager.WriteString(gLogger.out, gLogger.early); };
+        gLogger.early.free();
+        gLogger.closed = !gLogger.out.native.is_open();
+    };
+};
+
+void LogCloseFile()
+{
+    lock (gLogger.access)
+    {
+        if (gLogger.out.native.is_open()) { gFileManager.CloseFile(gLogger.out); };
+        gLogger.closed = true;
+    };
+};
+
+bool LogShows(string &filter)
+{
+    if (!gLogEnabled) { return false; };
+    if (gLogFilters.size() == 0 || filter.size() == 0 || StringEqual(filter, "Any")) { return true; };
+    return StringFindInList(filter, gLogFilters) >= 0;
+};
+
+void Log(string &filter, string &text) { if (LogShows(filter)) { LogWrite(filter + ": " + text + "\n"); }; };
+
+// Something is wrong. It's always shown, and stops in the debugger if there is one.
+void Error(string &text)
+{
+    LogWrite("ERROR: " + text + "\n");
+    breakpoint();
+};
+
+void LogWrite(string &line)
+{
+    print(line);
+    PlatformDebugPrint(line);
+    lock (gLogger.access)
+    {
+        if (gLogger.out.native.is_open()) { gFileManager.WriteString(gLogger.out, line); }
+        else { if (!gLogger.closed) { gLogger.early += line; }; };
+    };
+};

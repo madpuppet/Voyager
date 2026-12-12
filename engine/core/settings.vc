@@ -1,0 +1,79 @@
+// The player's settings: names and values kept in local:settings.shad, which Vahl's games can read and write too.
+import "files.vc";
+import "shad.vc";
+
+struct Setting { string name; string value; };
+
+struct Settings
+{
+    mutex access;
+    array<Setting> settings;
+
+    void Load()                        // once the "local" file system is mounted; keeps what's there if there's no file
+    {
+        string text;
+        if (!gFileManager.LoadFile("local:settings.shad", text)) { return; };
+        array<ShadNode> roots = ShadParse(text);
+        iterate<n, node&> roots
+        {
+            string value;
+            iterate<i, v&> node.values { if (i > 0) { value += ","; }; value += v; };
+            Set(node.field, value);
+        };
+    };
+
+    bool Save()
+    {
+        array<ShadNode> roots;
+        lock (access)
+        {
+            iterate<i, s&> settings
+            {
+                ShadNode node;
+                node.field = s.name;
+                i32 start = 0;                     // not StringSplit, which trims them
+                while (start < s.value.size())
+                {
+                    i32 end = StringFind(s.value, ',', start);
+                    if (end < 0) { end = s.value.size(); };
+                    node.values.append(StringPart(s.value, start, end));
+                    start = end + 1;
+                };
+                roots.append(node);
+            };
+        };
+        string text = ShadToText(roots);
+        return gFileManager.SaveFile("local:settings.shad", text);
+    };
+
+    string Get(string &name, string &defaultValue)
+    {
+        lock (access) { iterate<i, s&> settings { if (StringSame(s.name, name)) { return s.value; }; }; };
+        return defaultValue;
+    };
+    void Set(string &name, string &value)
+    {
+        lock (access)
+        {
+            iterate<i, s&> settings { if (StringSame(s.name, name)) { s.value = value; return; }; };
+            settings.append({ name, value });
+        };
+    };
+
+    bool GetBool(string &name, bool defaultValue)
+    {
+        string value = Get(name, "");
+        if (value.size() == 0) { return defaultValue; };
+        return StringSame(value, "1") || StringSame(value, "true");
+    };
+    i32 GetInt(string &name, i32 defaultValue)
+    {
+        string value = Get(name, "");
+        if (value.size() == 0) { return defaultValue; };
+        return StringToI32(value);
+    };
+    void SetBool(string &name, bool value) { if (value) { Set(name, "1"); } else { Set(name, "0"); }; };
+    void SetInt(string &name, i32 value) { Set(name, string.format("{}", value)); };
+};
+
+Settings gSettings;

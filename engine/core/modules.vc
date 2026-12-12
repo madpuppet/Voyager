@@ -1,0 +1,90 @@
+// The engine's parts, started, updated and stopped in order (Vahl's Module.h). Each is a `new` object with a global
+// reference, such as `Renderer &gRenderer;`, added to gModules, which owns it from then on.
+import "log.vc";
+
+// Starting order, lowest first; stopping is the other way round. A game's own start at Application.
+enum ModuleInitPri
+{
+    FileManager, Settings, PIL, AssetManager, TimeManager, AssetLoadedManager, ShadBinFactory, TextureFactory,
+    RenderSceneManager, ShaderFactory, MaterialFactory, StaticMeshFactory, BitmapFontFactory, UIFactory, ShaderManager,
+    RenderThread, ResourceThread, SoundFactory, SoundManager, DefDynamicRenderer, ImmDynamicRenderer, Profiler, View, Console,
+    AssetDestroyer,
+    ApplicationAssets = 1000,
+    Application = 2000
+};
+
+// Update order, lowest first. None is never updated.
+enum ModulePri { None = -10000, First = -200, Early = -100, Mid = 0, Late = 100, Last = 200 };
+
+interface Module
+{
+    string Name();
+    void Startup();
+    void Update();
+    void Shutdown();
+};
+
+struct ModuleEntry
+{
+    Module module;
+    i32 initPri;
+    i32 updatePri;
+    bool started;
+};
+
+struct ModuleList
+{
+    array<ModuleEntry> entries;        // in starting order
+    array<i32> updates;                // indexes of entries, in update order
+
+    // Before Startup. Modules with the same priority go in the order they're added.
+    void Add(Module module, i32 initPri, i32 updatePri)
+    {
+        i32 at = entries.size();
+        while (at > 0 && entries[at - 1].initPri > initPri) { at -= 1; };
+        ModuleEntry entry;
+        entry.module := module;
+        entry.initPri = initPri;
+        entry.updatePri = updatePri;
+        entries.insert(at, entry);
+    };
+
+    // An asset server runs without the game's own modules.
+    void Startup(bool withApplication)
+    {
+        countup<i> 0..entries.size() - 1
+        {
+            if (entries[i].initPri >= cast<i32>(ModuleInitPri.Application) && !withApplication) { continue; };
+            Log("Module", "Startup: " + entries[i].module.Name());
+            entries[i].module.Startup();
+            entries[i].started = true;
+            if (entries[i].updatePri != cast<i32>(ModulePri.None))
+            {
+                i32 at = updates.size();
+                while (at > 0 && entries[updates[at - 1]].updatePri > entries[i].updatePri) { at -= 1; };
+                updates.insert(at, i);
+            };
+        };
+    };
+
+    void Update() { iterate<i, index> updates { entries[index].module.Update(); }; };
+
+    void Shutdown()                    // and deletes them
+    {
+        updates.free();
+        countdown<i> entries.size() - 1..0
+        {
+            Module module := entries[i].module;
+            if (entries[i].started)
+            {
+                Log("Module", "Shutdown: " + module.Name());
+                module.Shutdown();
+            };
+            entries[i].module := nullptr;
+            delete module;
+        };
+        entries.free();
+    };
+};
+
+ModuleList gModules;

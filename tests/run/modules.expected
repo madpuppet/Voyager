@@ -1,0 +1,53 @@
+Any: before the file is open
+Module: Startup: Settings
+Part: Settings starts
+Module: Startup: Time
+Part: Time starts
+Module: Startup: View
+Part: View starts
+Module: Startup: Game
+Part: Game starts
+Module: Startup: Game 2
+Part: Game 2 starts
+Update: Time
+Update: Game
+Update: Game 2
+Update: View
+Module: Shutdown: Game 2
+Part: Game 2 stops
+Module: Shutdown: Game
+Part: Game stops
+Module: Shutdown: View
+Part: View stops
+Module: Shutdown: Time
+Part: Time stops
+Module: Shutdown: Settings
+Part: Settings stops
+Part: Server starts
+Part: Server stops
+Any: always shown
+ERROR: not a real one
+Any: after the file
+29 lines in the file, first 'Any: before the file is open'
+Any: a whole line
+Any: a whole line
+Any: a whole line
+Any: a whole line
+Any: a whole line
+Any: a whole line
+Any: a whole line
+Any: a whole line
+Any: a whole line
+Any: a whole line
+Any: a whole line
+Any: a whole line
+Any: a whole line
+Any: a whole line
+Any: a whole line
+Any: a whole line
+Any: a whole line
+Any: a whole line
+Any: a whole line
+Any: a whole line
+20 whole lines
+0 leaked

@@ -1,0 +1,17 @@
+[version] 0: [1]
+[name] 0: [a, b: c] [plain text] [x]
+[Empty] 0:
+[NoColon] 0:
+[UINode_Image] 0: [bcBase]
+  [anchor] 4: [0.5] [0] [0.5] [0]
+  [quoted] 4: [  kept  ] [halfway] [#hash] [back\slash]
+  [gaps] 4: [1] [2] [3]
+  [transform] 4:
+    [pivot] 8: [0.5] [0.5]
+    [path] 8: [C:\x]
+  [children] 4:
+    [Tab_Child] 2: [café]
+      [deep] 12: [1	2]
+        [back] 8: [8]
+[last] 0: [end]
+compiled 538 9c5a98a75952ab72

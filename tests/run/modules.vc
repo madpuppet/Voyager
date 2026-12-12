@@ -1,0 +1,86 @@
+// The log and modules. What's printed is the log.
+import "core/modules.vc";
+import "core/threads.vc";
+
+struct Part : Module
+{
+    string name;
+    string Name() { return name; };
+    void Startup() { Log("Part", name + " starts"); };
+    void Update() { Log("Update", name); };
+    void Shutdown() { Log("Part", name + " stops"); };
+};
+
+void add(string &name, i32 initPri, ModulePri updatePri)
+{
+    Part &p := new Part;
+    p.name = name;
+    gModules.Add(p, initPri, cast<i32>(updatePri));
+};
+
+void test()
+{
+    PlatformMakeFolder("build/tests");
+    PlatformMakeFolder("build/tests/modules");
+    array<string> args = { "game.exe", "logfile=local:test.txt" };
+    CmdLineParse(args);
+    LogAddCmdLine();
+    Log("Any", "before the file is open");
+    gFileManager.MountFolder("local", "build/tests/modules", 2);
+    LogOpenFile();
+
+    add("Game", cast<i32>(ModuleInitPri.Application), ModulePri.Mid);
+    add("View", cast<i32>(ModuleInitPri.View), ModulePri.Late);
+    add("Settings", cast<i32>(ModuleInitPri.Settings), ModulePri.None);
+    add("Time", cast<i32>(ModuleInitPri.TimeManager), ModulePri.Early);
+    add("Game 2", cast<i32>(ModuleInitPri.Application), ModulePri.Mid);
+    gModules.Startup(true);
+    gModules.Update();
+    gModules.Shutdown();
+
+    gLogFilters = { "part" };
+    add("Game", cast<i32>(ModuleInitPri.Application), ModulePri.Mid);
+    add("Server", cast<i32>(ModuleInitPri.AssetManager), ModulePri.Mid);
+    gModules.Startup(false);
+    gModules.Update();
+    gModules.Shutdown();
+    Log("Any", "always shown");
+    Error("not a real one");
+    gLogEnabled = false;
+    Log("Part", "not shown");
+    gLogEnabled = true;
+    LogCloseFile();
+    Log("Any", "after the file");
+
+    string text;
+    gFileManager.LoadFile("local:test.txt", text);
+    i32 lines = StringSplit(text, '\n').size();
+    print("{} lines in the file, first '{}'\n", lines, StringSplit(text, '\n')[0]);
+
+    // From several threads at once, lines stay whole.
+    gLogger.closed = false;
+    LogOpenFile();
+    WorkerFarm &farm := new WorkerFarm;
+    farm.Start(ThreadGUID.Tasks, "tasks", 4);
+    countup<i> 1..20 { farm.AddTask([] () { Log("Any", "a whole line"); }, false); };
+    farm.Stop();
+    delete farm;
+    LogCloseFile();
+    gFileManager.LoadFile("local:test.txt", text);
+    i32 whole = 0;
+    iterate<i, line&> StringSplit(text, '\n') { if (StringSame(line, "Any: a whole line")) { whole += 1; }; };
+    print("{} whole lines\n", whole);
+    gFileManager.UnmountAll();
+    gLogFilters.free();
+    gCmdLineVars.free();
+    gCmdLineArgs.free();
+    gLogFile.free();
+};
+
+i32 main()
+{
+    i32 before = heapAllocations();
+    test();
+    print("{} leaked\n", heapAllocations() - before);
+    return 0;
+};

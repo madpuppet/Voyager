@@ -1,0 +1,117 @@
+// Thread ids, task lists and the worker farm. Nothing may leak.
+import "core/threads.vc";
+import "core/time.vc";
+
+i32 gFailed;
+void check(string &what, bool ok) { if (!ok) { print("FAILED: {}\n", what); gFailed += 1; }; };
+
+array<i32> gOrder;
+atomic<i32> gSum;
+atomic<i32> gWrongThread;
+TaskList gTasks;
+WorkerFarm &gFarm;
+
+bool order(i32 want)                   // the tasks that ran, as digits
+{
+    i32 got = 0;
+    iterate<i, x> gOrder { got = got * 10 + x; };
+    gOrder.clear();
+    return got == want;
+};
+
+void test()
+{
+    check("not registered", GetCurrentThreadGUID() == -1);
+    RegisterMainThread();
+    check("main", IsOnThread(ThreadGUID.Main) && !IsOnThread(ThreadGUID.Render));
+    thread t;
+    i32 game = cast<i32>(ThreadGUID.Application) + 3;
+    string big = "a captured string that needs a heap block of its own";
+    StartThread(t, game, "game", [game, big] ()
+    {
+        if (GetCurrentThreadGUID() == game && big.size() == 52 && thread_context.current().name.hash() == "game".hash()) { gSum.add(1); };
+    });
+    t.join();
+    check("a game's thread", gSum.exchange(0) == 1);
+
+    i32 one = gTasks.Add([] () { gOrder.append(1); });
+    i32 two = gTasks.Add([] () { gOrder.append(2); });
+    i32 three = gTasks.Add([] () { gOrder.append(3); });
+    gTasks.Execute();
+    gTasks.Execute();
+    check("run and keep", order(123123));
+    check("disable", gTasks.SetEnabled(two, false) && !gTasks.SetEnabled(99, false));
+    check("remove", gTasks.Remove(one) && !gTasks.Remove(one) && gTasks.Size() == 2);
+    gTasks.Execute();
+    check("what's left", order(3));
+    gTasks.SetEnabled(two, true);
+    gTasks.Add([] () { gOrder.append(4); gTasks.Add([] () { gOrder.append(5); }); });
+    gTasks.ExecuteAndClear(10000);
+    check("run and clear", order(234) && gTasks.Size() == 1);
+    gTasks.ExecuteAndClear(10000);
+    check("added while running", order(5) && gTasks.Size() == 0);
+
+    gTasks.Add([] () { gOrder.append(1); sleep_ms(20); gTasks.Add([] () { gOrder.append(9); }); });
+    gTasks.Add([] () { gOrder.append(2); });
+    gTasks.Add([] () { gOrder.append(3); });
+    gTasks.ExecuteAndClear(5);
+    check("out of time", order(1) && gTasks.Size() == 3);
+    gTasks.ExecuteAndClear(10000);
+    check("the rest, in order", order(239));
+
+    // One worker: high priority first, in order.
+    gFarm := new WorkerFarm;
+    gFarm.AddTask([] () { gOrder.append(1); }, false);
+    gFarm.AddTask([] () { gOrder.append(2); }, false);
+    gFarm.AddTask([] () { gOrder.append(3); }, true);
+    gFarm.AddTask([] () { gOrder.append(4); }, true);
+    gFarm.Start(ThreadGUID.UpdateTasks, "update", 1);
+    gFarm.Wait();
+    check("priority", order(3412));
+    gFarm.Stop();
+    delete gFarm;
+
+    // Many, some adding more.
+    gFarm := new WorkerFarm;
+    gFarm.Start(ThreadGUID.Tasks, "tasks", 4);
+    countup<round> 1..50
+    {
+        gSum.store(0);
+        countup<i> 1..100
+        {
+            gFarm.AddTask([i, big] ()
+            {
+                if (!IsOnThread(ThreadGUID.Tasks)) { gWrongThread.add(1); };
+                gSum.add(i);
+                if (i % 10 == 0) { gFarm.AddTask([] () { gSum.add(1000); }, true); };
+            }, i % 3 == 0);
+        };
+        gFarm.Wait();
+        if (gSum.load() != 5050 + 10000) { check("every task ran once", false); };
+    };
+    check("on the farm's threads", gWrongThread.load() == 0);
+    countup<i> 1..20 { gFarm.AddTask([] () { sleep_ms(1); gSum.add(1); }, false); };
+    gSum.store(0);
+    gFarm.Stop();
+    check("stop finishes them", gFarm.AllTasksComplete());
+    delete gFarm;
+
+    gFrameTimer.Update();
+    check("first frame", gFrameTimer.delta > 0.0166 && gFrameTimer.delta < 0.0167);
+    sleep_ms(20);
+    gFrameTimer.Update();
+    check("a frame", gFrameTimer.delta >= 0.015 && gFrameTimer.delta <= 0.1);
+    sleep_ms(120);
+    gFrameTimer.Update();
+    check("a long frame", gFrameTimer.delta == 0.1);
+    gOrder.free();
+    gTasks.tasks.free();
+};
+
+i32 main()
+{
+    i32 before = heapAllocations();
+    test();
+    print("{} failed, {} leaked\n", gFailed, heapAllocations() - before);
+    return gFailed;
+};

@@ -1,0 +1,44 @@
+// Command-line variables.
+import "core/cmdline.vc";
+
+i32 gFailed;
+void check(string &what, bool ok) { if (!ok) { print("FAILED: {}\n", what); gFailed += 1; }; };
+
+bool gFps = true;
+bool gText;
+bool gOff = true;
+i32 gCount = 5;
+f32 gLod = 0.1;
+string gPath = "local:log.txt";
+array<string> gFilters;
+
+i32 main()
+{
+    pointer p := gFps; CmdLineAdd("show.fps", "show fps", p);
+    p := gText; CmdLineAdd("show.text", "show text", p);
+    p := gOff; CmdLineAdd("vsync", "sync", p);
+    p := gFilters; CmdLineAdd("log", "filters", p);
+    p := gLod; CmdLineAdd("terrain.lod", "terrain lod factor", p);
+    array<string> args = { "game.exe", "SHOW.text", "vsync=0", "count=-12", "log=File,Asset", "path=raw:C:/a=b,c.txt", "what=1", "terrain.lod=0.75" };
+    CmdLineParse(args);
+    check("not given", gFps && !CmdLineExists("show.fps"));
+    check("a bool by name alone", gText && CmdLineExists("show.text"));
+    check("a bool off", !gOff);
+    check("f32", gLod == 0.75);
+    check("a list", gFilters.size() == 2 && StringSame(gFilters[1], "Asset"));
+    check("no such variable", !CmdLineFind("what").valid && !CmdLineExists("what"));
+    check("untaken yet", gCount == 5 && CmdLineUnknown().size() == 3);
+
+    p := gCount; CmdLineAdd("count", "how many", p);            // added after the command line was read
+    p := gPath; CmdLineAdd("path", "a path", p);
+    check("i32, late", gCount == -12);
+    check("a string keeps = and ,", StringSame(gPath, "raw:C:/a=b,c.txt"));
+    array<string> unknown = CmdLineUnknown();
+    check("unknown", unknown.size() == 1 && StringSame(unknown[0], "what"));
+
+    CmdLineFind("show.fps").Set("false");                       // as the console does
+    check("set later", !gFps);
+    print("{} {} {} {}\n", CmdLineFind("show.fps").AsString(), CmdLineFind("count").AsString(), CmdLineFind("log").AsString(), CmdLineFind("terrain.lod").AsString());
+    print("{} failed\n", gFailed);
+    return gFailed;
+};

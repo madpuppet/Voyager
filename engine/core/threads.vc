@@ -1,0 +1,199 @@
+// Which thread code runs on, lists of tasks, and workers that run tasks (Vahl's Thread.h). Threads, mutexes and semaphores
+// themselves are VIZC's own.
+
+// What each thread is for. A game's own start at ThreadGUID.Application.
+enum ThreadGUID
+{
+    Unknown = -1, Main, UpdateTasks, Tasks, AssetManager, Render, Resource, AssetServer, AssetReceiver, SoundMixer,
+    DirectoryWatcher, Application
+};
+
+struct ThreadInfo { i32 guid; };
+ThreadInfo gMainThread;
+
+// Starts a thread that GetCurrentThreadGUID knows. `t` joins it, like any VIZC thread.
+void StartThread(thread &t, i32 guid, string &name, thread_function &work)
+{
+    thread_function run = [guid, work] ()
+    {
+        ThreadInfo info;
+        info.guid = guid;
+        thread_context.current().user := info;
+        work();
+        thread_context.current().user := nullptr;
+    };
+    t.start(run, name);
+};
+
+// Call once, first, on the main thread.
+void RegisterMainThread()
+{
+    gMainThread.guid = cast<i32>(ThreadGUID.Main);
+    thread_context.current().user := gMainThread;
+};
+
+i32 GetCurrentThreadGUID()             // ThreadGUID.Unknown for a thread neither of those know
+{
+    ThreadInfo &info := thread_context.current().user;
+    if (!info.valid) { return cast<i32>(ThreadGUID.Unknown); };
+    return info.guid;
+};
+bool IsOnThread(ThreadGUID guid) { return GetCurrentThreadGUID() == cast<i32>(guid); };
+
+//========== Task lists =========================================
+
+struct Task
+{
+    i32 handle;
+    bool enabled;
+    thread_function run;
+};
+
+// Tasks that one thread runs and any thread can change. One added while the list is running waits for the next run, and one
+// removed or disabled meanwhile may still run once more.
+struct TaskList
+{
+    mutex access;
+    i32 lastHandle;
+    array<Task> tasks;
+
+    i32 Size() { lock (access) { return tasks.size(); }; };
+
+    i32 Add(thread_function &task)
+    {
+        lock (access)
+        {
+            lastHandle += 1;
+            tasks.append({ lastHandle, true, task });
+            return lastHandle;
+        };
+    };
+
+    bool Remove(i32 handle)
+    {
+        lock (access)
+        {
+            iterate<i, t&> tasks { if (t.handle == handle) { tasks.remove(i); return true; }; };
+        };
+        return false;
+    };
+
+    bool SetEnabled(i32 handle, bool enabled)
+    {
+        lock (access)
+        {
+            iterate<i, t&> tasks { if (t.handle == handle) { t.enabled = enabled; return true; }; };
+        };
+        return false;
+    };
+
+    void Execute()                     // runs them all, and keeps them
+    {
+        array<Task> running;
+        lock (access) { running = tasks; };
+        iterate<i, t&> running { if (t.enabled) { t.run(); }; };
+    };
+
+    // Runs them all and removes them. If that takes over maxMS, the rest stay for next time, ahead of any new ones.
+    void ExecuteAndClear(i64 maxMS)
+    {
+        i64 start = timer_now();
+        array<Task> running;
+        lock (access) { running = tasks; tasks.clear(); };
+        countup<i> 0..running.size() - 1
+        {
+            if (running[i].enabled) { running[i].run(); };
+            if ((timer_now() - start) * 1000 / timer_ticks_per_second() > maxMS)
+            {
+                lock (access) { countdown<k> running.size() - 1..i + 1 { tasks.insert(0, running[k]); }; };
+                return;
+            };
+        };
+    };
+};
+
+//========== Worker farm ========================================
+
+struct TaskQueue                       // first in, first out
+{
+    array<Task> tasks;
+    i32 head;
+
+    void Push(thread_function &task) { tasks.append({ 0, true, task }); };
+    bool Pop(thread_function &task)
+    {
+        if (head == tasks.size()) { return false; };
+        task = tasks[head].run;
+        tasks[head].run = [] () { };   // frees what it captured
+        head += 1;
+        if (head == tasks.size()) { tasks.clear(); head = 0; };
+        return true;
+    };
+};
+
+// Threads that run tasks as they come, high priority ones first. Tasks can finish in any order, and can add more.
+// Make it with `new`, as a global can't hold threads.
+struct WorkerFarm
+{
+    array<thread, 16> workers;
+    i32 count;
+    mutex access;
+    semaphore ready;                   // one for each task, and one for each worker when stopping
+    TaskQueue high;
+    TaskQueue low;
+    atomic<i32> active;                // tasks added and not finished
+
+    void Start(ThreadGUID guid, string &name, i32 threads)
+    {
+        count = threads;
+        if (count > 16) { count = 16; };
+        pointer me := this;
+        countup<i> 0..count - 1
+        {
+            StartThread(workers[i], cast<i32>(guid), string.format("{} {}", name, i), [me] () { WorkerFarm &farm := me; farm.Work(); });
+        };
+    };
+
+    void AddTask(thread_function &task, bool highPriority)
+    {
+        active.add(1);
+        lock (access) { if (highPriority) { high.Push(task); } else { low.Push(task); }; };
+        ready.signal();
+    };
+
+    bool AllTasksComplete() { return active.load() == 0; };
+
+    // Waits for every task, and any they add. Not from a task: it would wait for itself.
+    void Wait()
+    {
+        i32 spins = 0;
+        while (!AllTasksComplete())
+        {
+            spins += 1;
+            if (spins < 1000) { cpu_pause(); } else { if (spins < 2000) { thread_yield(); } else { sleep_ms(1); }; };
+        };
+    };
+
+    void Stop()                        // finishes every task, then ends the threads
+    {
+        Wait();
+        ready.signal(count);
+        countup<i> 0..count - 1 { workers[i].join(); };
+        count = 0;
+    };
+
+    void Work()
+    {
+        thread_function task;
+        while (true)
+        {
+            ready.wait();
+            bool got;
+            lock (access) { got = high.Pop(task) || low.Pop(task); };
+            if (!got) { return; };
+            task();
+            task = [] () { };          // frees what it captured before it counts as finished
+            active.sub(1);
+        };
+    };
+};

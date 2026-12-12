@@ -1,0 +1,102 @@
+// Command-line variables (Vahl's CmdLineVar): globals that "name=value" arguments set.
+//
+//     bool gShowFps = true;
+//     ...
+//     pointer p := gShowFps;  CmdLineAdd("show.fps", "show fps", p);
+//
+// It can be a bool, i32, f32, string or array<string> ("log=File,Asset"). A variable can be added before or after the
+// command line is read. One that isn't on it keeps its value.
+import "strings.vc";
+
+struct CmdLineVar
+{
+    string name;
+    string desc;
+    pointer value;
+    bool exists;                       // it has been set
+
+    void Set(string &text)
+    {
+        exists = true;
+        array<string> parts = StringSplit(text, ',');
+        string first;
+        if (parts.size() > 0) { first = parts[0]; };
+        switch (value.type.type)
+        {
+            case ReflectionType.bool:
+                bool &b := value;
+                b = text.size() == 0 || StringToBool(first);       // just "show.fps" turns it on
+            case ReflectionType.i32: i32 &i := value; i = StringToI32(first);
+            case ReflectionType.f32: f32 &f := value; f = StringToF32(first);
+            case ReflectionType.string: string &s := value; s = text;
+            default: array<string> &list := value; list = parts;
+        };
+    };
+
+    string AsString()
+    {
+        switch (value.type.type)
+        {
+            case ReflectionType.bool: bool &b := value; return string.format("{}", b);
+            case ReflectionType.i32: i32 &i := value; return string.format("{}", i);
+            case ReflectionType.f32: f32 &f := value; return string.format("{}", f);
+            case ReflectionType.string: string &s := value; return s;
+            default:
+                array<string> &list := value;
+                string all;
+                iterate<i, item&> list { if (i > 0) { all += ","; }; all += item; };
+                return all;
+        };
+    };
+};
+
+struct CmdLineArg { string name; string value; bool used; };
+
+array<CmdLineVar> gCmdLineVars;
+array<CmdLineArg> gCmdLineArgs;
+
+void CmdLineAdd(string &name, string &desc, pointer value)
+{
+    array<string> list;
+    ReflectionType type = value.type.type;
+    bool known = type == ReflectionType.bool || type == ReflectionType.i32 || type == ReflectionType.f32 ||
+        type == ReflectionType.string || value.type.id == list.reflect.id;
+    if (!known || CmdLineFind(name).valid)
+    {
+        print("ERROR: command-line variable '{}' is already there, or can't be a {}\n", name, value.type.name);
+        assert(false);
+        return;
+    };
+    gCmdLineVars.append({ name, desc, value, false });
+    iterate<i, arg&> gCmdLineArgs { if (StringEqual(arg.name, name)) { arg.used = true; CmdLineFind(name).Set(arg.value); }; };
+};
+
+// Takes main's arguments. The first is the program's name.
+void CmdLineParse(array<string> &args)
+{
+    countup<i> 1..args.size() - 1
+    {
+        CmdLineArg arg;
+        i32 at = StringFind(args[i], '=', 0);
+        if (at < 0) { arg.name = args[i]; }
+        else { arg.name = StringPart(args[i], 0, at); arg.value = StringPart(args[i], at + 1, args[i].size()); };
+        CmdLineVar &v := CmdLineFind(arg.name);
+        if (v.valid) { arg.used = true; v.Set(arg.value); };
+        gCmdLineArgs.append(arg);
+    };
+};
+
+CmdLineVar &CmdLineFind(string &name)  // empty (.valid is false) if there's no such variable
+{
+    CmdLineVar &none;
+    iterate<i, v&> gCmdLineVars { if (StringEqual(v.name, name)) { return v; }; };
+    return none;
+};
+bool CmdLineExists(string &name) { CmdLineVar &v := CmdLineFind(name); return v.valid && v.exists; };
+
+array<string> CmdLineUnknown()         // arguments no variable has taken: ask once everything has added its own
+{
+    array<string> names;
+    iterate<i, arg&> gCmdLineArgs { if (!arg.used) { names.append(arg.name); }; };
+    return names;
+};

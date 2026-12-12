@@ -1,0 +1,17 @@
+version: 1
+name: "a, b: c" , plain text ,x
+Empty:
+NoColon
+UINode_Image: bcBase
+    anchor: 0.5,0,0.5,0
+    quoted: "  kept  ", "half"way, \#hash, back\\slash
+    gaps: 1,,2, ,3,
+    transform:
+        pivot: 0.5 , 0.5
+        path: "C:\\x"
+
+    children:
+		Tab_Child: café
+            deep:  1	2  
+        back: 8
+last: end

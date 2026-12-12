@@ -11,21 +11,24 @@ $build = "$PSScriptRoot\..\..\build\vahl"
 New-Item -ItemType Directory -Force $build | Out-Null
 $source = "$Vahl\source"
 # The .cpp files without their includes: the reference programs have what they need from them.
-foreach ($name in "VMath", "MathUtils", "StringUtils", "MemBlock", "Serializer") {
+foreach ($name in "VMath", "MathUtils", "StringUtils", "MemBlock", "Serializer", "Shad") {
     (Get-Content "$source\$name.cpp") -notmatch '^\s*#include' | Set-Content "$build\$($name.ToLower())_body.inc"
 }
-(Get-Content "$source\Serializer.h") -notmatch '^\s*#include' | Set-Content "$build\serializer_h.inc"
+foreach ($name in "Serializer", "Shad") {
+    (Get-Content "$source\$name.h") -notmatch '^\s*#include' | Set-Content "$build\$($name.ToLower())_h.inc"
+}
 # The random number functions are the end of Vahl.cpp, from their table on.
 $text = Get-Content "$source\Vahl.cpp" -Raw
 $text.Substring($text.IndexOf("static u32 rndTable")) | Set-Content "$build\vahl_random.inc"
-foreach ($test in "maths", "strings", "serializer") {
-    $zlib = if ($test -eq "serializer") { "adler32", "crc32", "deflate", "inffast", "inflate", "inftrees", "trees", "zutil" |
+foreach ($test in "maths", "strings", "serializer", "shad") {
+    $zlib = if ($test -in "serializer", "shad") { "adler32", "crc32", "deflate", "inffast", "inflate", "inftrees", "trees", "zutil" |
         ForEach-Object { "$Vahl\thirdParty\zlib\$_.c" } }
     foreach ($c in $zlib) { & $Clang -O2 -w -c $c -o "$build\$([IO.Path]::GetFileNameWithoutExtension($c)).obj" }
     $zlib = $zlib | ForEach-Object { "$build\$([IO.Path]::GetFileNameWithoutExtension($_)).obj" }
     & $Clang -std=c++20 -O2 -w "-I$source" "-I$build" "-I$Vahl\thirdParty\zlib" "$PSScriptRoot\${test}_reference.cpp" $zlib -o "$build\$test.exe"
     if ($LASTEXITCODE -ne 0) { exit 1 }
     # through cmd, which writes the bytes as they are
-    cmd /c "`"$build\$test.exe`" > `"$PSScriptRoot\..\run\${test}_vahl.expected`""
+    $sample = if ($test -eq "shad") { "`"$PSScriptRoot\sample.shad`"" }
+    cmd /c "`"$build\$test.exe`" $sample > `"$PSScriptRoot\..\run\${test}_vahl.expected`""
     Write-Host "wrote tests\run\${test}_vahl.expected"
 }

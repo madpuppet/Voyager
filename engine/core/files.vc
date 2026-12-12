@@ -264,7 +264,7 @@ struct FileManager
         return false;
     };
 
-    void CloseFile(FileHandle &handle) { file_close(handle.native); };
+    void CloseFile(FileHandle &handle) { file_close(handle.native); handle.name.free(); handle.path.free(); };
 
     // The next `size` bytes. False if there aren't that many, with `block` holding those there were.
     bool Read(FileHandle &handle, array<u8> &block, i64 size)

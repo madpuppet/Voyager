@@ -39,6 +39,25 @@ Vahl's own C++ code (the maths bit for bit); `tests\vahl\make_reference.ps1` rem
 | `engine/core/files.vc` | `FileManager`, and the flat folder and raw file systems |
 | `engine/core/compress.vc` | `MemBlock`'s `CompressTo` and `DecompressTo`; a block itself is an `array<u8>` |
 | `engine/core/serializer.vc` | `Serializer_BinaryWriteGrow` and `Serializer_BinaryRead` |
+| `engine/core/shad.vc` | `Shad` and `ShadNode`, the text format of materials, UI, sounds and settings |
+| `engine/core/settings.vc` | `Settings` |
+| `engine/core/cmdline.vc` | `CmdLineVar` |
+| `engine/core/log.vc` | `Log` |
+| `engine/core/threads.vc` | `Thread` ids, `TaskList`, `WorkerFarm` |
+| `engine/core/time.vc` | `TimeManager` |
+| `engine/core/modules.vc` | `Module` |
+
+### Coming from Vahl's core
+
+* A command-line variable is an ordinary global, so code just reads `gShowFps`. `CmdLineAdd` gives it its name, and can come
+  before or after the command line is read.
+* `LOG(File, STR("x {}", n))` is `Log("File", string.format("x {}", n))`. `Assert` is VIZC's `assert`, which debug builds check.
+* The log file is written straight away instead of by a thread, so a crash doesn't lose the last lines. It has everything
+  logged before it was opened too. Vahl gave `logenable` to two variables; turning off the file is now `logtofile=0`.
+* `VahlAddTask` and the like will be `AddTask` on a `WorkerFarm`. `Stop` finishes the tasks that are waiting; Vahl dropped them.
+* `Module` is an interface. `gModules.Add` says when a module starts and updates.
+* A `#` comment in a `.shad` file ends with its line. In Vahl it hides the rest of the file. Nodes without values are now
+  written on their own line, and values are quoted when they need it, which Vahl reads too.
 
 ### Coming from Vahl's strings
 

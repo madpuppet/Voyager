@@ -1,0 +1,19 @@
+// Time between frames (Vahl's TimeManager).
+
+f64 SecondsSince(i64 start) { return cast<f64>(timer_now() - start) / cast<f64>(timer_ticks_per_second()); };
+
+struct FrameTimer
+{
+    i64 last;
+    f64 delta = 0.016666666666666666;  // seconds the last frame took, at most a tenth, so a pause isn't one huge step
+
+    void Update()                      // once a frame
+    {
+        i64 now = timer_now();
+        if (last != 0) { delta = cast<f64>(now - last) / cast<f64>(timer_ticks_per_second()); };
+        if (delta > 0.1) { delta = 0.1; };
+        last = now;
+    };
+};
+
+FrameTimer gFrameTimer;
