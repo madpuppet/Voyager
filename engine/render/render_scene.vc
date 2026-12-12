@@ -27,6 +27,7 @@ import "assets/assets.vc";
 import "core/shad.vc";
 import "core/threads.vc";
 import "core/time.vc";
+import "debug/profiler.vc";
 import "draw.vc";
 import "view.vc";
 
@@ -165,7 +166,7 @@ struct RenderScenes
         if (pass.view.valid) { view := pass.view; };
         UBO_View seen = view.Uniforms(w / h);
         pointer p := seen;
-        gGpuTimers.Begin(pass.name);
+        gProfiler.BeginGpu(pass.name);
         gBindings.SetUniforms(UniformSlot.View, p);
         RunTasks(index, true);
         if (window) { gFrames.BeginWindowPass(depth, pass.settings); }
@@ -174,7 +175,7 @@ struct RenderScenes
         RunTasks(index, false);
         gDrawPass = -1;
         gFrames.EndPass();
-        gGpuTimers.End();
+        gProfiler.EndGpu();
     };
 
     void RunTasks(i32 pass, bool compute)

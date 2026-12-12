@@ -1,0 +1,8 @@
+ERROR: there's already a 'GIVE' in the console
+ERROR: there's already a 'speed' in the console
+Any: hello
+ERROR: this one is expected
+Any: one
+two
+Any: nobody hears this
+0 validation problems, 0 failed, 0 leaked

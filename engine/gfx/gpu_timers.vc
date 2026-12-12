@@ -5,7 +5,15 @@
 // They can be inside each other. `times` is for the last frame that has been measured, which is two behind.
 import "gpu.vc";
 
-struct GpuTime { string name; i32 depth; f64 ms; i32 first; i32 last; };        // `first` and `last` are its queries
+struct GpuTime
+{
+    string name;
+    i32 depth;
+    f64 ms;
+    i32 first;                         // its queries
+    i32 last;
+    f64 start;                         // in ms, after the first one in the frame
+};
 
 struct GpuTimerFrame { VkQueryPool pool; i32 used; array<GpuTime> times; };
 
@@ -62,7 +70,9 @@ struct GpuTimers
                 {
                     if (t.last < 0) { continue; };
                     u64 took = (ticks[t.last] - ticks[t.first]) & mask;
-                    t.ms = cast<f64>(took) * cast<f64>(gGpu.properties.limits.timestampPeriod) / 1000000.0;
+                    f64 tickMs = cast<f64>(gGpu.properties.limits.timestampPeriod) / 1000000.0;
+                    t.ms = cast<f64>(took) * tickMs;
+                    t.start = cast<f64>((ticks[t.first] - ticks[0]) & mask) * tickMs;
                 };
                 times = f.times;
             };

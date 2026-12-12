@@ -1,0 +1,361 @@
+// The console: typing, what it runs, and what's logged on any thread. The profiler: what it times, on two threads and the GPU,
+// and its averages. Then what both draw. The Vulkan validation layer has to have nothing to say, if it's installed.
+import "assets/assets.vc";
+import "debug/console.vc";
+import "debug/profiler.vc";
+import "render/render_scene.vc";
+
+i32 gFailed;
+void check(string &what, bool ok) { if (!ok) { print("FAILED: {}\n", what); gFailed += 1; }; };
+void Same(string &what, string &got, string &wanted) { check(string.format("{}: got '{}', not '{}'", what, got, wanted), StringSame(got, wanted)); };
+
+Screenshot gShot;
+View gView;
+string gRan;
+i32 gSpeed = 3;
+bool gFast;
+string gWho = "me";
+
+void Put(string &name, string &text) { check("write " + name, gFileManager.SaveFile("src:" + name, text)); };
+void Frame()
+{
+    gProfiler.Frame();
+    if (!gFrames.Begin()) { check("begin", false); return; };
+    gRenderScenes.Draw();
+    check("capture", gFrames.EndAndCapture(gShot));
+};
+void Seen(string &what, i32 x, i32 y, i32 r, i32 g, i32 b)       // from the bottom left
+{
+    rawptr pixel := gShot.pixels[((gShot.height - 1 - y) * gShot.width + x) * 4];
+    array<u8, 4> &got := pixel;
+    bool same = AbsI32(cast<i32>(got[0]) - r) <= 2 && AbsI32(cast<i32>(got[1]) - g) <= 2 && AbsI32(cast<i32>(got[2]) - b) <= 2;
+    check(string.format("{} at {} {}: got {} {} {}, not {} {} {}", what, x, y, got[0], got[1], got[2], r, g, b), same);
+};
+
+
+bool Send(Key key) { return gConsole.KeyPressed(key, KeyMod.None); };
+void Type(string &text)                // small letters, digits, = and ?
+{
+    iterate<i, c> text
+    {
+        if (c == '=') { Send(Key.Equals); }
+        elif (c == '?') { gConsole.KeyPressed(Key.Slash, KeyMod.LShift); }
+        else
+        {
+            string name;
+            name.append(c);
+            if (c >= 'a') { name = string.format("{:c}", c - 32); } else { name = "N" + name; };
+            Key key;
+            check("key " + name, Key.from_string(name, key));
+            Send(key);
+        };
+    };
+};
+void Enter(string &text) { Type(text); Send(Key.Return); };
+ConsoleLine Last(i32 back) { ConsoleLine none; i32 at = gConsole.lines.size() - 1 - back; if (at < 0) { return none; }; return gConsole.lines[at]; };
+
+void testTyping()
+{
+    check("closed", !Send(Key.A) && gConsole.typed.size() == 0);
+    check("opens", Send(Key.Grave) && gConsole.open);
+    Type("give=12");
+    Same("typed", gConsole.typed, "give=12");
+    Send(Key.Backspace);
+    Send(Key.Home);
+    Send(Key.Backspace);               // nothing is before it
+    Send(Key.Delete);
+    Type("l");
+    Send(Key.Right);
+    Send(Key.Left);
+    Same("edited", gConsole.typed, "live=1");
+    check("cursor", gConsole.cursor == 1);
+    Send(Key.End);
+    Send(Key.Right);
+    Send(Key.Delete);                  // nothing is after it
+    Type("2");
+    Same("at the end", gConsole.typed, "live=12");
+    check("other keys", Send(Key.F5) && gConsole.typed.size() == 7);
+    Send(Key.Escape);
+    Same("cleared", gConsole.typed, "");
+    Send(Key.Return);
+    check("nothing to run", gConsole.lines.size() == 0 && gConsole.history.size() == 0);
+};
+
+void testRunning()
+{
+    i32 give = gConsole.AddCommand("give", "coins", [] (string &param) { gRan += "[" + param + "]"; });
+    check("handle", give > 0);
+    check("taken", gConsole.AddCommand("GIVE", "again", [] (string &param) { }) == 0 && gConsole.AddCommand("speed", "a variable", [] (string &param) { }) == 0);
+    Enter("give=12");
+    Enter("give");
+    Enter("give=a=b");
+    Same("ran", gRan, "[12][][a=b]");
+    Enter("speed=7");
+    check("i32", gSpeed == 7);
+    Same("says so", Last(0).text, "speed=7");
+    Enter("speed");
+    check("asking doesn't change it", gSpeed == 7);
+    Same("and says", Last(0).text, "speed=7");
+    Enter("fast");
+    check("bool", gFast);
+    Enter("fast=0");
+    check("bool off", !gFast);
+    Enter("who=");
+    Same("empty", gWho, "");
+    Enter("nope");
+    check("unknown", Last(0).kind == ConsoleLineKind.Error && Last(1).kind == ConsoleLineKind.Typed);
+    gConsole.RemoveCommand(give);
+    Enter("give");
+    check("removed", Last(0).kind == ConsoleLineKind.Error && gRan.size() == 11);
+
+    Send(Key.Up);
+    Same("up", gConsole.typed, "give");
+    Send(Key.Up);
+    Send(Key.Up);
+    Same("up again", gConsole.typed, "who=");
+    Send(Key.Down);
+    Same("down", gConsole.typed, "nope");
+    Send(Key.Down);
+    Send(Key.Down);
+    Same("the new one", gConsole.typed, "");
+    i32 kept = gConsole.history.size();
+    Enter("fast");
+    Enter("fast");
+    check("twice is kept once", gConsole.history.size() == kept + 1);
+    countup<i> 1..20 { Send(Key.Up); };
+    Same("the first", gConsole.typed, "give=12");
+    Send(Key.Escape);
+
+    gConsole.AddCommand("once", "removes itself", [] (string &param) { gConsole.RemoveCommand(gConsole.lastHandle); gRan = "once"; });
+    Enter("once");
+    check("removes itself", gConsole.FindCommand("once") < 0);
+    Same("and ran", gRan, "once");
+
+    i32 before = gConsole.lines.size();
+    Enter("?");
+    check("help", gConsole.lines.size() == before + 1 + 2 + gConsole.commands.size() + gCmdLineVars.size());
+    Same("a variable", Last(0).text, "who=                          someone");
+    Enter("?assets");
+    check("assets", gConsole.lines.size() == before + 1 + 2 + gConsole.commands.size() + gCmdLineVars.size() + 1 + gAssets.kinds.size());
+    bool fonts = false;
+    iterate<i, line&> gConsole.lines { if (StringSame(line.text, "Font                          1")) { fonts = true; }; };
+    check("counts fonts", fonts);
+};
+
+void testLog()
+{
+    Log("Any", "hello");
+    Same("logged", Last(0).text, "Any: hello");
+    check("as printed", Last(0).kind == ConsoleLineKind.Printed);
+    Error("this one is expected");
+    check("error", Last(0).kind == ConsoleLineKind.Error);
+    Log("hidden", "not this");
+    Same("filtered", Last(0).text, "ERROR: this one is expected");
+    Log("Any", "one\ntwo");
+    Same("two lines", Last(1).text, "Any: one");
+    i32 before = gConsole.lines.size();
+    thread a;
+    thread b;
+    thread_function print50 = [] () { countup<i> 1..50 { gConsole.Print("line"); }; };
+    a.start(print50, "a");
+    b.start(print50, "b");
+    a.join();
+    b.join();
+    check("threads", gConsole.lines.size() == before + 100);
+    countup<i> 1..1000 { gConsole.Print(string.format("{}", i)); };
+    check("not for ever", gConsole.lines.size() <= 600 && gConsole.lines.size() >= 500);
+    Same("the newest", Last(0).text, "1000");
+    Same("in order", Last(499).text, "501");
+};
+
+ProfileThread &Thread(string &name)
+{
+    ProfileThread &none;
+    iterate<i, t&> gProfiler.threads { if (StringSame(t.name, name)) { return t; }; };
+    return none;
+};
+ProfileTotal Total(string &thread, string &label)
+{
+    ProfileTotal none;
+    iterate<i, t&> gProfiler.totals { if (StringSame(t.thread, thread) && StringSame(t.label, label)) { return t; }; };
+    return none;
+};
+
+void Work()
+{
+    gProfiler.Begin("outside");
+    sleep_ms(3);
+    gProfiler.Begin("inside");
+    sleep_ms(5);
+    gProfiler.End();
+    gProfiler.Begin("inside");
+    gProfiler.End();
+    gProfiler.End();
+};
+
+void testTimes()
+{
+    gProfiler.Frame();
+    Work();
+    check("off", gProfiler.threads.size() == 0);
+    gProfiler.Begin("before it's on");
+    gProfiler.showText = true;
+    gProfiler.Frame();
+    gProfiler.End();                   // its Begin wasn't recorded
+    Work();
+    thread other;
+    thread_function work = [] () { Work(); };
+    other.start(work, "other");
+    other.join();
+    check("threads", gProfiler.threads.size() == 2 && Thread("main").valid && Thread("other").valid && StringSame(gProfiler.threads[0].name, "main"));
+    array<ProfilePoint> &points := Thread("other").frames[gProfiler.now].points;
+    check("points", points.size() == 3 && Thread("main").frames[gProfiler.now].points.size() == 3);
+    check("order", StringSame(points[0].label, "inside") && points[0].depth == 1 && StringSame(points[2].label, "outside") && points[2].depth == 0);
+    check("nested", points[2].start <= points[0].start && points[0].end <= points[1].start && points[1].end <= points[2].end);
+    f64 inside = gProfiler.Ms(points[0].end - points[0].start);
+    check(string.format("inside took {}", inside), inside >= 4.0 && inside < 200.0);
+    check("outside took longer", gProfiler.Ms(points[2].end - points[2].start) >= inside + 2.0);
+
+    gProfiler.Begin("over two frames");
+    gProfiler.Frame();
+    gProfiler.End();
+    check("goes in the frame it ended in", Thread("main").frames[gProfiler.now].points.size() == 1 && Thread("other").frames[gProfiler.now].points.size() == 0);
+    check("added up", Total("other", "inside").calls == 2 && Total("other", "outside").calls == 1 && Total("main", "outside").calls == 1);
+
+    i32 last = 0;                      // past the end of this half second, then a whole one
+    countup<i> 1..4 { sleep_ms(260); gProfiler.Frame(); };
+    while (gProfiler.frames != 0) { sleep_ms(20); gProfiler.Frame(); };
+    while (gProfiler.frames != 0 || last == 0) { Work(); gProfiler.Frame(); last += 1; };
+    ProfileTotal t = Total("main", "inside");
+    check(string.format("in a frame: {} calls, {} ms", t.shownCalls, t.shownMs), t.shownCalls > 1.9 && t.shownCalls < 2.1 && t.shownMs >= 4.0 && t.shownMs < 200.0);
+    check("frame rate", gProfiler.frameMs >= 7.0 && gProfiler.frameMs < 200.0);
+    check("no longer there", Total("other", "inside").label.size() == 0);
+    countup<i> 1..301 { gProfiler.Frame(); };
+    check("an ended thread goes", !Thread("other").valid);
+    gProfiler.showText = false;
+    gProfiler.Frame();
+    Work();
+    check("off again", !Thread("main").valid || Thread("main").frames[gProfiler.now].points.size() == 0);
+};
+
+void testDrawing()                     // 10 pixels of theirs are 1 of the window's
+{
+    gConsole.Stop();
+    gConsole.Start("flat", "letters");
+    gView.orthoRect = { 0.0, 0.0, 640.0, 640.0 };
+    gRenderScenes.AddGraphicsTask("ui", [] () { gProfiler.Draw(gDraw, gView.orthoRect); gConsole.Draw(gDraw, gView.orthoRect); });
+    gProfiler.showFps = false;
+    Frame();
+    Seen("neither", 32, 32, 255, 255, 255);
+    gProfiler.showBars = true;
+    countup<i> 1..4                    // the GPU's are from two frames before
+    {
+        gProfiler.Begin("wait");
+        sleep_ms(4);
+        gProfiler.End();
+        Frame();
+    };
+    check("GPU", gGpuTimers.times.size() == 2 && StringSame(gGpuTimers.times[0].name, "ui") && gGpuTimers.times[0].start == 0.0);
+    check("GPU in order", gGpuTimers.times[1].start >= gGpuTimers.times[0].ms);
+    check("CPU too", Thread("main").frames[gProfiler.now].points.size() == 2);
+    Seen("above the bars", 32, 12, 255, 255, 255);
+    Seen("behind the bars", 60, 2, 151, 151, 151);
+    gProfiler.showBars = false;
+
+    Send(Key.Grave);
+    Send(Key.Grave);
+    check("shut again", !gConsole.open);
+    Send(Key.Grave);
+    gConsole.Update(0.125);
+    check("half open", gConsole.shown == 0.5);
+    gConsole.flash = 0.375;            // when the cursor can't be seen
+    Frame();
+    Seen("above the console", 32, 20, 255, 255, 255);
+    Seen("the console", 32, 40, 124, 124, 124);
+    gConsole.Update(1.0);
+    gConsole.flash = 0.375;
+    Type("aa");
+    gConsole.flash = 0.375;
+    gConsole.KeyPressed(Key.A, KeyMod.LShift);
+    Frame();
+    check("open now", gConsole.shown == 1.0);
+    gConsole.KeyPressed(Key.Grave, KeyMod.None);
+    gConsole.Update(0.5);
+    check("shut", gConsole.shown == 0.0);
+};
+
+void EmptyFolder(string &folder)
+{
+    PlatformMakeFolder(folder);
+    dir d;
+    dir_open(folder, d);
+    string entry;
+    dir_entry_type type;
+    array<string> found;
+    while (dir_getnext(d, entry, type) == file_error_code.Success) { if (type == dir_entry_type.File) { found.append(folder + "/" + entry); }; };
+    dir_close(d);
+    iterate<i, path&> found { file_erase(path); };
+};
+
+void test()
+{
+    gValidation = true;
+    gVSync = false;
+    gLogFilters = { "nothing" };
+    gSettings.SetInt("windowWidth", 64);
+    gSettings.SetInt("windowHeight", 64);
+    check("window", gWindow.Open("console test", true) && gGpu.Start() && gFrames.Start());
+    PlatformMakeFolder("build/test_console");
+    EmptyFolder("build/test_console/src");
+    EmptyFolder("build/test_console/data");
+    gFileManager.MountFolder("src", "build/test_console/src", 1);
+    gFileManager.MountFolder("data", "build/test_console/data", 0);
+    gAssets.Start();
+    check("scene", gRenderScenes.LoadText("pass: ui\n\tcolorAttachment: swapChainColor\n\t\tclear: 1 1 1 1\nscene: all\n\tpass: ui\n", "scene") && gRenderScenes.SetActiveScene("all"));
+    gRenderScenes.SetView("ui", gView);
+    Put("ortho.shader", "UBO_Flat Material;\nVS_IN Vertex_p3f_t2f_c4b\nVS_TO_FS vec4 tint\nFS_OUT vec4 outColor\nVERTEX_SHADER_CODE\nvoid main() { gl_Position = View.ortho * Model.model * vec4(pos, 1.0); tint = color; }\nFRAGMENT_SHADER_CODE\nvoid main() { outColor = tint * Material.color; }\n");
+    string material = "renderpass: ui\n\tshader: ortho\n\tblend: blend\n\tubo: UBO_Flat\n\t\tcolor: 1, 1, 1, 1\n";
+    Put("flat.material", material);
+    Put("letters_page0.material", material);
+    Put("letters.fnt", "font: letters\n\tpages: 1\n\tfontSize: 10\n\tchars: 1\n\t\tchar: 65\n\t\t\tsize: 10,10\n\t\t\tadvance: 10\n");
+    pointer p := gSpeed; CmdLineAdd("speed", "how fast", p);
+    p := gFast; CmdLineAdd("fast", "go fast", p);
+    p := gWho; CmdLineAdd("who", "someone", p);
+    gConsole.Start("flat", "letters");
+    gProfiler.Start("flat", "letters");
+    gAssets.Wait();
+    check("loaded", gConsole.white.IsLoaded() && gConsole.font.IsLoaded());
+    testTyping();
+    testRunning();
+    testLog();
+    testTimes();
+    testDrawing();
+    gConsole.Stop();
+    gProfiler.Stop();
+    Log("Any", "nobody hears this");
+    check("stopped", gConsole.lines.size() == 0);
+    gRenderScenes.Stop();
+    check("all gone", gAssets.assets.size() == 0);
+    gAssets.Stop();
+    gFileManager.UnmountAll();
+    gFrames.Stop();
+    gGpu.Stop();
+    gWindow.Close();
+    gShot.pixels.free();
+    gSettings.settings.free();
+    gLogFilters.free();
+    gLogger.early.free();
+    gCmdLineVars.free();
+    gRan.free();
+    gWho.free();
+};
+
+struct UBO_Flat { vec4 color; };
+
+i32 main()
+{
+    i32 before = heapAllocations();
+    test();
+    print("{} validation problems, {} failed, {} leaked\n", gGpu.problems.load(), gFailed, heapAllocations() - before);
+    return gFailed;
+};

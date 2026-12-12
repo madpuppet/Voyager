@@ -70,6 +70,7 @@ struct AssetInfo                       // every asset has one
     bool HasFailed() { return state.load() == cast<i32>(AssetState.Failed); };
 };
 
+struct AssetCount { string kind; i32 loaded; i32 loading; i32 failed; };
 struct AssetCheck { string kind; string name; i64 time; };
 
 struct Assets
@@ -120,6 +121,26 @@ struct Assets
             Add(asset, kind, name);
             return asset;
         };
+    };
+
+    array<AssetCount> Count()          // of each kind
+    {
+        array<AssetCount> counts;
+        lock (access)
+        {
+            iterate<k, kind&> kinds
+            {
+                AssetCount c;
+                c.kind = kind.name;
+                iterate<i, asset> assets
+                {
+                    if (!StringSame(asset.Info().kind, kind.name)) { continue; };
+                    if (asset.Info().IsLoaded()) { c.loaded += 1; } elif (asset.Info().HasFailed()) { c.failed += 1; } else { c.loading += 1; };
+                };
+                counts.append(c);
+            };
+        };
+        return counts;
     };
 
     // An asset made by the program instead of from files. It only has to AskFor and Make, unless it's Loaded already. False if

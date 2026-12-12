@@ -34,6 +34,7 @@ Vahl's own C++ code (the maths bit for bit); `tests\vahl\make_reference.ps1` rem
 | `engine/assets` | textures, shaders, materials, meshes, fonts, UI and sounds, from files |
 | `engine/render` | what's in a frame: render scenes, views and drawing shapes |
 | `engine/sound` | playing and mixing sounds |
+| `engine/debug` | the console and the profiler |
 | `examples` | small programs: `examples\run.ps1 triangle`, `quad`, `model`, which draws a TrainDefense2 model, `scene`, which draws its render scene, or `ui`, which shows its UI and plays its sounds |
 | `native` | C code, which `tools\vizc.ps1` builds into a library when it changes: zlib 1.3.1 (its licence is in `zlib.h`) and stb_image 2.29 (public domain) |
 
@@ -79,6 +80,8 @@ Vahl's own C++ code (the maths bit for bit); `tests\vahl\make_reference.ps1` rem
 | `engine/render/render_scene.vc` | `RenderSceneManager`, and `renderscene.py` |
 | `engine/render/view.vc` | `View` |
 | `engine/render/draw.vc` | `ImmDynamicRenderer` and `DefDynamicRenderer` |
+| `engine/debug/console.vc` | `Console` |
+| `engine/debug/profiler.vc` | `Profiler` |
 
 ### Coming from Vahl's render scenes
 
@@ -116,6 +119,37 @@ if (gFrames.Begin()) { gRenderScenes.Draw(); gFrames.End(); };
 * A font's characters can be on several pages. Vahl drew them all with the first page's material.
 * `show.font` is the global `gShowFontBorders`, for a program to put on its command line.
 * Left out: the `assetserver` scene, and `BFRF_WordWrap`, which did nothing.
+
+### Coming from Vahl's console and profiler
+
+```c
+gProfiler.AddCmdLine();                                          // show.fps, show.profile, show.text and show.functions
+gProfiler.Start("white_ortho", "hack");                          // a white material and a font that draw in _systemui
+gConsole.Start("white_ortho", "hack");
+gConsole.AddCommand("give", "give=coins: coins to spend", [] (string &param) { gCoins += StringToI32(param); });
+gRenderScenes.AddGraphicsTask("_systemui", [] () { gProfiler.Draw(gDraw, view.orthoRect); gConsole.Draw(gDraw, view.orthoRect); });
+...
+gProfiler.Frame();                                               // first in every frame
+gConsole.Update(step);
+gProfiler.Begin("bees");                                         // was PROFILE_CPU("bees")
+MoveBees();
+gProfiler.End();
+```
+
+* The key under Escape opens the console, and `?` lists what there is. `show.profile` and the like can be typed in it while the
+  program runs, as well as put on the command line.
+* Everything that's logged goes in the console too, with errors in red. It keeps the last 500 lines or more.
+* The console only takes keys while it's open. Vahl's took every key all the time.
+* A name that it doesn't know gets a message, where Vahl said nothing. A number or string variable's name on its own shows its
+  value, where Vahl set it to 0.
+* There are no destructors, so each `Begin` needs its `End`, including before a `return`. `BeginGpu` and `EndGpu`, only for use
+  while drawing, are `PROFILE_GPU`.
+* Bars inside others are narrower and on top. They go across one 60th of a second, or twice or four times as long and so on if
+  the frame needs it, and the length is at the right. Vahl's stopped at 15 ms.
+* The GPU's bars are for the same frame as the threads'. The frame rate and the times in the table are averages over half a second,
+  so they can be read.
+* `show.functions` is new: the 25 slowest functions, with no `Begin` or `End` to write. The program has to be built with VIZC's
+  `--profile`, such as by `examples\run.ps1 scene -Profile show.functions=1`. It times every call, so the program runs slower.
 
 ### Coming from Vahl's UI
 

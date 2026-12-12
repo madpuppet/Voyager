@@ -1,11 +1,16 @@
 // TrainDefense2's render scene, with what its Application.cpp draws in it: particles in a texture, the viking room and a swarm
 // of bees wearing that texture, the tonemap pass, then text and shapes over the top. Hold the left button and drag to look around.
 //   powershell -ExecutionPolicy Bypass -File examples\run.ps1 scene [game=../TrainDefense2] [bees=1000] [show.font=1] [validation=1]
+//
+// The key under Escape opens the console: try ?, then show.profile, show.text, bees=5000 and show.profile=0. To see show.functions,
+// build it with -Profile: examples\run.ps1 scene -Profile show.functions=1
 import "assets/assets.vc";
 import "core/cmdline.vc";
 import "core/settings.vc";
 import "core/threads.vc";
 import "core/time.vc";
+import "debug/console.vc";
+import "debug/profiler.vc";
 import "maths/random.vc";
 import "render/render_scene.vc";
 
@@ -25,7 +30,6 @@ struct Scene1                          // everything the tasks share
     Material &tonemap;
     Material &white;
     Font &font;
-    Font &small;
     array<Bee> bees;
     DrawList beeList;                  // filled by workers while the rest of the frame is set up
     DrawList particleList;
@@ -45,13 +49,11 @@ void Start()
     gScene.tonemap := GetMaterial("tonemap");
     gScene.white := GetMaterial("white");
     gScene.font := GetFont("vahl_font");
-    gScene.small := GetFont("hack");
     gScene.camera.fov = DegToRad(70.0);
     gScene.camera.nearPlane = 0.05;
     gScene.camera.farPlane = 100.0;
     gScene.particleView.fov = DegToRad(130.0);
     gScene.particleView.nearPlane = 1.0;
-    countup<i> 1..gBeeCount { gScene.bees.append({ RandomVec(1.0), RandomVec(0.2) }); };
 
     gRenderScenes.SetView("particles_to_texture", gScene.particleView);
     gRenderScenes.AddGraphicsTask("particles_to_texture", [] () { gScene.particleList.Draw(); });
@@ -61,7 +63,7 @@ void Start()
     gRenderScenes.SetView("ui", gScene.camera);
     gRenderScenes.AddGraphicsTask("ui", [] () { DrawUI(); });
     gRenderScenes.SetView("_systemui", gScene.camera);
-    gRenderScenes.AddGraphicsTask("_systemui", [] () { DrawFrameRate(); });
+    gRenderScenes.AddGraphicsTask("_systemui", [] () { gProfiler.Draw(gDraw, gScene.camera.orthoRect); gConsole.Draw(gDraw, gScene.camera.orthoRect); });
     gRenderScenes.SetActiveScene("standard");
 };
 
@@ -88,22 +90,17 @@ void DrawUI()
 
     color = { 1.0, 1.0, 1.0, 1.0 };
     string text = string.format("{} bees, {} particles", gScene.bees.size(), gScene.particleList.vertices.size() / 6);
-    rect strip = { 20.0, 20.0, gScene.font.CalcWidth(text, 32.0) + 40.0, 50.0 };
+    f32 wide = gScene.font.CalcWidth(text, 32.0) + 40.0;
+    rect strip = { all.w - wide - 20.0, all.h - 70.0, wide, 50.0 };
     gDraw.UseMaterial(gScene.white);
     gDraw.AddQuad(strip, 0.0, 0x80402000);
     gScene.font.DrawText(gDraw, text, strip, 0.0, Alignment.Center, 32.0, color, -3.0, TextFlags.None);
 };
 
-void DrawFrameRate()
-{
-    vec4 color = { 1.0, 1.0, 1.0, 1.0 };
-    string text = string.format("{:.1f}ms {:.0f}fps", gScene.frameTime * 1000.0, 1.0 / gScene.frameTime);
-    rect area = { gScene.camera.orthoRect.w - 420.0, 20.0, 400.0, 30.0 };
-    gScene.small.DrawText(gDraw, text, area, 0.0, Alignment.CenterRight, 32.0, color, 3.0, TextFlags.None);
-};
-
 void MoveBees(f32 step)
 {
+    while (gScene.bees.size() > MaxI32(gBeeCount, 0)) { gScene.bees.remove(gScene.bees.size() - 1); };
+    while (gScene.bees.size() < gBeeCount) { gScene.bees.append({ RandomVec(1.0), RandomVec(0.2) }); };
     DrawList &list := gScene.beeList;
     list.Clear();
     list.UseMaterial(gScene.beeMaterial);
@@ -166,6 +163,7 @@ i32 main(array<string> &args)
     p := gGameFolder; CmdLineAdd("game", "TrainDefense2's folder", p);
     p := gBeeCount; CmdLineAdd("bees", "how many bees", p);
     p := gShowFontBorders; CmdLineAdd("show.font", "outline text", p);
+    gProfiler.AddCmdLine();
     CmdLineParse(args);
     PlatformMakeFolder("build/local");
     PlatformMakeFolder("build/scene_data");
@@ -178,6 +176,8 @@ i32 main(array<string> &args)
     gAssets.Start();
     if (!gRenderScenes.Load("project:project_renderscene.shad")) { return 1; };
     Start();
+    gProfiler.Start("white_ortho", "hack");
+    gConsole.Start("white_ortho", "hack");
 
     WorkerFarm &farm := new WorkerFarm;
     farm.Start(ThreadGUID.Tasks, "tasks", 2);
@@ -186,6 +186,7 @@ i32 main(array<string> &args)
     vec2 mouse = gWindow.mouse;
     while (!gWindow.PollEvents())
     {
+        gProfiler.Frame();
         gScene.frameTime = ClampF32(cast<f32>(SecondsSince(last)), 0.0001, 0.1);
         last = timer_now();
         gScene.time += gScene.frameTime;
@@ -197,18 +198,29 @@ i32 main(array<string> &args)
         mouse = gWindow.mouse;
         if (SecondsSince(checked) >= 1.0) { gAssets.Refresh(); checked = timer_now(); };
         gAssets.Update();
+        gConsole.Update(gScene.frameTime);
         MoveCamera();
-        farm.AddTask([] () { MoveBees(gScene.frameTime); }, false);
-        farm.AddTask([] () { MoveParticles(); }, false);
+        farm.AddTask([] () { gProfiler.Begin("bees"); MoveBees(gScene.frameTime); gProfiler.End(); }, false);
+        farm.AddTask([] () { gProfiler.Begin("particles"); MoveParticles(); gProfiler.End(); }, false);
+        gProfiler.Begin("wait for the GPU");
         bool drawing = gFrames.Begin();
+        gProfiler.End();
+        gProfiler.Begin("wait for tasks");
         farm.Wait();
+        gProfiler.End();
         if (!drawing) { sleep_ms(10); continue; };
+        gProfiler.Begin("draw");
         gRenderScenes.Draw();
+        gProfiler.End();
+        gProfiler.Begin("show");
         gFrames.End();
+        gProfiler.End();
     };
 
     farm.Stop();
     delete farm;
+    gConsole.Stop();
+    gProfiler.Stop();
     gRenderScenes.Stop();
     gAssets.Stop();
     gFrames.Stop();

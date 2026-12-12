@@ -1,0 +1,381 @@
+// Where the time goes in each frame, on every thread and the GPU, as bars and as a table (Vahl's Profiler).
+//
+//     gProfiler.AddCmdLine();                                   // show.fps, show.profile, show.text and show.functions
+//     gProfiler.Start("white_ortho", "hack");                   // once gAssets and gRenderScenes have loaded
+//     while (...)
+//     {
+//         gProfiler.Frame();                                    // first in every frame
+//         gProfiler.Begin("move");  ...  gProfiler.End();       // on any thread, and inside each other
+//         ... gProfiler.BeginGpu("bees");  ...  gProfiler.EndGpu();        // while drawing: what the GPU takes over it too
+//         ... gProfiler.Draw(gDraw, view.orthoRect);            // in the last pass
+//     };
+//     gProfiler.Stop();                                         // before gAssets.Stop
+//
+// gRenderScenes times each pass itself. Begin and End do almost nothing unless something is showing their times.
+//
+// show.functions needs no Begin or End: in a program built with --profile, it lists the functions that take the longest.
+import "assets/assets.vc";
+import "core/cmdline.vc";
+import "core/threads.vc";
+import "core/time.vc";
+import "gfx/gpu_timers.vc";
+import "render/draw.vc";
+
+struct ProfilePoint { string label; i64 start; i64 end; i32 depth; };
+struct ProfilePoints { array<ProfilePoint> points; };
+struct ProfileThread
+{
+    i32 index;                         // of its thread_context
+    string name;
+    i32 seen;                          // frames since it had any points
+    array<ProfilePoint> open;
+    array<ProfilePoints, 3> frames;    // as in gProfiler.starts
+};
+
+struct ProfileTotal                    // a row of the table
+{
+    string thread;
+    string label;
+    f64 ms;                            // so far in this half second
+    i32 calls;
+    f32 shownMs;                       // in each frame of the last one
+    f32 shownCalls;
+};
+
+struct ProfileFunction { string name; i32 id; i64 ticks; i64 calls; f32 shownMs; f32 shownCalls; };
+
+array<u32, 16> gProfileColors = {
+    0xFFFF6040, 0xFF40C040, 0xFF4060FF, 0xFFC0C020, 0xFF20C0C0, 0xFFC040C0, 0xFF909090, 0xFF8040FF,
+    0xFF904020, 0xFF208020, 0xFF3030A0, 0xFF707000, 0xFF007070, 0xFF702070, 0xFF505050, 0xFF30A0FF };
+
+struct Profiler
+{
+    bool showFps = true;
+    bool showBars;
+    bool showText;
+    bool showFunctions;
+    f32 frameMs;                       // the average over the last half second
+
+    atomic<i32> recording;             // whether Begin and End do anything
+    mutex access;                      // of threads and starts
+    array<ProfileThread> threads;
+    array<i64, 3> starts;              // of this frame and the two before. The GPU's times are for the oldest
+    i32 now;                           // in starts
+    i32 frames;                        // since the averages were last worked out
+    i64 since;                         // when that was
+    array<ProfileTotal> totals;
+    array<ProfileFunction> functions;
+    Material &white;
+    Font &font;
+
+    void AddCmdLine()
+    {
+        pointer p := showFps; CmdLineAdd("show.fps", "show the frame rate", p);
+        p := showBars; CmdLineAdd("show.profile", "show what each thread and the GPU do in a frame", p);
+        p := showText; CmdLineAdd("show.text", "show how long those things take", p);
+        p := showFunctions; CmdLineAdd("show.functions", "show the slowest functions, if built with --profile", p);
+    };
+
+    // The names of a material that's white, and a font. Both have to draw in the pass that Draw is called in.
+    void Start(string &material, string &fontName)
+    {
+        white := GetMaterial(material);
+        font := GetFont(fontName);
+    };
+
+    void Stop()
+    {
+        recording.store(0);
+        lock (access) { threads.free(); };
+        totals.free();
+        functions.free();
+        if (white.valid) { gAssets.Release(white); gAssets.Release(font); };
+        white := nullptr;
+        font := nullptr;
+        since = 0;
+        frames = 0;
+    };
+
+    void Begin(string &label)
+    {
+        if (recording.load() == 0) { return; };
+        lock (access)
+        {
+            ProfileThread &t := threads[FindThread()];
+            t.open.append({ label, timer_now(), 0, t.open.size() });
+        };
+    };
+    void End()                         // of the last that this thread began
+    {
+        if (recording.load() == 0) { return; };
+        i64 end = timer_now();
+        lock (access)
+        {
+            ProfileThread &t := threads[FindThread()];
+            if (t.open.size() == 0) { return; };                 // it began before recording did
+            ProfilePoint point = t.open[t.open.size() - 1];
+            t.open.remove(t.open.size() - 1);
+            point.end = end;
+            t.frames[now].points.append(point);
+        };
+    };
+
+    void BeginGpu(string &label) { Begin(label); gGpuTimers.Begin(label); };                // between gFrames.Begin and End
+    void EndGpu() { gGpuTimers.End(); End(); };
+
+    void Frame()                       // on the main thread. It calls vizc_frame, so a program has no need to
+    {
+        vizc_frame();
+        i64 time = timer_now();
+        frames += 1;
+        bool wanted = showBars || showText;
+        lock (access)
+        {
+            if (!wanted || recording.load() == 0) { iterate<i, t&> threads { t.open.clear(); iterate<f, frame&> t.frames { frame.points.clear(); }; }; };
+            if (wanted && recording.load() == 0) { countup<i> 0..2 { starts[i] = 0; }; };
+            if (wanted) { AddTotals(); };
+            now = (now + 1) % 3;
+            starts[now] = time;
+            countdown<i> threads.size() - 1..0
+            {
+                ProfileThread &t := threads[i];
+                t.frames[now].points.clear();
+                t.seen += 1;
+                if (t.seen > 300 && t.open.size() == 0) { threads.remove(i); };
+            };
+        };
+        if (wanted) { recording.store(1); } else { recording.store(0); };
+        if (showFunctions) { AddFunctions(); };
+
+        if (since == 0) { since = time; frames = 0; return; };
+        f64 seconds = SecondsSince(since);
+        if (seconds < 0.5) { return; };
+        frameMs = cast<f32>(seconds * 1000.0 / cast<f64>(frames));
+        Publish();
+        since = time;
+        frames = 0;
+    };
+
+    void Draw(DrawList &list, rect area)
+    {
+        if (!white.valid || !white.IsLoaded() || !font.IsLoaded()) { return; };
+        vec4 color = { 1.0, 1.0, 1.0, 1.0 };
+        f32 y = area.y + 10.0;
+        if (showBars) { y = DrawBars(list, { area.x + 10.0, y, area.w - 20.0, area.h - 20.0 }); };
+        if (showFps && frameMs > 0.0)
+        {
+            rect line = { area.x + 20.0, y + 10.0, 400.0, 30.0 };
+            font.DrawText(list, string.format("{:.1f}ms {:.0f}fps", frameMs, 1000.0 / frameMs), line, 0.0, Alignment.CenterLeft, 32.0, color, 3.0, TextFlags.None);
+        };
+        rect row = { area.x + 20.0, area.y2() - 40.0, 0.0, 26.0 };
+        if (showText) { DrawTotals(list, row); row.x += 640.0; };
+        if (showFunctions) { DrawFunctions(list, row); };
+    };
+
+    // ------------------------------------------------------------------ the rest is for the functions above
+
+    i32 FindThread()                   // this one's place in threads
+    {
+        thread_context &me := thread_context.current();
+        iterate<i, t&> threads { if (t.index == me.index) { t.seen = 0; return i; }; };
+        ProfileThread t;
+        t.index = me.index;
+        t.name = me.name;
+        i32 at = 0;                                              // they're in the order they started
+        while (at < threads.size() && threads[at].index < t.index) { at += 1; };
+        threads.insert(at, t);
+        return at;
+    };
+
+    f64 Ms(i64 ticks) { return cast<f64>(ticks) * 1000.0 / cast<f64>(timer_ticks_per_second()); };
+
+    void AddTotals()                   // of the frame that's ending, and the last one that the GPU finished
+    {
+        iterate<i, t&> threads { iterate<p, point&> t.frames[now].points { AddTotal(t.name, point.label, Ms(point.end - point.start)); }; };
+        iterate<i, t&> gGpuTimers.times { if (t.last >= 0) { AddTotal("GPU", t.name, t.ms); }; };
+    };
+    void AddTotal(string &thread, string &label, f64 ms)
+    {
+        i32 at = totals.size();
+        iterate<i, t&> totals
+        {
+            if (!StringSame(t.thread, thread)) { continue; };
+            if (StringSame(t.label, label)) { t.ms += ms; t.calls += 1; return; };
+            at = i + 1;                                          // the same thread's go together
+        };
+        ProfileTotal total;
+        total.thread = thread;
+        total.label = label;
+        total.ms = ms;
+        total.calls = 1;
+        totals.insert(at, total);
+    };
+
+    void AddFunctions()                // what vizc_frame has just added up. Nothing unless it was built with --profile
+    {
+        if (profile_map.size() == 0) { return; };
+        if (functions.size() == 0)
+        {
+            iterate<t, type&> reflect_types()
+            {
+                if (type.type != ReflectionType.struct) { continue; };
+                string owner = type.name + ".";
+                if (StringSame(owner, "globals.")) { owner = ""; };
+                iterate<i, m&> type.methods { ProfileFunction f; f.name = owner + m.name; f.id = m.id; functions.append(f); };
+            };
+        };
+        iterate<i, f&> functions
+        {
+            if (f.id < 0 || f.id >= profile_map.size()) { continue; };
+            f.ticks += profile_map[f.id];
+            f.calls += cast<i64>(call_map[f.id]);
+        };
+    };
+
+    void Publish()                     // works out the averages, and starts the next ones
+    {
+        f32 count = cast<f32>(frames);
+        countdown<i> totals.size() - 1..0
+        {
+            ProfileTotal &t := totals[i];
+            if (t.calls == 0) { totals.remove(i); continue; };
+            t.shownMs = cast<f32>(t.ms) / count;
+            t.shownCalls = cast<f32>(t.calls) / count;
+            t.ms = 0.0;
+            t.calls = 0;
+        };
+        iterate<i, f&> functions
+        {
+            f.shownMs = cast<f32>(Ms(f.ticks)) / count;
+            f.shownCalls = cast<f32>(f.calls) / count;
+            f.ticks = 0;
+            f.calls = 0;
+        };
+    };
+
+    f32 DrawBars(DrawList &list, rect area)                      // gives how high up it went
+    {
+        f32 high = 30.0;
+        array<ProfileThread> drawn;
+        array<i64, 3> times;
+        i32 shown;                                               // the frame that the GPU's times are for
+        lock (access) { drawn = threads; times = starts; shown = (now + 1) % 3; };          // so other threads don't wait for this
+        i64 start = times[shown];
+        i64 next = times[(shown + 1) % 3];
+        if (start == 0) { return area.y; };
+        f64 took = Ms(next - start);
+        iterate<i, t&> gGpuTimers.times { if (t.last >= 0) { took = cast<f64>(MaxF32(cast<f32>(took), cast<f32>(t.start + t.ms))); }; };
+        f32 range = 1000.0 / 60.0;                               // how many ms go across: twice as many until they fit
+        while (cast<f32>(took) > range * 1.05 && range < 500.0) { range *= 2.0; };
+        f32 perMs = area.w / range;
+
+        area.h = cast<f32>(drawn.size() + 1) * high;
+        list.UseMaterial(white);
+        list.AddQuad(area, 0.0, 0xB0000000);
+        iterate<i, t&> gGpuTimers.times { if (t.last >= 0) { DrawBar(list, area, area.y, t.name, cast<f32>(t.start) * perMs, cast<f32>(t.ms) * perMs, t.depth); }; };
+        iterate<i, t&> drawn
+        {
+            f32 y = area.y + cast<f32>(i + 1) * high;
+            i32 deepest = 0;
+            iterate<p, point&> t.frames[shown].points { deepest = MaxI32(deepest, point.depth); };
+            countup<depth> 0..deepest                            // those inside others go over them
+            {
+                iterate<p, point&> t.frames[shown].points
+                {
+                    if (point.depth != depth) { continue; };
+                    DrawBar(list, area, y, point.label, cast<f32>(Ms(point.start - start)) * perMs, cast<f32>(Ms(point.end - point.start)) * perMs, depth);
+                };
+            };
+        };
+
+        list.UseMaterial(white);
+        list.StartPrimitive(PrimType.LineList);
+        countup<i> 0..drawn.size() + 1
+        {
+            f32 y = area.y + cast<f32>(i) * high;
+            list.AddVert({ area.x, y, 0.0 }, { 0.0, 0.0 }, 0xFFFFFFFF);
+            list.AddVert({ area.x2(), y, 0.0 }, { 0.0, 0.0 }, 0xFFFFFFFF);
+        };
+        countup<i> 0..4
+        {
+            f32 x = area.x + area.w * cast<f32>(i) / 4.0;
+            list.AddVert({ x, area.y, 0.0 }, { 0.0, 0.0 }, 0x80808080);
+            list.AddVert({ x, area.y2(), 0.0 }, { 0.0, 0.0 }, 0x80808080);
+        };
+        list.EndPrimitive();
+        vec4 color = { 1.0, 1.0, 1.0, 1.0 };
+        rect row = { area.x, area.y, area.w - 5.0, high };
+        font.DrawText(list, "GPU", row, 0.0, Alignment.CenterRight, 24.0, color, 2.0, TextFlags.PixelPerfect);
+        iterate<i, t&> drawn { row.y += high; font.DrawText(list, t.name, row, 0.0, Alignment.CenterRight, 24.0, color, 2.0, TextFlags.PixelPerfect); };
+        row.y += high;
+        font.DrawText(list, string.format("{:.1f}ms", range), row, 0.0, Alignment.CenterRight, 20.0, color, 2.0, TextFlags.PixelPerfect);
+        return area.y2();
+    };
+
+    void DrawBar(DrawList &list, rect area, f32 y, string &label, f32 x, f32 width, i32 depth)
+    {
+        f32 left = ClampF32(x, 0.0, area.w);                     // it could have begun in the frame before
+        f32 right = ClampF32(x + width, 0.0, area.w);
+        if (x + width < 0.0 || x >= area.w) { return; };
+        f32 inset = MinF32(3.0 + cast<f32>(depth) * 4.0, 11.0);
+        list.UseMaterial(white);
+        list.AddQuad({ area.x + left, y + inset, MaxF32(right - left, 1.0), 30.0 - inset * 2.0 }, 0.0, gProfileColors[cast<i32>(StringHash64(label) & 15)]);
+        if (depth > 1 || right - left < 20.0 || font.CalcWidth(label, 16.0) > right - left - 8.0) { return; };
+        vec4 color = { 1.0, 1.0, 1.0, 1.0 };
+        font.DrawText(list, label, { area.x + left + 4.0, y, right - left, 30.0 }, 0.0, Alignment.CenterLeft, 16.0, color, 1.0, TextFlags.PixelPerfect);
+    };
+
+    void DrawRow(DrawList &list, rect &row, string &name, f32 ms, f32 calls, vec4 color)
+    {
+        list.UseMaterial(white);
+        list.AddQuad({ row.x - 10.0, row.y, 630.0, row.h }, 0.0, 0xA0000000);
+        rect cell = { row.x, row.y, 400.0, row.h };
+        font.DrawText(list, name, cell, 0.0, Alignment.CenterLeft, 22.0, color, 2.0, TextFlags.ScaleToFit);
+        cell = { row.x + 400.0, row.y, 110.0, row.h };
+        font.DrawText(list, string.format("{:.3f}ms", ms), cell, 0.0, Alignment.CenterRight, 22.0, color, 2.0, TextFlags.None);
+        cell.x += 100.0;
+        string times = string.format("{:.1f}", calls);
+        if (calls >= 100.0) { times = string.format("{:.0f}", calls); };
+        font.DrawText(list, times, cell, 0.0, Alignment.CenterRight, 22.0, color, 2.0, TextFlags.None);
+        row.y -= row.h;
+    };
+
+    void DrawTotals(DrawList &list, rect row)
+    {
+        iterate<i, t&> totals
+        {
+            vec4 color = { 0.5, 1.0, 1.0, 1.0 };
+            if (StringSame(t.thread, "GPU")) { color = { 1.0, 0.5, 1.0, 1.0 }; };
+            if (t.shownCalls > 0.0) { DrawRow(list, row, t.thread + " | " + t.label, t.shownMs, t.shownCalls, color); };
+        };
+    };
+
+    void DrawFunctions(DrawList &list, rect row)
+    {
+        vec4 color = { 1.0, 1.0, 0.5, 1.0 };
+        if (profile_map.size() == 0)
+        {
+            row.w = 600.0;
+            font.DrawText(list, "build with --profile to see functions", row, 0.0, Alignment.CenterLeft, 22.0, color, 2.0, TextFlags.None);
+            return;
+        };
+        array<i32> longest = Longest(25);
+        iterate<i, f> longest { DrawRow(list, row, functions[f].name, functions[f].shownMs, functions[f].shownCalls, color); };
+    };
+    array<i32> Longest(i32 most)       // in functions, slowest first
+    {
+        array<i32> best;
+        iterate<i, f&> functions
+        {
+            if (f.shownMs <= 0.0) { continue; };
+            i32 at = best.size();
+            while (at > 0 && functions[best[at - 1]].shownMs < f.shownMs) { at -= 1; };
+            if (at >= most) { continue; };
+            best.insert(at, i);
+            if (best.size() > most) { best.remove(most); };
+        };
+        return best;
+    };
+};
+
+Profiler gProfiler;

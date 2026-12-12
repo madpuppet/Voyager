@@ -8,12 +8,16 @@ bool gLogToFile = true;
 string gLogFile = "local:log.txt";
 array<string> gLogFilters;
 
+function void LogListener(string &line);          // on whichever thread logged it. It can't log anything itself
+struct LogHearer { LogListener listener; };
+
 struct Logger
 {
     mutex access;
     FileHandle out;
     string early;                      // what was logged before the file was open
     bool closed;
+    array<LogHearer> hearers;          // none or one
 };
 Logger gLogger;
 
@@ -45,6 +49,10 @@ void LogCloseFile()
     };
 };
 
+// Has something else hear every line too, such as a console.
+void LogListen(LogListener &listener) { lock (gLogger.access) { gLogger.hearers.clear(); gLogger.hearers.append({ listener }); }; };
+void LogListenStop() { lock (gLogger.access) { gLogger.hearers.free(); }; };
+
 bool LogShows(string &filter)
 {
     if (!gLogEnabled) { return false; };
@@ -69,6 +77,7 @@ void LogWrite(string &line)
     {
         if (gLogger.out.native.is_open()) { gFileManager.WriteString(gLogger.out, line); }
         else { if (!gLogger.closed) { gLogger.early += line; }; };
+        iterate<i, hearer&> gLogger.hearers { hearer.listener(line); };
     };
 };
 
