@@ -1,0 +1,52 @@
+// Compressed blocks, in the form Vahl's MemBlock::CompressTo makes: the size of the data as a little endian u32, then the
+// data compressed with zlib, or as it is when that doesn't make it smaller.
+
+extern i32 voyager_compress(rawptr source, i32 size, rawptr dest, i32 destSize);       // native/compress.c
+extern i32 voyager_decompress(rawptr source, i32 size, rawptr dest, i32 destSize);
+extern rawptr memcpy(rawptr dest, rawptr source, u64 size);                             // the C library's
+
+rawptr BlockData(array<u8> &block)
+{
+    if (block.size() == 0) { return nullptr; };
+    rawptr p := block[0];
+    return p;
+};
+
+array<u8> Compress(array<u8> &block)
+{
+    array<u8> result;
+    i32 size = block.size();
+    if (size == 0) { return result; };
+
+    result.set_size(size + 260);
+    rawptr body := result[4];
+    i32 used = voyager_compress(BlockData(block), size, body, size + 256);
+    if (cast<u32>(used) >= cast<u32>(size - 4))        // unsigned, as in Vahl: under 4 bytes always stays compressed
+    {
+        used = size;
+        memcpy(body, BlockData(block), cast<u64>(size));
+    };
+    countup<i> 0..3 { result[i] = cast<u8>((size >> cast<u8>(i * 8)) & 255); };
+    result.set_size(used + 4);
+    return result;
+};
+
+// False if it isn't a whole compressed block. No bytes decompress to no bytes.
+bool Decompress(array<u8> &block, array<u8> &result)
+{
+    result.clear();
+    if (block.size() == 0) { return true; };
+    if (block.size() < 5) { return false; };
+    i32 size = 0;
+    countup<i> 0..3 { size |= cast<i32>(block[i]) << cast<u8>(i * 8); };
+    i32 stored = block.size() - 4;
+    // zlib can't shrink anything more than 1032 times, so a bigger size is damage, not a reason to allocate that much
+    if (size <= 0 || cast<i64>(size) > cast<i64>(stored) * 1032 + 1032) { return false; };
+
+    result.set_size(size);
+    rawptr body := block[4];
+    if (size == stored) { memcpy(BlockData(result), body, cast<u64>(size)); return true; };
+    if (voyager_decompress(body, stored, BlockData(result), size) == 1) { return true; };
+    result.clear();
+    return false;
+};

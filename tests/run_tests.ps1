@@ -5,6 +5,7 @@ param([string]$Name = "*")
 $repo = Split-Path $PSScriptRoot
 $out = "$repo\build\tests"
 New-Item -ItemType Directory -Force $out | Out-Null
+function Get-Lines([string]$path) { ,([System.IO.File]::ReadAllText($path).Replace("`r", "") -split "`n") }
 $failed = 0
 $ran = 0
 foreach ($test in Get-ChildItem "$PSScriptRoot\run\$Name.vc") {
@@ -14,9 +15,10 @@ foreach ($test in Get-ChildItem "$PSScriptRoot\run\$Name.vc") {
         $exe = "$out\$($test.BaseName)$mode.exe"
         $build = & "$repo\tools\vizc.ps1" $test.FullName -o $exe $mode 2>&1 | ForEach-Object { "$_" } | Out-String
         if ($LASTEXITCODE -ne 0) { Write-Host "FAIL $label (build):`n$build"; $failed++; continue }
-        $got = @(& $exe)
+        cmd /c "`"$exe`" > `"$exe.txt`" 2>&1"      # to a file, so PowerShell doesn't decode it
         $code = $LASTEXITCODE
-        $want = @(Get-Content "$PSScriptRoot\run\$($test.BaseName).expected")
+        $got = Get-Lines "$exe.txt"
+        $want = Get-Lines "$PSScriptRoot\run\$($test.BaseName).expected"
         $line = 0
         while ($line -lt $got.Count -and $line -lt $want.Count -and $got[$line] -ceq $want[$line]) { $line++ }
         if ($line -lt $got.Count -or $line -lt $want.Count) {

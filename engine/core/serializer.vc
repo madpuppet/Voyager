@@ -1,0 +1,295 @@
+// Binary data, in the format of Vahl's Serializer: numbers are big endian, and a string is its u32 length and its bytes.
+//
+// Write and Read do any type through reflection, so a struct needs no code of its own:
+//     pointer p := settings;  writer.Write(p);          pointer p := settings;  reader.Read(p);
+// They do a struct's fields in order, so data saved that way has to change version when the fields change.
+import "compress.vc";
+
+union FloatBits { f32 f; u32 bits; };
+union DoubleBits { f64 f; u64 bits; };
+
+struct BinaryWriter
+{
+    array<u8> data;
+    array<i32> blocks;                 // where each open block's size goes
+
+    void WriteU8(u8 value) { data.append(value); };
+    void WriteU16(u16 value) { WriteU8(cast<u8>(value >> 8)); WriteU8(cast<u8>(value & 255)); };
+    void WriteU32(u32 value) { WriteU16(cast<u16>(value >> 16)); WriteU16(cast<u16>(value & 65535)); };
+    void WriteU64(u64 value) { WriteU32(cast<u32>(value >> 32)); WriteU32(cast<u32>(value & 0xffffffff)); };
+    void WriteI8(i8 value) { WriteU8(cast<u8>(value)); };
+    void WriteI16(i16 value) { WriteU16(cast<u16>(value)); };
+    void WriteI32(i32 value) { WriteU32(cast<u32>(value)); };
+    void WriteI64(i64 value) { WriteU64(cast<u64>(value)); };
+    void WriteF32(f32 value) { FloatBits b; b.f = value; WriteU32(b.bits); };
+    void WriteF64(f64 value) { DoubleBits b; b.f = value; WriteU64(b.bits); };
+    void WriteBool(bool value) { if (value) { WriteU8(1); } else { WriteU8(0); }; };
+
+    void WriteString(string &value) { WriteU32(cast<u32>(value.size())); WriteChars(value); };
+    void WriteChars(string &value) { if (value.size() > 0) { rawptr p := value[0]; WriteBytes(p, value.size()); }; };
+    void WriteBlock(array<u8> &block) { WriteU32(cast<u32>(block.size())); WriteBytes(BlockData(block), block.size()); };
+
+    void WriteBytes(rawptr source, i32 size)
+    {
+        if (size <= 0) { return; };
+        i32 at = data.size();
+        if (at + size > data.capacity())
+        {
+            i32 grown = data.capacity() * 2;
+            if (grown < at + size) { grown = at + size; };
+            data.set_capacity(grown);
+        };
+        data.set_size(at + size);
+        rawptr dest := data[at];
+        memcpy(dest, source, cast<u64>(size));
+    };
+
+    // What's written between these is a block: it starts with its size, so a reader can skip what it doesn't know.
+    void StartBlock() { blocks.append(data.size()); WriteU32(0); };
+    void EndBlock()
+    {
+        i32 at = blocks[blocks.size() - 1];
+        blocks.remove(blocks.size() - 1);
+        i32 size = data.size() - at - 4;
+        countup<i> 0..3 { data[at + i] = cast<u8>((size >> cast<u8>(24 - i * 8)) & 255); };
+    };
+
+    // False if the type has something that can't be saved in it: see SerializeKind.
+    bool Write(pointer value)
+    {
+        if (!value.valid || !CanSerialize(value.type)) { return false; };
+        WriteAt(PointerAddress(value), value.type);
+        return true;
+    };
+
+    void WriteAt(i64 address, reflect_type &type)
+    {
+        switch (SerializeKindOf(type))
+        {
+            case SerializeKind.Number:
+                countdown<i> type.size - 1..0 { u8 &b := cast<rawptr>(address + cast<i64>(i)); WriteU8(b); };
+            case SerializeKind.Text:
+                string &text := cast<rawptr>(address);
+                WriteString(text);
+            case SerializeKind.Fields:
+                iterate<i, m&> type.members { WriteAt(address + cast<i64>(m.offset), m.type); };
+            case SerializeKind.Fixed:
+                countup<i> 0..type.count - 1 { WriteAt(address + cast<i64>(i) * cast<i64>(type.itemType.size), type.itemType); };
+            case SerializeKind.Growing:
+                ArrayParts &parts := cast<rawptr>(address);
+                WriteU32(cast<u32>(parts.size));
+                countup<i> 0..parts.size - 1 { WriteAt(parts.data + cast<i64>(i) * cast<i64>(type.itemType.size), type.itemType); };
+            case SerializeKind.None: break;
+        };
+    };
+};
+
+enum SerializerError { OK, FileNotFound, BadVersion, BufferEmpty, TruncatedBlock, BadData };
+
+// Reads data it refers to, which has to stay while it's in use. Reading past the end of the data, or of the open block, sets
+// `error` and gives zeros and empty strings from then on, so it's enough to check IsGood() at the end.
+struct BinaryReader
+{
+    array<u8> &data;
+    i32 at;
+    i32 end;                           // of the open block, or of the data
+    array<i32> ends;                   // what `end` was outside each open block
+    SerializerError error;
+
+    void Open(array<u8> &block)
+    {
+        data := block;
+        at = 0;
+        end = block.size();
+        ends.clear();
+        error = SerializerError.OK;
+    };
+
+    bool IsGood() { return error == SerializerError.OK; };
+    void SetError(SerializerError code) { if (IsGood()) { error = code; }; at = end; };
+    i32 Remaining() { return end - at; };                  // in the open block, if there is one
+
+    bool Has(i64 size)
+    {
+        if (IsGood() && size >= 0 && size <= cast<i64>(Remaining())) { return true; };
+        SetError(SerializerError.TruncatedBlock);
+        return false;
+    };
+
+    u8 ReadU8()
+    {
+        if (!Has(1)) { return 0; };
+        at += 1;
+        return data[at - 1];
+    };
+    u16 ReadU16() { u16 high = cast<u16>(ReadU8()); return (high << 8) | cast<u16>(ReadU8()); };
+    u32 ReadU32() { u32 high = cast<u32>(ReadU16()); return (high << 16) | cast<u32>(ReadU16()); };
+    u64 ReadU64() { u64 high = cast<u64>(ReadU32()); return (high << 32) | cast<u64>(ReadU32()); };
+    i8 ReadI8() { return cast<i8>(ReadU8()); };
+    i16 ReadI16() { return cast<i16>(ReadU16()); };
+    i32 ReadI32() { return cast<i32>(ReadU32()); };
+    i64 ReadI64() { return cast<i64>(ReadU64()); };
+    f32 ReadF32() { FloatBits b; b.bits = ReadU32(); return b.f; };
+    f64 ReadF64() { DoubleBits b; b.bits = ReadU64(); return b.f; };
+    bool ReadBool() { return ReadU8() != 0; };
+
+    string ReadString() { return ReadChars(cast<i64>(ReadU32())); };
+    string ReadChars(i64 size)
+    {
+        string text;
+        if (!Has(size) || size == 0) { return text; };
+        text.set_size(cast<i32>(size));
+        rawptr dest := text[0];
+        ReadBytes(dest, text.size());
+        return text;
+    };
+    array<u8> ReadBlock()
+    {
+        array<u8> block;
+        i64 size = cast<i64>(ReadU32());
+        if (!Has(size) || size == 0) { return block; };
+        block.set_size(cast<i32>(size));
+        ReadBytes(BlockData(block), block.size());
+        return block;
+    };
+    void ReadBytes(rawptr dest, i32 size)
+    {
+        if (!Has(cast<i64>(size)) || size == 0) { return; };
+        rawptr source := data[at];
+        memcpy(dest, source, cast<u64>(size));
+        at += size;
+    };
+
+    void StartBlock()
+    {
+        i64 size = cast<i64>(ReadU32());
+        ends.append(end);
+        if (Has(size)) { end = at + cast<i32>(size); };
+    };
+    void EndBlock()                    // goes to the end of the block, skipping what wasn't read
+    {
+        at = end;
+        end = ends[ends.size() - 1];
+        ends.remove(ends.size() - 1);
+        if (!IsGood()) { at = end; };
+    };
+
+    // False if the type can't be read (see SerializeKind) or the data ran out.
+    bool Read(pointer value)
+    {
+        if (!value.valid || !CanSerialize(value.type)) { return false; };
+        ReadAt(PointerAddress(value), value.type);
+        return IsGood();
+    };
+
+    void ReadAt(i64 address, reflect_type &type)
+    {
+        switch (SerializeKindOf(type))
+        {
+            case SerializeKind.Number:
+                countdown<i> type.size - 1..0 { u8 &b := cast<rawptr>(address + cast<i64>(i)); b = ReadU8(); };
+            case SerializeKind.Text:
+                string &text := cast<rawptr>(address);
+                text = ReadString();
+            case SerializeKind.Fields:
+                iterate<i, m&> type.members { ReadAt(address + cast<i64>(m.offset), m.type); };
+            case SerializeKind.Fixed:
+                countup<i> 0..type.count - 1 { ReadAt(address + cast<i64>(i) * cast<i64>(type.itemType.size), type.itemType); };
+            case SerializeKind.Growing: ReadItems(address, type);
+            case SerializeKind.None: break;
+        };
+    };
+
+    // Items keep no more than plain bytes and strings, whose empty value is all zeros, so an array of any type can be made as
+    // an array of that many zero bytes.
+    void ReadItems(i64 address, reflect_type &type)
+    {
+        reflect_type &item := type.itemType;
+        ArrayParts &parts := cast<rawptr>(address);
+        SerializeClear(address, type);
+        i64 count = cast<i64>(ReadU32());
+        i64 bytes = count * cast<i64>(item.size);
+        if (!Has(count) || bytes > 0x7fffffff) { SetError(SerializerError.TruncatedBlock); return; };     // an item is a byte or more
+        if (count == 0) { return; };
+        array<u8> &buffer := cast<rawptr>(address);              // the same 16 bytes as the array of items
+        buffer.set_capacity(cast<i32>(bytes));
+        buffer.set_size(cast<i32>(bytes));
+        parts.size = cast<i32>(count);
+        parts.capacity = parts.size;
+        countup<i> 0..parts.size - 1 { ReadAt(parts.data + cast<i64>(i) * cast<i64>(item.size), item); };
+    };
+};
+
+//========== Types, for Write and Read ==========================
+
+// How a type is saved. None is what can't be: references, pointers, hashtables, unions, functions and system objects.
+// An enum is a number of its own size.
+enum SerializeKind { None, Number, Text, Fields, Fixed, Growing };
+
+SerializeKind SerializeKindOf(reflect_type &type)
+{
+    switch (type.type)
+    {
+        case ReflectionType.i8, ReflectionType.i16, ReflectionType.i32, ReflectionType.i64,
+             ReflectionType.u8, ReflectionType.u16, ReflectionType.u32, ReflectionType.u64,
+             ReflectionType.f32, ReflectionType.f64, ReflectionType.bool, ReflectionType.enum: return SerializeKind.Number;
+        case ReflectionType.string: return SerializeKind.Text;
+        case ReflectionType.struct: return SerializeKind.Fields;
+        case ReflectionType.array: return SerializeKind.Fixed;
+        case ReflectionType.dynarray: return SerializeKind.Growing;
+        default: return SerializeKind.None;
+    };
+};
+
+// Whether the type and everything in it can be saved.
+bool CanSerialize(reflect_type &type)
+{
+    array<i32> seen;
+    return CanSerializeParts(type, seen);
+};
+bool CanSerializeParts(reflect_type &type, array<i32> &seen)     // seen: struct ids, as a struct can hold an array of itself
+{
+    switch (SerializeKindOf(type))
+    {
+        case SerializeKind.None: return false;
+        case SerializeKind.Fixed, SerializeKind.Growing: return CanSerializeParts(type.itemType, seen);
+        case SerializeKind.Fields:
+            iterate<i, id> seen { if (id == type.id) { return true; }; };
+            seen.append(type.id);
+            iterate<i, m&> type.members { if (m.isRef || !CanSerializeParts(m.type, seen)) { return false; }; };
+            return true;
+        default: return true;
+    };
+};
+
+// Frees a value's strings and arrays, leaving them empty.
+void SerializeClear(i64 address, reflect_type &type)
+{
+    switch (SerializeKindOf(type))
+    {
+        case SerializeKind.Text:
+            string &text := cast<rawptr>(address);
+            text.free();
+        case SerializeKind.Fields:
+            iterate<i, m&> type.members { SerializeClear(address + cast<i64>(m.offset), m.type); };
+        case SerializeKind.Fixed:
+            countup<i> 0..type.count - 1 { SerializeClear(address + cast<i64>(i) * cast<i64>(type.itemType.size), type.itemType); };
+        case SerializeKind.Growing:
+            ArrayParts &parts := cast<rawptr>(address);
+            countup<i> 0..parts.size - 1 { SerializeClear(parts.data + cast<i64>(i) * cast<i64>(type.itemType.size), type.itemType); };
+            array<u8> &buffer := cast<rawptr>(address);
+            buffer.free();
+        default: break;
+    };
+};
+
+// VIZC's own layouts of a dynamic array and a pointer (see its README).
+struct ArrayParts { i32 size; i32 capacity; i64 data; };
+struct PointerParts { i64 address; i64 type; };
+
+i64 PointerAddress(pointer p)
+{
+    rawptr raw := p;
+    PointerParts &parts := raw;
+    return parts.address;
+};

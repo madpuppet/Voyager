@@ -1,0 +1,56 @@
+// The string helpers have to match Vahl's: the .expected file is printed by Vahl's own code (tests\vahl).
+import "core/strings.vc";
+
+i32 B(bool b) { return cast<i32>(b); };
+u32 Bits(f32 v) { rawptr p := v; u32 &bits := p; return bits; };
+void List(string &name, array<string> &list)
+{
+    print("{} {}:", name, list.size());
+    iterate<i, s&> list { print(" [{}]", s); };
+    print("\n");
+};
+
+i32 main()
+{
+    array<string> words = { "", "a", "Hello World", "hello world", "UPPER_lower.123", "caf\xc3\xa9", "data:ui/Main.Font", "x=1", "  padded\t\r\n",
+        "a,b,,c", "a, b ,c,", ",", "one two  three", "if(x>=10) y+=2;", "\tTab_1 -- 2.5f\r\n", "1", "true", "TRUE", "-12.5e2xyz", " 42abc", "ff", "1A2b", "DEADBEEF01", "12G4" };
+    array<string> list = { "zero", "TRUE", "Ff", "a" };
+    iterate<i, s&> words
+    {
+        print("hash {:016x}\n", cast<u64>(StringHash64(s)));
+        print("equal {} {}\n", B(StringEqual(s, "HELLO WORLD")), B(StringEqual(s, "true")));
+        print("any {}\n", B(StringContainsAny(s, "x:=")));
+        print("replace [{}]\n", StringReplace(s, 'a', '/'));
+        print("trim [{}]\n", StringTrim(s));
+        print("lower [{}]\n", s.lower());
+        List("split", StringSplit(s, ','));
+        List("tokens", StringSplitIntoTokens(s));
+        string left = "?";
+        string right = "?";
+        bool found = StringSplitAt(s, left, right, ' ');
+        print("split at {} [{}] [{}]\n", B(found), left, right);
+        print("numbers {} {:08x} {}\n", B(StringToBool(s)), Bits(StringToF32(s)), StringToI32(s));
+        print("hex {:08x} {:016x}\n", StringToHex(s), StringToHex64(s));
+        print("find {}\n", StringFindInList(s, list));
+    };
+    array<string> paths = { "", "file", "file.txt", ".hidden", "data:file.txt", "data:ui/fonts/main.font", "data:/root.x", "a/b/c", "a\\b\\c.d.e", "dir.old/name", "fs:",
+        "local:a/", "b:c", "x:y:z.w" };
+    iterate<i, p&> paths
+    {
+        FileParts f = StringSplitIntoFileParts(p);
+        print("parts [{}] [{}] [{}] [{}]\n", f.filesys, f.directory, f.filename, f.ext);
+        string fs;
+        string path;
+        StringSplitIntoFSAndPath(p, fs, path);
+        print("fs [{}] [{}]\n", fs, path);
+    };
+    array<string> texts = { "abc", "caf\xc3\xa9", "\xe2\x82\xac5", "\xf0\x9f\x9a\x82!", "" };
+    iterate<i, t&> texts
+    {
+        print("unicode");
+        iterate<j, c> StringToUnicode(t) { print(" {:x}", c); };
+        print("\n");
+    };
+    print("bytes {:x} {:x} {:x}\n", StringGetHexByteAt("A07F", 0), StringGetHexByteAt("A07F", 2), StringGetHexNibbleAt("A07F", 3));
+    return 0;
+};

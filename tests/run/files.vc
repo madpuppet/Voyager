@@ -1,0 +1,118 @@
+// The file manager, on folders made under build\tests (the tests run from the repository's root).
+import "core/files.vc";
+
+i32 gFailed;
+void check(string &what, bool ok) { if (!ok) { print("FAILED: {}\n", what); gFailed += 1; }; };
+
+void save(string &path, string &text)
+{
+    file f;
+    check(path, file_open(path, file_open_mode.Create, f) == file_error_code.Success);
+    fprint(f, text);
+    file_close(f);
+};
+
+bool holds(string &name, string &want)
+{
+    string text;
+    return gFileManager.LoadFile(name, text) && StringSame(text, want);
+};
+
+void test()
+{
+    string root = "build/tests/files";
+    PlatformMakeFolder("build/tests");
+    PlatformMakeFolder(root);
+    PlatformMakeFolder(root + "/data");
+    PlatformMakeFolder(root + "/data/sub");
+    PlatformMakeFolder(root + "/data/sub/caf\xc3\xa9");
+    PlatformMakeFolder(root + "/src");
+    check("a folder that's there isn't made again", !PlatformMakeFolder(root));
+    save(root + "/data/one.txt", "one");
+    save(root + "/data/sub/two.txt", "two");
+    save(root + "/data/sub/caf\xc3\xa9/thr\xc3\xa9\xc3\xa9.txt", "three");
+    save(root + "/data/empty.txt", "");
+    save(root + "/src/one.txt", "source one");
+    save(root + "/src/only.txt", "only");
+    file_erase(root + "/data/new.txt");
+    file_erase(root + "/data/sub/renamed.txt");
+    file_erase(root + "/src/late.txt");
+
+    gFileManager.MountFolder("src", root + "/src", 2);
+    gFileManager.MountFolder("data", root + "/data", 1);
+    gFileManager.MountRaw("raw", 20);
+
+    check("the lowest priority comes first", holds("one.txt", "one"));
+    check("by system", holds("src:one.txt", "source one") && holds("data:one.txt", "one"));
+    check("the next system", holds("only.txt", "only"));
+    check("a system without the file", !gFileManager.Exists("data:only.txt") && !holds("data:only.txt", "only"));
+    check("in a folder, ignoring case", holds("data:TWO.txt", "two"));
+    check("a UTF-8 name", holds("thr\xc3\xa9\xc3\xa9.txt", "three"));
+    check("an empty file", holds("empty.txt", ""));
+    check("raw", holds("raw:" + root + "/src/only.txt", "only") && !gFileManager.Exists("raw:" + root));
+    check("no such system", !gFileManager.Exists("what:one.txt"));
+
+    string path;
+    check("absolute path", gFileManager.GetAbsolutePath("two.txt", path) && StringSame(path, root + "/data/sub/two.txt"));
+
+    // Reading in parts.
+    FileHandle h;
+    check("open", gFileManager.OpenFile("src:one.txt", false, h) && h.size == 10 && StringSame(h.name, "one.txt"));
+    i64 age = timestampNow() - h.timestamp;
+    check("a new file's time is now", age >= -2 && age < 60);
+    check("same time without opening it", gFileManager.GetTimestamp("src:one.txt") == h.timestamp);
+    string part;
+    check("first part", gFileManager.Read(h, part, 6) && StringSame(part, "source"));
+    check("more than there is", !gFileManager.Read(h, part, 6) && StringSame(part, " one"));
+    gFileManager.CloseFile(h);
+    check("closed", !h.native.is_open());
+    check("the time of a missing file", gFileManager.GetTimestamp("missing.txt") == 0);
+
+    // Writing.
+    array<u8> bytes = { 'h', 'i' };
+    check("save over a file where it is", gFileManager.SaveFile("two.txt", bytes) && holds("raw:" + root + "/data/sub/two.txt", "hi"));
+    check("a new file is there at once", gFileManager.SaveFile("data:new.txt", bytes) && holds("data:new.txt", "hi"));
+    check("write text", gFileManager.OpenFile("data:new.txt", true, h) && gFileManager.WriteString(h, "line\n") && gFileManager.WriteString(h, "two"));
+    gFileManager.CloseFile(h);
+    check("both writes", holds("new.txt", "line\ntwo"));
+    check("rename", gFileManager.RenameFile("data:two.txt", "renamed.txt") && !gFileManager.Exists("two.txt") && holds("renamed.txt", "hi"));
+    check("it stayed in its folder", FileExists(root + "/data/sub/renamed.txt"));
+    check("delete", gFileManager.DeleteFile("data:new.txt") && !gFileManager.Exists("new.txt") && !FileExists(root + "/data/new.txt"));
+    check("delete what isn't there", !gFileManager.DeleteFile("data:new.txt"));
+
+    save(root + "/src/late.txt", "late");
+    check("not seen yet", !gFileManager.Exists("late.txt"));
+    gFileManager.Rescan();
+    check("seen after a rescan", holds("late.txt", "late"));
+
+    FilenameFilter ones = [] (string &name) { return StringSame(StringGetFilenameNoExt(name), "one"); };
+    hashtable<string> found = gFileManager.ListFiles(ones);
+    check("list", found.size() == 1 && found.contains(StringHash64("one.txt")));
+    FilenameFilter all = [] (string &name) { return true; };
+    check("list everything once", gFileManager.ListFiles(all).size() == 6);      // one, three, empty, only, late, renamed
+
+    check("unmount", gFileManager.Unmount("src") && !gFileManager.Exists("only.txt") && !gFileManager.Unmount("src"));
+    gFileManager.UnmountAll();
+    check("nothing left", !gFileManager.Exists("one.txt"));
+
+    string mine = PlatformLocalFolder("VoyagerTest");
+    bool exists;
+    i64 size;
+    dir_entry_type type;
+    file_exists(mine, exists, size, type);
+    check("local folder", exists && type == dir_entry_type.Folder && StringFind(mine, '\\', 0) < 0);
+};
+
+i64 timestampNow()                     // the time of a file written now
+{
+    save("build/tests/files/now.txt", "now");
+    return PlatformFileTime("build/tests/files/now.txt");
+};
+
+i32 main()
+{
+    i32 before = heapAllocations();
+    test();
+    print("{} failed, {} leaked\n", gFailed, heapAllocations() - before);
+    return gFailed;
+};

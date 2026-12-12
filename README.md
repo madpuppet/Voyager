@@ -16,8 +16,16 @@ powershell -ExecutionPolicy Bypass -File tools\vizc.ps1 game.vc -o build\game.ex
 powershell -ExecutionPolicy Bypass -File tests\run_tests.ps1
 ```
 
-The tests build and run each `tests\run\*.vc` optimised and with `--debug`. `maths_vahl` compares the maths with the output
-of Vahl's own C++ code, bit for bit; `tests\vahl\make_reference.ps1` remakes that output.
+The tests build and run each `tests\run\*.vc` optimised and with `--debug`. The `_vahl` tests compare with the output of
+Vahl's own C++ code (the maths bit for bit); `tests\vahl\make_reference.ps1` remakes that output.
+
+## Layout
+
+| Folder | |
+| --- | --- |
+| `engine` | the engine: `import "core/files.vc";` |
+| `engine/platform/<platform>` | every operating system call, behind the same `Platform...` functions on each platform |
+| `native` | C code, which `tools\vizc.ps1` builds into a library when it changes: zlib 1.3.1 (its licence is in `zlib.h`) |
 
 ## What's ported
 
@@ -27,6 +35,38 @@ of Vahl's own C++ code, bit for bit; `tests\vahl\make_reference.ps1` remakes tha
 | `engine/maths/math_utils.vc` | `MathUtils.h`: clamping, interpolation, angles |
 | `engine/maths/random.vc` | the seeded random numbers in `Vahl.cpp` |
 | `engine/maths/envelope.vc` | `Envelope`, without reading and writing |
+| `engine/core/strings.vc` | `StringUtils` |
+| `engine/core/files.vc` | `FileManager`, and the flat folder and raw file systems |
+| `engine/core/compress.vc` | `MemBlock`'s `CompressTo` and `DecompressTo`; a block itself is an `array<u8>` |
+| `engine/core/serializer.vc` | `Serializer_BinaryWriteGrow` and `Serializer_BinaryRead` |
+
+### Coming from Vahl's strings
+
+* Splitting in two is `StringSplitAt`, and into a list is `StringSplit`. Both take the delimiter as a character: `','`.
+* `StringSplitIntoFileParts` returns a `FileParts` with all four parts.
+* `StringHash64` gives an `i64`, as `hashtable` keys are, with the same bits as Vahl's.
+* `StringAddPath` joins with `/`, not `\`, and leaves a path that already ends in either alone.
+* `StringToLowerCase(s)` is `s.lower()`.
+* `StringToUnicode` checks the whole character, so bad or cut off UTF-8 gives its bytes; Vahl read past the end.
+
+### Coming from Vahl's files and serializer
+
+* `gFileManager` is the file manager. It starts with nothing mounted: the engine's start-up will mount Vahl's folders.
+* `OpenFile` fills in a `FileHandle` and returns whether it opened, and `CloseFile` takes the same handle.
+* A file a program writes is there at once. `Rescan` is only for changes made by other programs.
+* The serializer and compression make the same bytes as Vahl's, so files either one wrote work in both.
+* `<<`, `>>` and `WriteVec3` and the like are now `Write` and `Read`, which take a `pointer` to anything and use reflection.
+  They do numbers, enums, strings, structs and arrays, inside each other too:
+  ```c
+  pointer p := settings;
+  writer.Write(p);
+  ```
+  An enum is saved in its own size, so one that Vahl wrote with `WriteU8` has to be an `enum Name : u8`.
+* Reading past the end sets the reader's `error` and gives zeros and empty strings, instead of stopping the program.
+* Bugs not brought over: `DeleteFile` looked for the file system's name instead of the file's; `WriteQuat` left out `w`, and
+  `WriteVolume` wrote `y` in place of `z` (nothing used either).
+* Left out, as nothing uses them: `.rkv` archives and exclude lists, the compressed stream, fixed size and size counting
+  serializers (the stream reader never read anything), and the file change callbacks, which nothing called.
 
 ### Coming from Vahl's maths
 

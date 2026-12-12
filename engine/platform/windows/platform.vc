@@ -1,0 +1,75 @@
+// The operating system calls the engine makes that VIZC doesn't have built in. Each platform has a folder with its own
+// platform.vc holding these same Platform... functions; nothing outside it may declare an operating system function.
+// Paths are UTF-8 and may use forward slashes.
+
+extern i32 MultiByteToWideChar(u32 codePage, u32 flags, rawptr text, i32 bytes, rawptr wide, i32 wideChars);
+extern i32 WideCharToMultiByte(u32 codePage, u32 flags, rawptr wide, i32 wideChars, rawptr text, i32 bytes, rawptr missing, rawptr usedMissing);
+extern i32 GetFileAttributesExW(rawptr path, i32 level, WinFileData &data);
+extern i32 MoveFileExW(rawptr from, rawptr to, u32 flags);
+extern i32 CreateDirectoryW(rawptr path, rawptr security);
+extern u32 GetEnvironmentVariableW(rawptr name, rawptr text, u32 chars);
+
+struct WinFileData                     // WIN32_FILE_ATTRIBUTE_DATA
+{
+    u32 attributes;
+    array<u32,2> created;              // FILETIMEs: the low half, then the high half, of 100 ns steps since 1601
+    array<u32,2> accessed;
+    array<u32,2> written;
+    u32 sizeHigh;
+    u32 sizeLow;
+};
+
+// UTF-16 with a 0 at the end, for the W functions.
+array<u16> WinWide(string &text)
+{
+    string copy = text;
+    array<u16> wide;
+    i32 size = MultiByteToWideChar(65001, 0, copy.cstr(), copy.size(), nullptr, 0);
+    wide.set_size(size + 1);
+    if (size > 0) { MultiByteToWideChar(65001, 0, copy.cstr(), copy.size(), WinData(wide), size); };
+    return wide;
+};
+rawptr WinData(array<u16> &wide) { rawptr p := wide[0]; return p; };
+
+// When the file was last written, in seconds since 1970 (UTC), or 0 if it isn't there.
+i64 PlatformFileTime(string &path)
+{
+    array<u16> wide = WinWide(path);
+    WinFileData data;
+    if (GetFileAttributesExW(WinData(wide), 0, data) == 0) { return 0; };
+    i64 steps = (cast<i64>(data.written[1]) << 32) | cast<i64>(data.written[0]);
+    return steps / 10000000 - 11644473600;
+};
+
+// Renames or moves a file, replacing one that has the new name.
+bool PlatformRenameFile(string &from, string &to)
+{
+    array<u16> wideFrom = WinWide(from);
+    array<u16> wideTo = WinWide(to);
+    return MoveFileExW(WinData(wideFrom), WinData(wideTo), 1) != 0;       // MOVEFILE_REPLACE_EXISTING
+};
+
+// Makes one folder, whose parent has to exist. False if that fails or it's there already.
+bool PlatformMakeFolder(string &path)
+{
+    array<u16> wide = WinWide(path);
+    return CreateDirectoryW(WinData(wide), nullptr) != 0;
+};
+
+// The folder for this user's own files (settings, saves) for the named game, made if it isn't there.
+string PlatformLocalFolder(string &game)
+{
+    array<u16> name = WinWide("APPDATA");
+    array<u16> wide;
+    wide.set_size(cast<i32>(GetEnvironmentVariableW(WinData(name), nullptr, 0)) + 1);
+    i32 size = cast<i32>(GetEnvironmentVariableW(WinData(name), WinData(wide), cast<u32>(wide.size())));
+    if (size == 0) { return "."; };
+    string path;
+    path.set_size(WideCharToMultiByte(65001, 0, WinData(wide), size, nullptr, 0, nullptr, nullptr));
+    rawptr text := path[0];
+    WideCharToMultiByte(65001, 0, WinData(wide), size, text, path.size(), nullptr, nullptr);
+    iterate<i, c&> path { if (c == '\\') { c = '/'; }; };
+    path += "/" + game;
+    PlatformMakeFolder(path);
+    return path;
+};

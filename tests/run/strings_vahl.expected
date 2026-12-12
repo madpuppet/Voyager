@@ -1,0 +1,330 @@
+hash 00000000811c9dc5
+equal 0 0
+any 0
+replace []
+trim []
+lower []
+split 0:
+tokens 0:
+split at 0 [] []
+numbers 0 00000000 0
+hex 00000000 0000000000000000
+find -1
+hash 344558ace9741a3e
+equal 0 0
+any 0
+replace [/]
+trim [a]
+lower [a]
+split 1: [a]
+tokens 1: [a]
+split at 0 [a] []
+numbers 0 00000000 0
+hex 0000000a 000000000000000a
+find 3
+hash 54ad4dcf191216b3
+equal 1 0
+any 0
+replace [Hello World]
+trim [Hello World]
+lower [hello world]
+split 1: [Hello World]
+tokens 2: [Hello] [World]
+split at 1 [Hello] [World]
+numbers 0 00000000 0
+hex 0000000d 000000e00000000d
+find -1
+hash 54ad4dcf191216b3
+equal 1 0
+any 0
+replace [hello world]
+trim [hello world]
+lower [hello world]
+split 1: [hello world]
+tokens 2: [hello] [world]
+split at 1 [hello] [world]
+numbers 0 00000000 0
+hex 0000000d 000000e00000000d
+find -1
+hash cae18ad20f330f6d
+equal 0 0
+any 0
+replace [UPPER_lower.123]
+trim [UPPER_lower.123]
+lower [upper_lower.123]
+split 1: [UPPER_lower.123]
+tokens 3: [UPPER_lower] [.] [123]
+split at 0 [UPPER_lower.123] []
+numbers 0 00000000 0
+hex 00e00123 0000e00000e00123
+find -1
+hash fdafc76668adc69f
+equal 0 0
+any 0
+replace [c/fé]
+trim [café]
+lower [café]
+split 1: [café]
+tokens 2: [caf] [é]
+split at 0 [café] []
+numbers 0 00000000 0
+hex 000caf00 00000000000caf00
+find -1
+hash d189d8b461096bd8
+equal 0 0
+any 1
+replace [d/t/:ui/M/in.Font]
+trim [data:ui/Main.Font]
+lower [data:ui/main.font]
+split 1: [data:ui/Main.Font]
+tokens 7: [data] [:] [ui] [/] [Main] [.] [Font]
+split at 0 [data:ui/Main.Font] []
+numbers 0 00000000 0
+hex a000f000 a0a00000a000f000
+find -1
+hash 6ab44c32ec21e0bc
+equal 0 0
+any 1
+replace [x=1]
+trim [x=1]
+lower [x=1]
+split 1: [x=1]
+tokens 3: [x] [=] [1]
+split at 0 [x=1] []
+numbers 0 00000000 0
+hex 00000001 0000000000000001
+find -1
+hash 332a71bd59281298
+equal 0 0
+any 0
+replace [  p/dded	
+]
+trim [padded]
+lower [  padded	
+]
+split 1: [padded]
+tokens 2: [padded] [
+]
+split at 1 [] [ padded	
+]
+numbers 0 00000000 0
+hex added000 00000000added000
+find -1
+hash f8426a0caa9a9731
+equal 0 0
+any 0
+replace [/,b,,c]
+trim [a,b,,c]
+lower [a,b,,c]
+split 4: [a] [b] [] [c]
+tokens 5: [a] [,] [b] [,,] [c]
+split at 0 [a,b,,c] []
+numbers 0 00000000 0
+hex 00a0b00c 0000000000a0b00c
+find -1
+hash 3bcffed1c9467925
+equal 0 0
+any 0
+replace [/, b ,c,]
+trim [a, b ,c,]
+lower [a, b ,c,]
+split 3: [a] [b] [c]
+tokens 6: [a] [,] [b] [,] [c] [,]
+split at 1 [a,] [b ,c,]
+numbers 0 00000000 0
+hex a00b00c0 00000000a00b00c0
+find -1
+hash 344a58bca7807e4b
+equal 0 0
+any 0
+replace [,]
+trim [,]
+lower [,]
+split 1: []
+tokens 1: [,]
+split at 0 [,] []
+numbers 0 00000000 0
+hex 00000000 0000000000000000
+find -1
+hash 469c8a68874e8c33
+equal 0 0
+any 0
+replace [one two  three]
+trim [one two  three]
+lower [one two  three]
+split 1: [one two  three]
+tokens 3: [one] [two] [three]
+split at 1 [one] [two  three]
+numbers 0 00000000 0
+hex 000000ee 0000e000000000ee
+find -1
+hash 403e202b23ebeb1e
+equal 0 0
+any 1
+replace [if(x>=10) y+=2;]
+trim [if(x>=10) y+=2;]
+lower [if(x>=10) y+=2;]
+split 1: [if(x>=10) y+=2;]
+tokens 10: [if] [(] [x] [>=] [10] [)] [y] [+=] [2] [;]
+split at 1 [if(x>=10)] [y+=2;]
+numbers 0 00000000 0
+hex 00000020 00f0000100000020
+find -1
+hash f1c749467482435e
+equal 0 0
+any 0
+replace [	T/b_1 -- 2.5f
+]
+trim [Tab_1 -- 2.5f]
+lower [	tab_1 -- 2.5f
+]
+split 1: [Tab_1 -- 2.5f]
+tokens 6: [Tab_1] [--] [2] [.] [5f] [
+]
+split at 1 [	Tab_1] [-- 2.5f
+]
+numbers 0 00000000 0
+hex 00205f00 00ab010000205f00
+find -1
+hash 344558acee74221d
+equal 0 0
+any 0
+replace [1]
+trim [1]
+lower [1]
+split 1: [1]
+tokens 1: [1]
+split at 0 [1] []
+numbers 1 3f800000 1
+hex 00000001 0000000000000001
+find -1
+hash cd0b6515cffbcfac
+equal 0 1
+any 0
+replace [true]
+trim [true]
+lower [true]
+split 1: [true]
+tokens 1: [true]
+split at 0 [true] []
+numbers 1 00000000 0
+hex 0000000e 000000000000000e
+find 1
+hash cd0b6515cffbcfac
+equal 0 1
+any 0
+replace [TRUE]
+trim [TRUE]
+lower [true]
+split 1: [TRUE]
+tokens 1: [TRUE]
+split at 0 [TRUE] []
+numbers 1 00000000 0
+hex 0000000e 000000000000000e
+find 1
+hash 2969fa1e8b7f7627
+equal 0 0
+any 1
+replace [-12.5e2xyz]
+trim [-12.5e2xyz]
+lower [-12.5e2xyz]
+split 1: [-12.5e2xyz]
+tokens 4: [-] [12] [.] [5e2xyz]
+split at 0 [-12.5e2xyz] []
+numbers 0 c49c4000 -12
+hex 205e2000 00000001205e2000
+find -1
+hash 522fed26e274aecb
+equal 0 0
+any 0
+replace [ 42/bc]
+trim [42abc]
+lower [ 42abc]
+split 1: [42abc]
+tokens 1: [42abc]
+split at 1 [] [42abc]
+numbers 0 42280000 42
+hex 00042abc 0000000000042abc
+find -1
+hash f68fc454dea0bf55
+equal 0 0
+any 0
+replace [ff]
+trim [ff]
+lower [ff]
+split 1: [ff]
+tokens 1: [ff]
+split at 0 [ff] []
+numbers 0 00000000 0
+hex 000000ff 00000000000000ff
+find 2
+hash c1882529b83c2f21
+equal 0 0
+any 0
+replace [1A2b]
+trim [1A2b]
+lower [1a2b]
+split 1: [1A2b]
+tokens 1: [1A2b]
+split at 0 [1A2b] []
+numbers 0 3f800000 1
+hex 00001a2b 0000000000001a2b
+find -1
+hash 521d2a6ef2dd18fc
+equal 0 0
+any 0
+replace [DEADBEEF01]
+trim [DEADBEEF01]
+lower [deadbeef01]
+split 1: [DEADBEEF01]
+tokens 1: [DEADBEEF01]
+split at 0 [DEADBEEF01] []
+numbers 0 00000000 0
+hex adbeef01 000000deadbeef01
+find -1
+hash 69b608752af9d592
+equal 0 0
+any 0
+replace [12G4]
+trim [12G4]
+lower [12g4]
+split 1: [12G4]
+tokens 1: [12G4]
+split at 0 [12G4] []
+numbers 0 41400000 12
+hex 00001204 0000000000001204
+find -1
+parts [] [] [] []
+fs [] []
+parts [] [] [file] []
+fs [] [file]
+parts [] [] [file] [.txt]
+fs [] [file.txt]
+parts [] [] [] [.hidden]
+fs [] [.hidden]
+parts [data] [] [file] [.txt]
+fs [data] [file.txt]
+parts [data] [ui/fonts] [main] [.font]
+fs [data] [ui/fonts/main.font]
+parts [data] [] [root] [.x]
+fs [data] [/root.x]
+parts [] [a/b] [c] []
+fs [] [a/b/c]
+parts [] [a\b] [c.d] [.e]
+fs [] [a\b\c.d.e]
+parts [] [dir.old] [name] []
+fs [] [dir.old/name]
+parts [fs] [] [] []
+fs [fs] []
+parts [local] [a] [] []
+fs [local] [a/]
+parts [b] [] [c] []
+fs [b] [c]
+parts [x] [] [y:z] [.w]
+fs [x] [y:z.w]
+unicode 61 62 63
+unicode 63 61 66 e9
+unicode 20ac 35
+unicode 1f682 21
+unicode
+bytes a0 7f f

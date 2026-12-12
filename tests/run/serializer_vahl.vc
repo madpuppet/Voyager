@@ -1,0 +1,92 @@
+// The serializer and compression have to make the bytes Vahl's do: the .expected file is printed by Vahl's own code
+// (tests\vahl\serializer_reference.cpp, which has the same steps).
+import "core/serializer.vc";
+import "maths/vmath.vc";
+
+struct Vectors { vec2 a; vec3 b; vec4 c; vec4 d; rect e; ivec2 f; ivec3 g; ivec4 h; };
+struct Font { i32 pageCount; ivec2 pageSize; i32 fontSize; i32 lineHeight; bool cropSDF; array<Glyph> chars; };
+struct Glyph { u32 id; vec3 pos; f32 advance; string name; u16 page; };
+
+void Hex(string &name, array<u8> &block)
+{
+    print("{} {}:", name, block.size());
+    iterate<i, b> block
+    {
+        if (i % 4 == 0) { print(" "); };
+        print("{:02x}", b);
+    };
+    print("\n");
+};
+
+void Squash(string &name, i32 size, i32 kind)
+{
+    array<u8> data;
+    data.set_size(size);
+    u32 seed = 12345;
+    iterate<i, b&> data
+    {
+        seed = seed * 1103515245 + 12345;
+        switch (kind)
+        {
+            case 0: b = cast<u8>(i % 7);
+            case 1: b = cast<u8>((seed >> 16) & 255);
+            default: b = cast<u8>((cast<i32>((seed >> 16) % 5) + i / 100) & 255);
+        };
+    };
+    array<u8> packed = Compress(data);
+    u64 hash = 14695981039346656037;
+    iterate<i, b> packed { hash = (hash ^ cast<u64>(b)) * 1099511628211; };
+    print("{} {} -> {} {:016x}\n", name, size, packed.size(), hash);
+    if (packed.size() <= 64) { Hex("bytes", packed); };
+
+    array<u8> back;
+    bool same = Decompress(packed, back) && back.size() == size;
+    if (same) { iterate<i, b> data { if (back[i] != b) { same = false; break; }; }; };
+    if (!same) { print("didn't decompress to what it was\n"); };
+};
+
+i32 main()
+{
+    BinaryWriter s;
+    s.WriteU8(200); s.WriteU16(0x1234); s.WriteU32(0xdeadbeef); s.WriteU64(0x0123456789abcdef);
+    s.WriteI8(-2); s.WriteI16(-300); s.WriteI32(-70000); s.WriteI64(-5000000000);
+    s.WriteF32(1.5); s.WriteF32(-0.1); s.WriteF64(3.141592653589793); s.WriteBool(true); s.WriteBool(false);
+    s.WriteString("hello"); s.WriteString(""); s.WriteChars("raw");
+    Hex("values", s.data);
+
+    BinaryWriter v;
+    Vectors all;
+    all.a = { 1.0, 2.0 }; all.b = { 3.0, 4.0, 5.0 }; all.c = { 6.0, 7.0, 8.0, 9.0 }; all.d = { 0.25, 0.5, 0.75, 1.0 };
+    all.e = { 1.0, 2.0, 30.0, 40.0 }; all.f = { -1, 2 }; all.g = { 3, -4, 5 }; all.h = { 6, 7, -8, 9 };
+    pointer p := all;
+    v.Write(p);
+    Hex("vectors", v.data);
+
+    BinaryWriter b;
+    array<u8> bytes = { 9, 8, 7 };
+    b.WriteBlock(bytes);
+    b.StartBlock(); b.WriteU16(1); b.StartBlock(); b.WriteString("in"); b.EndBlock(); b.WriteU8(2); b.EndBlock();
+    b.WriteU32(7); b.StartBlock(); b.WriteBool(true); b.EndBlock();
+    b.WriteU32(8); b.StartBlock(); b.WriteI32(-9); b.EndBlock();
+    Hex("blocks", b.data);
+
+    BinaryWriter f;                              // Vahl's code for this is written out field by field
+    Font font;
+    font.pageCount = 2; font.pageSize = { 512, 256 }; font.fontSize = 32; font.lineHeight = 40; font.cropSDF = true;
+    countup<c> 65..66
+    {
+        Glyph g;
+        g.id = cast<u32>(c); g.pos = { cast<f32>(c), 2.0, 3.0 }; g.advance = 0.5; g.name = "glyph"; g.page = cast<u16>(c);
+        font.chars.append(g);
+    };
+    p := font;
+    f.Write(p);
+    Hex("struct", f.data);
+
+    array<i32> sizes = { 1, 3, 4, 5, 12, 64, 1000, 70000, 600000 };
+    iterate<i, size> sizes { Squash("pattern", size, 0); Squash("noise", size, 1); Squash("mixed", size, 2); };
+    array<u8> none;
+    array<u8> packed = Compress(none);
+    print("empty -> {}\n", packed.size());
+    return 0;
+};

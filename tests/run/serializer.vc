@@ -1,0 +1,154 @@
+// Reading, which has to give back what was written, and cope with data that's cut off or damaged. Nothing may leak.
+import "core/serializer.vc";
+import "maths/vmath.vc";
+
+i32 gFailed;
+void check(string &what, bool ok) { if (!ok) { print("FAILED: {}\n", what); gFailed += 1; }; };
+
+enum Mode : u16 { off, slow = 300, fast };
+struct Part { string name; array<string> tags; f32 weight = 1.0; };
+struct Node { string field; array<Node> children; };       // holds an array of itself, as ShadNode does
+struct Everything
+{
+    i8 a; u16 b; i64 c; f64 d; bool e; Mode mode; vec3 v;
+    string text; array<i32,3> fixed; array<Part,2> pair; array<Part> parts; array<u8> bytes; Node root;
+};
+struct HasRef { i32 a; Part &part; };
+struct HasTable { hashtable<i32> table; };
+
+bool sameBytes(array<u8> &a, array<u8> &b)
+{
+    if (a.size() != b.size()) { return false; };
+    iterate<i, x> a { if (b[i] != x) { return false; }; };
+    return true;
+};
+
+void fill(Everything &x)
+{
+    x.a = -5; x.b = 60000; x.c = -1234567890123; x.d = 0.1; x.e = true; x.mode = Mode.fast; x.v = { 1.0, -2.0, 3.5 };
+    x.text = "caf\xc3\xa9"; x.fixed[0] = 7; x.fixed[2] = -9;
+    x.pair[1].name = "second"; x.pair[1].tags = { "red", "", "blue" };
+    countup<i> 0..4 { Part p; p.name = "part"; p.weight = cast<f32>(i); p.tags.append("t"); x.parts.append(p); };
+    x.bytes = { 1, 2, 3 };
+    Node child; child.field = "child";
+    Node grandchild; grandchild.field = "grandchild";
+    child.children.append(grandchild);
+    x.root.field = "root"; x.root.children.append(child); x.root.children.append(grandchild);
+};
+
+void test()
+{
+    // Values.
+    BinaryWriter w;
+    w.WriteU8(200); w.WriteU16(0xfedc); w.WriteU32(0xdeadbeef); w.WriteU64(0xf123456789abcdef);
+    w.WriteI8(-2); w.WriteI16(-300); w.WriteI32(-70000); w.WriteI64(-5000000000);
+    w.WriteF32(-0.1); w.WriteF64(0.1); w.WriteBool(true); w.WriteString("text"); w.WriteChars("abc");
+    BinaryReader r;
+    r.Open(w.data);
+    check("unsigned", r.ReadU8() == 200 && r.ReadU16() == 0xfedc && r.ReadU32() == 0xdeadbeef && r.ReadU64() == 0xf123456789abcdef);
+    check("signed", r.ReadI8() == -2 && r.ReadI16() == -300 && r.ReadI32() == -70000 && r.ReadI64() == -5000000000);
+    f32 tenth = -0.1;
+    check("floats", r.ReadF32() == tenth && r.ReadF64() == 0.1);
+    check("bool", r.ReadBool());
+    string text = r.ReadString();
+    string chars = r.ReadChars(3);
+    check("strings", text.hash() == "text".hash() && chars.hash() == "abc".hash());
+    check("at the end", r.IsGood() && r.Remaining() == 0);
+    check("past the end", r.ReadU32() == 0 && r.error == SerializerError.TruncatedBlock);
+
+    // Blocks: the rest of one is skipped, and reading can't leave it.
+    BinaryWriter b;
+    b.StartBlock(); b.WriteU32(1); b.StartBlock(); b.WriteString("new data"); b.EndBlock(); b.WriteU32(2); b.EndBlock(); b.WriteU32(3);
+    r.Open(b.data);
+    r.StartBlock();
+    check("first in the block", r.ReadU32() == 1);
+    r.StartBlock(); r.EndBlock();
+    check("after a skipped block", r.ReadU32() == 2 && r.Remaining() == 0);
+    r.EndBlock();
+    check("after the block", r.ReadU32() == 3 && r.IsGood());
+    r.Open(b.data);
+    r.StartBlock(); r.ReadU32(); r.StartBlock(); r.ReadString();
+    check("reading stops at the end of the block", r.ReadU8() == 0 && !r.IsGood());
+    r.EndBlock(); r.EndBlock();
+    check("the first error stays", r.ReadU32() == 0 && r.error == SerializerError.TruncatedBlock);
+
+    // Any struct.
+    Everything x;
+    fill(x);
+    BinaryWriter one;
+    pointer p := x;
+    check("write a struct", one.Write(p));
+    Everything y;
+    fill(y);                                     // what was there is replaced and freed
+    y.parts[0].name = "old"; y.text = "old"; y.root.field = "old";
+    p := y;
+    r.Open(one.data);
+    check("read a struct", r.Read(p) && r.Remaining() == 0);
+    BinaryWriter two;
+    two.Write(p);
+    check("the same again", sameBytes(one.data, two.data));
+    check("fields", y.c == -1234567890123 && y.mode == Mode.fast && y.fixed[2] == -9 && y.parts.size() == 5 && y.parts[4].weight == 4.0);
+    check("inside arrays", y.pair[1].tags.size() == 3 && y.pair[1].tags[2].hash() == "blue".hash() &&
+        y.root.children[0].children[0].field.hash() == "grandchild".hash());
+    Part extra;
+    extra.name = "extra";
+    y.parts.append(extra);                       // a read array is an ordinary one
+    y.parts.remove(0);
+    check("change a read array", y.parts.size() == 5 && y.parts[4].name.hash() == "extra".hash());
+
+    // Cut off anywhere, or with any byte changed, reading ends by itself. A shorter one always says so.
+    i32 good = 0;
+    countup<i> 0..one.data.size() - 1
+    {
+        array<u8> cut = one.data;
+        cut.set_size(i);
+        Everything z;
+        p := z;
+        r.Open(cut);
+        if (r.Read(p)) { good += 1; };
+        array<u8> bad = one.data;
+        bad[i] = 255;
+        Everything q;
+        p := q;
+        r.Open(bad);
+        r.Read(p);
+    };
+    check("cut off data", good == 0);
+
+    Part part;
+    HasRef ref;
+    ref.part := part;
+    HasTable table;
+    i32 size = one.data.size();
+    p := ref;
+    check("a reference can't be saved", !one.Write(p) && !r.Read(p));
+    p := table;
+    check("a hashtable can't be saved", !one.Write(p));
+    pointer nothing;
+    check("an empty pointer", !one.Write(nothing) && one.data.size() == size);
+
+    // Compression.
+    array<u8> packed = Compress(one.data);
+    array<u8> back;
+    check("compressed", packed.size() < one.data.size() && Decompress(packed, back) && sameBytes(one.data, back));
+    countup<i> 1..packed.size() - 1
+    {
+        array<u8> cut = packed;
+        cut.set_size(i);
+        if (Decompress(cut, back)) { check("a cut off block", false); };
+    };
+    packed[packed.size() - 1] = packed[packed.size() - 1] ^ 1;
+    check("a damaged block", !Decompress(packed, back) && back.size() == 0);
+    array<u8> huge = { 255, 255, 255, 127, 1, 2, 3 };
+    check("a damaged size", !Decompress(huge, back));
+    array<u8> none;
+    check("nothing", Decompress(none, back) && back.size() == 0);
+};
+
+i32 main()
+{
+    i32 before = heapAllocations();
+    test();
+    print("{} failed, {} leaked\n", gFailed, heapAllocations() - before);
+    return gFailed;
+};

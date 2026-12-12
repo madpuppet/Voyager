@@ -1,0 +1,380 @@
+// Files by name, from several mounted file systems (Vahl's FileManager and FileSystem classes).
+//
+// A name is "system:path", as in "data:main.font", or just a path, which looks in every system in priority order.
+// Files load as array<u8> (Vahl's MemBlock), and a function can return one without copying it.
+import "strings.vc";
+import "platform.vc";
+
+// An open file. CloseFile it when done.
+struct FileHandle
+{
+    string name;
+    string path;           // the real path
+    i64 size;              // when it was opened for reading
+    i64 timestamp;         // when it was last written, in seconds since 1970; 0 when opened for writing
+    file native;
+};
+
+function bool FilenameFilter(string &name);
+
+interface FileSystem
+{
+    string Name();
+    i32 Priority();                                              // lowest first
+    bool GetAbsolutePath(string &name, string &path);            // false if the file isn't there
+    bool OpenFile(string &name, bool forWrite, FileHandle &handle);
+    void ListFiles(FilenameFilter &filter, hashtable<string> &files);      // adds names, keyed by StringHash64
+    void Rescan();
+    bool DeleteFile(string &name);
+    bool RenameFile(string &oldName, string &newName);
+};
+
+bool OpenPath(string &path, bool forWrite, FileHandle &handle)
+{
+    file_open_mode mode = file_open_mode.Read;
+    if (forWrite) { mode = file_open_mode.Create; };
+    if (file_open(path, mode, handle.native) != file_error_code.Success) { return false; };
+    handle.path = path;
+    handle.size = 0;
+    handle.timestamp = 0;
+    if (!forWrite)
+    {
+        file_size(handle.native, handle.size);
+        handle.timestamp = PlatformFileTime(path);
+    };
+    return true;
+};
+
+bool FileExists(string &path)
+{
+    bool exists;
+    i64 size;
+    dir_entry_type type;
+    file_exists(path, exists, size, type);
+    return exists && type == dir_entry_type.File;
+};
+
+//========== A folder, as a flat list of files ==================
+
+// Finds every file in a folder and the folders in it by its filename alone, ignoring case. Two files with the same name in
+// different folders are one name: the one found last wins.
+struct FolderFileSystem : FileSystem
+{
+    string name;
+    string root;
+    i32 priority;
+    hashtable<FolderFile> files;       // by StringHash64(name)
+
+    string Name() { return name; };
+    i32 Priority() { return priority; };
+
+    void Rescan()
+    {
+        files.clear();
+        Scan(root);
+    };
+
+    void Scan(string &folder)
+    {
+        dir d;
+        if (dir_open(folder, d) != file_error_code.Success) { return; };
+        string entry;
+        dir_entry_type type;
+        while (dir_getnext(d, entry, type) == file_error_code.Success)
+        {
+            string path = StringAddPath(folder, entry);
+            if (type == dir_entry_type.Folder) { Scan(path); }
+            else { files.insert(StringHash64(entry), { entry, path }); };
+        };
+        dir_close(d);
+    };
+
+    bool GetAbsolutePath(string &filename, string &path)
+    {
+        FolderFile &found := files.find(StringHash64(filename));
+        if (!found.valid) { return false; };
+        path = found.path;
+        return true;
+    };
+
+    // Writing replaces a file that's there. A new one goes in the root folder.
+    bool OpenFile(string &filename, bool forWrite, FileHandle &handle)
+    {
+        string path;
+        bool known = GetAbsolutePath(filename, path);
+        if (!known)
+        {
+            if (!forWrite) { return false; };
+            path = StringAddPath(root, filename);
+        };
+        if (!OpenPath(path, forWrite, handle)) { return false; };
+        handle.name = filename;
+        if (!known) { files.insert(StringHash64(filename), { filename, path }); };
+        return true;
+    };
+
+    void ListFiles(FilenameFilter &filter, hashtable<string> &list)
+    {
+        iterate<i, f&> files { if (filter(f.name)) { list.insert(StringHash64(f.name), f.name); }; };
+    };
+
+    bool DeleteFile(string &filename)
+    {
+        string path;
+        if (!GetAbsolutePath(filename, path) || file_erase(path) != file_error_code.Success) { return false; };
+        files.remove(StringHash64(filename));
+        return true;
+    };
+
+    bool RenameFile(string &oldName, string &newName)            // it stays in the same folder
+    {
+        string from;
+        if (!GetAbsolutePath(oldName, from)) { return false; };
+        FileParts parts = StringSplitIntoFileParts(from);
+        string to = StringPart(from, 0, from.size() - parts.filename.size() - parts.ext.size()) + newName;
+        if (!PlatformRenameFile(from, to)) { return false; };
+        files.remove(StringHash64(oldName));
+        files.insert(StringHash64(newName), { newName, to });
+        return true;
+    };
+};
+
+struct FolderFile
+{
+    string name;
+    string path;
+};
+
+//========== Any path on the machine ============================
+
+struct RawFileSystem : FileSystem
+{
+    string name;
+    i32 priority;
+
+    string Name() { return name; };
+    i32 Priority() { return priority; };
+    void Rescan() { };
+    void ListFiles(FilenameFilter &filter, hashtable<string> &list) { };      // the whole machine is too much to list
+
+    bool GetAbsolutePath(string &filename, string &path)
+    {
+        if (!FileExists(filename)) { return false; };
+        path = filename;
+        return true;
+    };
+    bool OpenFile(string &filename, bool forWrite, FileHandle &handle)
+    {
+        handle.name = filename;
+        return OpenPath(filename, forWrite, handle);
+    };
+    bool DeleteFile(string &filename) { return file_erase(filename) == file_error_code.Success; };
+    bool RenameFile(string &oldName, string &newName) { return PlatformRenameFile(oldName, newName); };
+};
+
+//========== The manager ========================================
+
+// Any thread can use it. An open FileHandle belongs to the thread using it.
+struct FileManager
+{
+    array<FileSystem> systems;         // in priority order; each is a `new` object this owns
+    mutex access;
+
+    void Mount(FileSystem system)
+    {
+        lock (access)
+        {
+            i32 at = 0;
+            while (at < systems.size() && systems[at].Priority() <= system.Priority()) { at += 1; };
+            systems.insert(at, system);
+        };
+    };
+
+    void MountFolder(string &name, string &folder, i32 priority)
+    {
+        FolderFileSystem &fs := new FolderFileSystem;
+        fs.name = name;
+        fs.root = folder;
+        fs.priority = priority;
+        fs.Rescan();
+        Mount(fs);
+    };
+
+    void MountRaw(string &name, i32 priority)
+    {
+        RawFileSystem &fs := new RawFileSystem;
+        fs.name = name;
+        fs.priority = priority;
+        Mount(fs);
+    };
+
+    bool Unmount(string &name)
+    {
+        lock (access)
+        {
+            countup<i> 0..systems.size() - 1
+            {
+                string mounted = systems[i].Name();
+                if (StringSame(mounted, name))
+                {
+                    FileSystem system := systems[i];
+                    systems.remove(i);
+                    delete system;
+                    return true;
+                };
+            };
+        };
+        return false;
+    };
+
+    void UnmountAll()
+    {
+        lock (access)
+        {
+            countup<i> 0..systems.size() - 1
+            {
+                FileSystem system := systems[i];       // a FileSystem& would be the array's slot, not the object
+                delete system;
+            };
+            systems.free();
+        };
+    };
+
+    // Writing without a system name replaces the file where it is, or makes it in the first system that can.
+    bool OpenFile(string &name, bool forWrite, FileHandle &handle)
+    {
+        string fsName;
+        string path;
+        StringSplitIntoFSAndPath(name, fsName, path);
+        lock (access)
+        {
+            if (forWrite && fsName.size() == 0)
+            {
+                string found;
+                iterate<i, system&> systems
+                {
+                    if (system.GetAbsolutePath(path, found)) { return system.OpenFile(path, true, handle); };
+                };
+            };
+            iterate<i, system&> systems
+            {
+                if (Matches(system, fsName) && system.OpenFile(path, forWrite, handle)) { return true; };
+            };
+        };
+        return false;
+    };
+
+    void CloseFile(FileHandle &handle) { file_close(handle.native); };
+
+    // The next `size` bytes. False if there aren't that many, with `block` holding those there were.
+    bool Read(FileHandle &handle, array<u8> &block, i64 size)
+    {
+        i64 got;
+        return file_read(handle.native, size, block, got) == file_error_code.Success && got == size;
+    };
+    bool Write(FileHandle &handle, array<u8> &block) { return file_write(handle.native, block) == file_error_code.Success; };
+    bool WriteString(FileHandle &handle, string &text) { return fprint(handle.native, text) == file_error_code.Success; };
+
+    // The whole file. A string works as the block too.
+    bool LoadFile(string &name, array<u8> &block)
+    {
+        FileHandle handle;
+        if (!OpenFile(name, false, handle)) { return false; };
+        bool ok = Read(handle, block, handle.size);
+        CloseFile(handle);
+        return ok;
+    };
+
+    bool SaveFile(string &name, array<u8> &block)
+    {
+        FileHandle handle;
+        if (!OpenFile(name, true, handle)) { return false; };
+        bool ok = Write(handle, block);
+        CloseFile(handle);
+        return ok;
+    };
+
+    bool Exists(string &name)
+    {
+        string path;
+        return GetAbsolutePath(name, path);
+    };
+
+    bool GetAbsolutePath(string &name, string &path)
+    {
+        string fsName;
+        string filename;
+        StringSplitIntoFSAndPath(name, fsName, filename);
+        lock (access)
+        {
+            iterate<i, system&> systems
+            {
+                if (Matches(system, fsName) && system.GetAbsolutePath(filename, path)) { return true; };
+            };
+        };
+        return false;
+    };
+
+    // When it was last written, in seconds since 1970, or 0 if it isn't there.
+    i64 GetTimestamp(string &name)
+    {
+        string path;
+        if (!GetAbsolutePath(name, path)) { return 0; };
+        return PlatformFileTime(path);
+    };
+
+    bool DeleteFile(string &name)
+    {
+        string fsName;
+        string path;
+        StringSplitIntoFSAndPath(name, fsName, path);
+        lock (access)
+        {
+            iterate<i, system&> systems
+            {
+                if (Matches(system, fsName) && system.DeleteFile(path)) { return true; };
+            };
+        };
+        return false;
+    };
+
+    bool RenameFile(string &oldName, string &newName)            // newName's system name, if it has one, is ignored
+    {
+        string fsName;
+        string oldPath;
+        string newFsName;
+        string newPath;
+        StringSplitIntoFSAndPath(oldName, fsName, oldPath);
+        StringSplitIntoFSAndPath(newName, newFsName, newPath);
+        lock (access)
+        {
+            iterate<i, system&> systems
+            {
+                if (Matches(system, fsName) && system.RenameFile(oldPath, newPath)) { return true; };
+            };
+        };
+        return false;
+    };
+
+    void Rescan()                      // finds files that other programs have added or removed
+    {
+        lock (access) { iterate<i, system&> systems { system.Rescan(); }; };
+    };
+
+    // The names the filter says yes to, each once, keyed by StringHash64. Not RawFileSystem's.
+    hashtable<string> ListFiles(FilenameFilter &filter)
+    {
+        hashtable<string> files;
+        lock (access) { iterate<i, system&> systems { system.ListFiles(filter, files); }; };
+        return files;
+    };
+
+    bool Matches(FileSystem system, string &fsName)
+    {
+        if (fsName.size() == 0) { return true; };
+        string name = system.Name();
+        return StringSame(name, fsName);
+    };
+};
+
+FileManager gFileManager;

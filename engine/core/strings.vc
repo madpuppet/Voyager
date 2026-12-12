@@ -1,0 +1,285 @@
+// String helpers (Vahl's StringUtils). Strings are UTF-8 and these work on bytes, except where they say otherwise.
+
+extern f64 atof(rawptr s);      // standard C, as for the maths functions
+extern i32 atoi(rawptr s);
+
+u8 ToLower(u8 c) { if (c >= 'A' && c <= 'Z') { return c + 32; }; return c; };       // ASCII letters only
+
+// Ignores the case of ASCII letters.
+bool StringEqual(string &a, string &b)
+{
+    if (a.size() != b.size()) { return false; };
+    iterate<i, c> a { if (ToLower(c) != ToLower(b[i])) { return false; }; };
+    return true;
+};
+
+bool StringSame(string &a, string &b)              // the exact bytes
+{
+    if (a.size() != b.size()) { return false; };
+    iterate<i, c> a { if (c != b[i]) { return false; }; };
+    return true;
+};
+
+// The index of the first c at or after `from`, or -1.
+i32 StringFind(string &str, u8 c, i32 from)
+{
+    i32 i = from;
+    while (i < str.size())
+    {
+        if (str[i] == c) { return i; };
+        i += 1;
+    };
+    return -1;
+};
+
+bool StringContainsAny(string &str, string &chars)
+{
+    iterate<i, c> chars { if (StringFind(str, c, 0) >= 0) { return true; }; };
+    return false;
+};
+
+// Bytes start to end - 1, as much of them as there is.
+string StringPart(string &str, i32 start, i32 end)
+{
+    string part;
+    if (start < 0) { start = 0; };
+    if (end > str.size()) { end = str.size(); };
+    if (start >= end) { return part; };
+    part.set_size(end - start);
+    iterate<i, c&> part { c = str[start + i]; };
+    return part;
+};
+
+string StringReplace(string &str, u8 oldChar, u8 newChar)
+{
+    string result = str;
+    iterate<i, c&> result { if (c == oldChar) { c = newChar; }; };
+    return result;
+};
+
+// Without the spaces, tabs and line ends around it.
+string StringTrim(string &str)
+{
+    i32 start = 0;
+    i32 end = str.size();
+    while (start < end && IsTrimmed(str[start])) { start += 1; };
+    while (end > start && IsTrimmed(str[end - 1])) { end -= 1; };
+    return StringPart(str, start, end);
+};
+bool IsTrimmed(u8 c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; };
+
+// Ignores the case of ASCII letters. An i64, as hashtable keys are, with the same bits as Vahl's u64.
+// (s.hash() is VIZC's own, exact-case hash.)
+i64 StringHash64(string &str)
+{
+    u64 prime = 16777619;
+    u64 hash = 2166136261;
+    iterate<i, c> str
+    {
+        i32 ch = cast<i32>(cast<i8>(ToLower(c)));  // signed, as a C++ char is
+        hash = hash ^ cast<u64>(ch & 15);
+        hash *= prime;
+        hash = hash ^ cast<u64>(ch >> 4);
+        hash *= prime;
+    };
+    return cast<i64>(hash);
+};
+
+//========== Splitting ==========================================
+
+// Around the first delimiter. Without one, left is all of it, right is empty and the result is false.
+bool StringSplitAt(string &str, string &left, string &right, u8 delimiter)
+{
+    i32 at = StringFind(str, delimiter, 0);
+    if (at < 0)
+    {
+        left = str;
+        right.clear();
+        return false;
+    };
+    string before = StringPart(str, 0, at);        // left or right may be str itself
+    string after = StringPart(str, at + 1, str.size());
+    left = before;
+    right = after;
+    return true;
+};
+
+// Every part, trimmed. An empty last part is left out: "a,,b," gives "a", "" and "b".
+array<string> StringSplit(string &str, u8 delimiter)
+{
+    array<string> parts;
+    i32 start = 0;
+    while (start < str.size())
+    {
+        i32 end = StringFind(str, delimiter, start);
+        if (end < 0) { end = str.size(); };
+        string part = StringPart(str, start, end);
+        parts.append(StringTrim(part));
+        start = end + 1;
+    };
+    return parts;
+};
+
+// Words (letters, digits and _) and runs of other characters, without the spaces and tabs between them.
+array<string> StringSplitIntoTokens(string &str)
+{
+    array<string> tokens;
+    string token;
+    StringCharKind kind = StringCharKind.None;
+    iterate<i, c> str
+    {
+        if (c == '\r') { continue; };
+        StringCharKind next = CharKind(c);
+        if (token.size() > 0 && next != kind)
+        {
+            tokens.append(token);
+            token.clear();
+        };
+        kind = next;
+        if (kind != StringCharKind.Space) { token.append(c); };
+    };
+    if (token.size() > 0) { tokens.append(token); };
+    return tokens;
+};
+
+enum StringCharKind { None, Word, Space, Other };
+
+StringCharKind CharKind(u8 c)
+{
+    if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_' || (c >= '0' && c <= '9')) { return StringCharKind.Word; };
+    if (c == ' ' || c == '\t') { return StringCharKind.Space; };
+    return StringCharKind.Other;
+};
+
+i32 StringFindInList(string &str, array<string> &list)       // -1 if it isn't there; ignores case
+{
+    iterate<i, item&> list { if (StringEqual(str, item)) { return i; }; };
+    return -1;
+};
+
+//========== Paths ==============================================
+
+// "data:ui/fonts/main.font" is filesys "data", directory "ui/fonts", filename "main" and ext ".font". Either slash works.
+struct FileParts
+{
+    string filesys;
+    string directory;
+    string filename;
+    string ext;
+};
+
+FileParts StringSplitIntoFileParts(string &path)
+{
+    i32 colon = -1;
+    i32 slash = -1;
+    i32 dot = -1;
+    iterate<i, c> path
+    {
+        if (c == ':' && colon < 0) { colon = i; dot = -1; }
+        elif (c == '/' || c == '\\') { slash = i; dot = -1; }
+        elif (c == '.') { dot = i; };
+    };
+    if (dot < 0) { dot = path.size(); };
+    i32 name = MaxIndex(slash, colon) + 1;
+
+    FileParts parts;
+    parts.filesys = StringPart(path, 0, colon);
+    parts.directory = StringPart(path, colon + 1, slash);
+    parts.filename = StringPart(path, name, dot);
+    parts.ext = StringPart(path, dot, path.size());
+    return parts;
+};
+i32 MaxIndex(i32 a, i32 b) { if (a > b) { return a; }; return b; };
+
+string StringGetFilename(string &path) { FileParts parts = StringSplitIntoFileParts(path); return parts.filename + parts.ext; };
+string StringGetFilenameNoExt(string &path) { return StringSplitIntoFileParts(path).filename; };
+string StringGetExtension(string &path) { return StringSplitIntoFileParts(path).ext; };
+
+// "data:ui/main.font" to "data" and "ui/main.font". Without a ':', fs is empty.
+void StringSplitIntoFSAndPath(string &str, string &fs, string &path)
+{
+    string left;
+    string right;
+    if (StringSplitAt(str, left, right, ':'))
+    {
+        fs = left;
+        path = right;
+    }
+    else
+    {
+        path = left;
+        fs.clear();
+    };
+};
+
+// Joins them with a '/', unless base is empty or already ends in a slash. (Vahl used '\'.)
+string StringAddPath(string &base, string &path)
+{
+    if (base.size() == 0) { return path; };
+    u8 last = base[base.size() - 1];
+    if (last == '/' || last == '\\') { return base + path; };
+    return base + "/" + path;
+};
+
+//========== Numbers ============================================
+
+bool StringToBool(string &str) { return StringEqual(str, "true") || StringSame(str, "1"); };
+
+// The number at the start of the string, after any spaces, or 0 if there isn't one.
+f32 StringToF32(string &str) { string s = str; return cast<f32>(atof(s.cstr())); };
+i32 StringToI32(string &str) { string s = str; return atoi(s.cstr()); };
+
+// Characters that aren't hex digits count as 0.
+u64 StringToHex64(string &str)
+{
+    u64 result = 0;
+    iterate<i, c> str { result = (result << 4) + cast<u64>(HexDigit(c)); };
+    return result;
+};
+u32 StringToHex(string &str) { return cast<u32>(StringToHex64(str)); };
+
+u8 HexDigit(u8 c)
+{
+    if (c >= '0' && c <= '9') { return c - '0'; };
+    u8 letter = ToLower(c);
+    if (letter >= 'a' && letter <= 'f') { return letter - 'a' + 10; };
+    return 0;
+};
+
+u8 StringGetHexNibbleAt(string &str, i32 i) { return HexDigit(str[i]); };
+u8 StringGetHexByteAt(string &str, i32 i) { return (HexDigit(str[i]) << 4) | HexDigit(str[i + 1]); };
+
+// The string's characters as Unicode code points. If it isn't valid UTF-8, each byte is its own character.
+array<u32> StringToUnicode(string &str)
+{
+    array<u32> codes;
+    i32 i = 0;
+    while (i < str.size())
+    {
+        u8 lead = str[i];
+        i32 more = 0;                              // how many bytes follow the first
+        u32 code = cast<u32>(lead);
+        if ((lead & 0x80) == 0) { }
+        elif ((lead & 0xe0) == 0xc0) { more = 1; code = code & 0x1f; }
+        elif ((lead & 0xf0) == 0xe0) { more = 2; code = code & 0x0f; }
+        elif ((lead & 0xf8) == 0xf0) { more = 3; code = code & 0x07; }
+        else { return StringBytes(str); };
+        if (i + more >= str.size()) { return StringBytes(str); };      // cut off in the middle
+        countup<k> 1..more
+        {
+            u8 next = str[i + k];
+            if ((next & 0xc0) != 0x80) { return StringBytes(str); };
+            code = (code << 6) | cast<u32>(next & 0x3f);
+        };
+        codes.append(code);
+        i += more + 1;
+    };
+    return codes;
+};
+
+array<u32> StringBytes(string &str)
+{
+    array<u32> codes;
+    iterate<i, c> str { codes.append(cast<u32>(c)); };
+    return codes;
+};
