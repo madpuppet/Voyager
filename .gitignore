@@ -1,0 +1,13 @@
+# Build output
+build/
+*.exe
+*.pdb
+*.ilk
+*.obj
+*.lib
+*.ll
+*.map
+
+# Editors
+.vs/
+*.user
