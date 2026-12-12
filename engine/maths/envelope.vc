@@ -1,0 +1,70 @@
+// A curve of values over time, made of pieces (Vahl's Envelope). Reading and writing one comes with the serializer.
+import "math_utils.vc";
+
+enum EnvelopeEvalFunction { Step, Linear, Bezier };
+
+enum EnvelopeWeightFunction
+{
+    Linear,             // time = time
+    SlowIn,             // time = 1 - (1 - time) * (1 - time)
+    SlowOut,            // time = time * time
+    SlowInOut,          // slow at both ends
+    FastInOut           // slow in the middle
+};
+
+struct EnvelopePiece
+{
+    EnvelopeEvalFunction evalFunc;
+    EnvelopeWeightFunction weightFunc;
+    f32 timeA;
+    f32 timeB;
+    f32 valueA;
+    f32 controlA;       // the control points are only for Bezier
+    f32 controlB;
+    f32 valueB;
+
+    f32 Evaluate(f32 time)
+    {
+        f32 t = (time - timeA) / (timeB - timeA);
+        switch (weightFunc)
+        {
+            case EnvelopeWeightFunction.SlowIn: t = 1.0 - ((1.0 - t) * (1.0 - t));
+            case EnvelopeWeightFunction.SlowOut: t = t * t;
+            case EnvelopeWeightFunction.SlowInOut:
+                if (t < 0.5) { t = ((t * 2.0) * (t * 2.0)) * 0.5; }
+                else { t = 1.0 - (((1.0 - t) * 2.0) * ((1.0 - t) * 2.0)) * 0.5; };
+            case EnvelopeWeightFunction.FastInOut:
+                if (t < 0.5) { t = 0.5 - ((0.5 - t) * (0.5 - t)) * 2.0; }
+                else { t = (t - 0.5) * (t - 0.5) * 2.0 + 0.5; };
+        };
+        switch (evalFunc)
+        {
+            case EnvelopeEvalFunction.Step: if (t < 0.5) { return valueA; }; return valueB;
+            case EnvelopeEvalFunction.Linear: return LerpF32(valueA, valueB, t);
+        };
+        f32 v1 = LerpF32(valueA, controlA, t);
+        f32 v2 = LerpF32(controlA, controlB, t);
+        f32 v3 = LerpF32(controlB, valueB, t);
+        return LerpF32(LerpF32(v1, v2, t), LerpF32(v2, v3, t), t);
+    };
+};
+
+struct Envelope
+{
+    array<EnvelopePiece> data;                   // in time order
+
+    void Reset() { data.clear(); };
+    void Add(EnvelopePiece piece) { data.append(piece); };
+
+    // Before the first piece this is its first value, and after the last piece (or in a gap) the last piece's last value.
+    f32 Evaluate(f32 time)
+    {
+        if (data.size() == 0) { return 0.0; };
+        iterate<i, piece&> data
+        {
+            if (time >= piece.timeA && time <= piece.timeB) { return piece.Evaluate(time); };
+        };
+        if (time < data[0].timeA) { return data[0].valueA; };
+        return data[data.size() - 1].valueB;
+    };
+};

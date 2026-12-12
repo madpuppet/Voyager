@@ -1,0 +1,130 @@
+// The maths has to match Vahl's C++ bit for bit: the .expected file is printed by Vahl's own code (tests\vahl).
+import "maths/envelope.vc";
+import "maths/random.vc";
+
+u32 seed = 12345;
+f32 R() { return RandomF32(seed, -10.0, 10.0); };
+vec2 R2() { f32 x = R(); f32 y = R(); return { x, y }; };
+vec3 R3() { f32 x = R(); f32 y = R(); f32 z = R(); return { x, y, z }; };
+vec4 R4() { f32 x = R(); f32 y = R(); f32 z = R(); f32 w = R(); return { x, y, z, w }; };
+mat4x4 RM() { mat4x4 m; countup<i> 0..3 { m[i] = R4(); }; return m; };
+
+u32 Bits(f32 v) { rawptr p := v; u32 &bits := p; return bits; };
+void P(string &name, f32 v) { print("{} {:08x}\n", name, Bits(v)); };
+void P2(string &name, vec2 v) { print("{} {:08x} {:08x}\n", name, Bits(v.x), Bits(v.y)); };
+void P3(string &name, vec3 v) { print("{} {:08x} {:08x} {:08x}\n", name, Bits(v.x), Bits(v.y), Bits(v.z)); };
+void P4(string &name, vec4 v) { print("{} {:08x} {:08x} {:08x} {:08x}\n", name, Bits(v.x), Bits(v.y), Bits(v.z), Bits(v.w)); };
+void PM(string &name, mat4x4 m) { countup<i> 0..3 { P4(name, m[i]); }; };
+void PB(string &name, bool v) { print("{} {}\n", name, v); };
+
+void vectors()
+{
+    countup<i> 0..3
+    {
+        vec2 a = R2(); vec2 b = R2(); vec2 c = R2(); f32 n = R();
+        P2("vec2 + - * /", a + b); P2("vec2", a - b); P2("vec2", a * b); P2("vec2", a / b);
+        P2("vec2 + - * / f32", a + n); P2("vec2", a - n); P2("vec2", a * n); P2("vec2", a / n);
+        P("vec2 dot", a.dot(b)); P("vec2 length", a.length()); P2("vec2 normalize", a.normalized());
+        P2("vec2 lerp", a.lerp(b, n)); P2("vec2 lerp each", a.lerp_each(b, c)); P2("vec2 min", a.min(b)); P2("vec2 max", a.max(b));
+    };
+    countup<i> 0..3
+    {
+        vec3 a = R3(); vec3 b = R3(); vec3 c = R3(); f32 n = R();
+        P3("vec3 + - * /", a + b); P3("vec3", a - b); P3("vec3", a * b); P3("vec3", a / b);
+        P3("vec3 + - * / f32", a + n); P3("vec3", a - n); P3("vec3", a * n); P3("vec3", a / n);
+        P("vec3 dot", a.dot(b)); P3("vec3 cross", a.cross(b)); P("vec3 length", a.length()); P3("vec3 normalize", a.normalized());
+        P3("vec3 lerp", a.lerp(b, n)); P3("vec3 lerp each", a.lerp_each(b, c)); P3("vec3 min", a.min(b)); P3("vec3 max", a.max(b));
+        P("vec3 []", a[2]);
+    };
+    countup<i> 0..3
+    {
+        vec4 a = R4(); vec4 b = R4(); vec4 c = R4(); f32 n = R();
+        P4("vec4 + - * /", a + b); P4("vec4", a - b); P4("vec4", a * b); P4("vec4", a / b);
+        P4("vec4 + - * / f32", a + n); P4("vec4", a - n); P4("vec4", a * n); P4("vec4", a / n);
+        P4("vec4 lerp", a.lerp(b, n)); P4("vec4 lerp each", a.lerp_each(b, c)); P4("vec4 min", a.min(b)); P4("vec4 max", a.max(b));
+        P("vec4 []", a[3]);
+    };
+};
+
+void matrices()
+{
+    countup<i> 0..7
+    {
+        mat4x4 a = RM(); mat4x4 b = RM(); vec4 v = R4();
+        PM("mat * mat", a * b); P4("vec4 * mat", v * a); PM("inverse", inverse(a)); P("mat [][]", a[1][2]);
+        vec3 axis = R3(); vec3 angles = R3(); vec3 pos = R3();
+        PM("mat_rotate", mat_rotate(axis, angles.x)); PM("mat_euler", mat_euler(angles.x, angles.y, angles.z));
+        PM("mat_translate", mat_translate(pos)); PM("mat_scale", mat_scale(pos));
+        vec2 pivot = R2(); vec2 scale = R2(); vec2 move = R2();
+        PM("mat_transform", mat_transform(pivot, scale, angles.x, move));
+        f32 fov = RandomF32(seed, 0.2, 2.5); f32 aspect = RandomF32(seed, 0.5, 2.0); f32 farPlane = RandomF32(seed, 10.0, 1000.0);
+        PM("mat_perspective", mat_perspective(fov, aspect, 0.5, farPlane));
+        PM("OrthoProj", OrthoProj({ pos.x, pos.y, 20.0, 10.0 }, 0.25, farPlane));
+        vec3 eye = R3(); vec3 target = R3(); vec3 up = R3();
+        mat4x4 look = LookAt(eye, target, up);
+        PM("LookAt", look);
+        PM("view", inverse(look));
+    };
+};
+
+void shapes()
+{
+    countup<i> 0..39
+    {
+        vec4 r = R4(); vec4 o = R4(); vec2 p = R2();
+        rect a = { r.x, r.y, AbsF32(r.z), AbsF32(r.w) }; rect b = { o.x, o.y, AbsF32(o.z), AbsF32(o.w) };
+        PB("rect contains", a.contains(p)); PB("rect overlaps", a.overlaps(b));
+        P2("rect x2 y2", { a.x2(), a.y2() }); P2("rect centre", a.centrePos()); P2("rect max", a.maxPos());
+        P2("rectFromMinMax", rectFromMinMax(a.minPos(), b.maxPos()).size());
+        vec3 at = R3(); vec3 size = R3(); vec3 q = R3();
+        volume v = { at, size.max({ 0.0, 0.0, 0.0 }) };
+        PB("volume contains", v.contains(q));
+    };
+};
+
+void numbers()
+{
+    countup<i> 0..19
+    {
+        f32 a = R(); f32 b = R(); f32 c = R(); f32 t = RandomF32(seed, 0.0, 1.0);
+        P("Abs", AbsF32(a)); P("Clamp", ClampF32(a, -2.0, 3.0)); P("DegToRad", DegToRad(a)); P("RadToDeg", RadToDeg(a));
+        P("Interp", LerpF32(a, b, t)); P("Lerp", LerpF32(a, b, t)); P("InvLerp", InvLerpF32(a, b, c));
+        print("Lerp int {}\n", LerpI32(-50, 70, c)); P("InvLerp int", InvLerpI32(-5, 7, cast<i32>(c)));
+        P("NormaliseRange", NormaliseRange(c, -4.0, 5.0)); P("RemapRange", RemapRange(c, -4.0, 5.0, a, b));
+        P("SmoothDS", SmoothDS(a, b, c, t)); P("InterpRadian", InterpRadian(a / 4.0, b / 4.0, t));
+        P("NormaliseRadian", NormaliseRadian(a * 25.0)); P("GetRadianDelta", GetRadianDelta(a, b / 2.0));
+        P("MoveToRadian", MoveToRadian(a / 4.0, b / 4.0, t)); P("SmoothToRadian", SmoothToRadian(a / 4.0, b / 4.0, t, 0.5));
+        i32 shift = 9; i32 power = 1 << cast<u8>(i);
+        PB("PowerOfTwo", PowerOfTwo(i)); PB("GetShiftEquivalent", GetShiftEquivalent(power, shift)); print("shift {}\n", shift);
+        u32 u = RandomU32(seed, 10, 5000);
+        print("random {} {}\n", u, RandomI32(seed, 0, 99));
+    };
+};
+
+void envelopes()
+{
+    countup<eval> 0..2
+    {
+        countup<weight> 0..4
+        {
+            Envelope e;
+            P("Envelope empty", e.Evaluate(1.0));
+            vec4 a = R4(); vec4 b = R4();
+            EnvelopeEvalFunction evalFunc = cast<EnvelopeEvalFunction>(eval);
+            EnvelopeWeightFunction weightFunc = cast<EnvelopeWeightFunction>(weight);
+            e.Add({ evalFunc, weightFunc, 1.0, 2.0, a.x, a.y, a.z, a.w });
+            e.Add({ evalFunc, weightFunc, 2.5, 4.0, b.x, b.y, b.z, b.w });
+            countup<t> 0..18 { P("Envelope", e.Evaluate(cast<f32>(t) * 0.25)); };
+        };
+    };
+};
+
+i32 main()
+{
+    vectors();
+    matrices();
+    shapes();
+    numbers();
+    envelopes();
+    return 0;
+};
