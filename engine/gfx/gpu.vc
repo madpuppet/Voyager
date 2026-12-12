@@ -1,0 +1,365 @@
+// The Vulkan device, and the buffers and images made with it (the start-up half of Vahl's PIL). It needs Vulkan 1.3, as
+// passes are drawn without render pass and framebuffer objects (dynamic rendering).
+import "vulkan.vc";
+import "platform/window.vc";
+
+// Check every Vulkan call, if the Vulkan SDK's validation layer is installed. Debug builds always do.
+bool gValidation;
+
+struct GpuBuffer
+{
+    VkBuffer buffer;
+    VkDeviceMemory memory;
+    u64 size;
+    rawptr mapped;                     // where the CPU sees it, if it does
+};
+
+struct CText { rawptr text; };          // a C string in an array for C: := to an item that's a bare rawptr copies that instead
+
+struct Gpu
+{
+    VkInstance instance;
+    VkDebugUtilsMessengerEXT messenger;
+    VkMessageHandler onMessage;        // stays here while the messenger exists
+    atomic<i32> problems;              // warnings and errors from the validation layer
+    bool validating;
+
+    VkSurfaceKHR surface;              // gWindow's
+    VkPhysicalDevice physical;
+    VkPhysicalDeviceProperties properties;
+    VkPhysicalDeviceMemoryProperties memory;
+    string name;
+    VkDevice device;
+    u32 family;                        // of queues that draw, compute, copy and present
+    VkQueue queue;
+
+    // Once the window is open, on the main thread. The rest of the engine's drawing can be on another.
+    bool Start() { return MakeInstance() && MakeSurface() && ChooseDevice() && MakeDevice(); };
+
+    void Stop()                        // once everything made with it is gone
+    {
+        if (device.valid) { vkDeviceWaitIdle(device); vkDestroyDevice(device, nullptr); device = nullptr; };
+        if (instance.valid)
+        {
+            vkDestroySurfaceKHR(instance, surface, nullptr);
+            if (validating) { vkDestroyDebugUtilsMessengerEXT(instance, messenger, nullptr); };
+            vkDestroyInstance(instance, nullptr);
+            instance = nullptr;
+        };
+        surface = cast<VkSurfaceKHR>(0);
+        physical = nullptr;
+        validating = false;
+        name.free();
+    };
+
+    void WaitIdle() { vkDeviceWaitIdle(device); };
+
+    // ------------------------------------------------------------------ starting
+
+    bool MakeInstance()
+    {
+        u32 version;
+        vkEnumerateInstanceVersion(version);
+        if (version < VK_API_VERSION_1_3) { Error("this needs a graphics driver with Vulkan 1.3"); return false; };
+
+        u32 count;
+        rawptr needed = SDL_Vulkan_GetInstanceExtensions(count);
+        array<CText> extensions;
+        extensions.set_size(cast<i32>(count));
+        if (count > 0) { rawptr to := extensions[0]; memcpy(to, needed, cast<u64>(count) * 8); };
+        string debugName = "VK_EXT_debug_utils";
+        string layerName = "VK_LAYER_KHRONOS_validation";
+        array<rawptr, 1> layers = { layerName.cstr() };
+        if (gValidation || IsDebugBuild())
+        {
+            validating = HasLayer(layerName);
+            if (validating) { extensions.append({ debugName.cstr() }); }
+            else { Log("Gfx", "the Vulkan validation layer isn't installed"); };
+        };
+
+        VkApplicationInfo app;
+        string engineName = "Voyager";
+        app.pEngineName = engineName.cstr();
+        app.apiVersion = VK_API_VERSION_1_3;
+        VkInstanceCreateInfo info;
+        info.pApplicationInfo := app;
+        info.enabledExtensionCount = cast<u32>(extensions.size());
+        if (extensions.size() > 0) { info.ppEnabledExtensionNames := extensions[0]; };
+        if (validating) { info.enabledLayerCount = 1; info.ppEnabledLayerNames := layers; };
+        if (!VkOk(vkCreateInstance(info, nullptr, instance), "vkCreateInstance")) { return false; };
+        if (!validating) { return true; };
+
+        vk_load_extensions(instance);
+        onMessage = [] (VkDebugUtilsMessageSeverityFlagsEXT severity, rawptr text)
+        {
+            gGpu.problems.add(1);
+            Log("Gfx", "validation: " + StringFromC(text));
+        };
+        VkDebugUtilsMessengerCreateInfoEXT messages;
+        messages.messageSeverity = VkDebugUtilsMessageSeverityFlagsEXT.VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT |
+            VkDebugUtilsMessageSeverityFlagsEXT.VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
+        messages.messageType = VkDebugUtilsMessageTypeFlagsEXT.VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT |
+            VkDebugUtilsMessageTypeFlagsEXT.VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT;
+        return VkOk(vk_create_messenger(instance, messages, onMessage, messenger), "vk_create_messenger");
+    };
+
+    bool HasLayer(string &layer)
+    {
+        u32 count;
+        vkEnumerateInstanceLayerProperties(count, nullptr);
+        if (count == 0) { return false; };
+        array<VkLayerProperties> found;
+        found.set_size(cast<i32>(count));
+        vkEnumerateInstanceLayerProperties(count, found[0]);
+        iterate<i, l&> found { rawptr text := l.layerName; if (StringSame(StringFromC(text), layer)) { return true; }; };
+        return false;
+    };
+
+    bool MakeSurface()
+    {
+        u64 made;
+        if (!SDL_Vulkan_CreateSurface(gWindow.window, cast<rawptr>(instance), nullptr, made)) { return gWindow.Failed("SDL_Vulkan_CreateSurface"); };
+        surface = cast<VkSurfaceKHR>(made);
+        return true;
+    };
+
+    bool ChooseDevice()                // the first that can do everything, but a graphics card before built-in graphics
+    {
+        u32 count;
+        vkEnumeratePhysicalDevices(instance, count, nullptr);
+        array<VkPhysicalDevice> found;
+        found.set_size(cast<i32>(count));
+        if (count > 0) { vkEnumeratePhysicalDevices(instance, count, found[0]); };
+        bool card = false;
+        iterate<i, candidate> found
+        {
+            u32 itsFamily;
+            if (!Suits(candidate, itsFamily)) { continue; };
+            VkPhysicalDeviceProperties about;
+            vkGetPhysicalDeviceProperties(candidate, about);
+            bool isCard = about.deviceType == VkPhysicalDeviceType.VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+            if (physical.valid && (card || !isCard)) { continue; };
+            physical = candidate;
+            properties = about;
+            family = itsFamily;
+            card = isCard;
+        };
+        if (!physical.valid) { Error("no graphics device here can run this: it needs Vulkan 1.3"); return false; };
+        vkGetPhysicalDeviceMemoryProperties(physical, memory);
+        rawptr text := properties.deviceName;
+        name = StringFromC(text);
+        Log("Gfx", "using " + name);
+        return true;
+    };
+
+    bool Suits(VkPhysicalDevice candidate, u32 &itsFamily)
+    {
+        VkPhysicalDeviceProperties about;
+        vkGetPhysicalDeviceProperties(candidate, about);
+        if (about.apiVersion < VK_API_VERSION_1_3) { return false; };
+        VkPhysicalDeviceVulkan13Features has13;
+        VkPhysicalDeviceFeatures2 has;
+        has.pNext := has13;
+        vkGetPhysicalDeviceFeatures2(candidate, has);
+        if (has.features.samplerAnisotropy == 0 || has13.dynamicRendering == 0 || has13.synchronization2 == 0) { return false; };
+
+        u32 count;
+        vkEnumerateDeviceExtensionProperties(candidate, nullptr, count, nullptr);
+        array<VkExtensionProperties> extensions;
+        extensions.set_size(cast<i32>(count));
+        if (count > 0) { vkEnumerateDeviceExtensionProperties(candidate, nullptr, count, extensions[0]); };
+        bool presents = false;
+        iterate<i, e&> extensions
+        {
+            rawptr text := e.extensionName;
+            if (StringSame(StringFromC(text), "VK_KHR_swapchain")) { presents = true; break; };
+        };
+        if (!presents) { return false; };
+
+        vkGetPhysicalDeviceQueueFamilyProperties(candidate, count, nullptr);
+        array<VkQueueFamilyProperties> families;
+        families.set_size(cast<i32>(count));
+        if (count > 0) { vkGetPhysicalDeviceQueueFamilyProperties(candidate, count, families[0]); };
+        VkQueueFlags wanted = VkQueueFlags.VK_QUEUE_GRAPHICS_BIT | VkQueueFlags.VK_QUEUE_COMPUTE_BIT;
+        iterate<i, f&> families
+        {
+            u32 canPresent;
+            vkGetPhysicalDeviceSurfaceSupportKHR(candidate, cast<u32>(i), surface, canPresent);
+            if ((f.queueFlags & wanted) == wanted && canPresent != 0) { itsFamily = cast<u32>(i); return true; };
+        };
+        return false;
+    };
+
+    bool MakeDevice()
+    {
+        f32 priority = 1.0;
+        VkDeviceQueueCreateInfo queueInfo;
+        queueInfo.queueFamilyIndex = family;
+        queueInfo.queueCount = 1;
+        queueInfo.pQueuePriorities := priority;
+        VkPhysicalDeviceVulkan13Features use13;
+        use13.dynamicRendering = VK_TRUE;
+        use13.synchronization2 = VK_TRUE;
+        VkPhysicalDeviceFeatures2 use;
+        use.pNext := use13;
+        use.features.samplerAnisotropy = VK_TRUE;
+        string swapchainName = "VK_KHR_swapchain";
+        array<rawptr, 1> extensions = { swapchainName.cstr() };
+        VkDeviceCreateInfo info;
+        info.pNext := use;
+        info.queueCreateInfoCount = 1;
+        info.pQueueCreateInfos := queueInfo;
+        info.enabledExtensionCount = 1;
+        info.ppEnabledExtensionNames := extensions;
+        if (!VkOk(vkCreateDevice(physical, info, nullptr, device), "vkCreateDevice")) { return false; };
+        vkGetDeviceQueue(device, family, 0, queue);
+        return true;
+    };
+
+    // ------------------------------------------------------------------ making things
+
+    // Memory of a kind that suits `needs` and has every one of `wanted`.
+    bool Allocate(VkMemoryRequirements &needs, VkMemoryPropertyFlags wanted, VkDeviceMemory &out)
+    {
+        iterate<i, kind&> memory.memoryTypes
+        {
+            if (cast<u32>(i) >= memory.memoryTypeCount || (needs.memoryTypeBits >> cast<u8>(i)) % 2 == 0) { continue; };
+            if ((kind.propertyFlags & wanted) != wanted) { continue; };
+            VkMemoryAllocateInfo info;
+            info.allocationSize = needs.size;
+            info.memoryTypeIndex = cast<u32>(i);
+            return VkOk(vkAllocateMemory(device, info, nullptr, out), "vkAllocateMemory");
+        };
+        Error("this graphics device has no memory of the kind needed");
+        return false;
+    };
+
+    // `cpu` is whether the CPU can reach it, at `mapped`.
+    bool MakeBuffer(u64 size, VkBufferUsageFlags usage, bool cpu, GpuBuffer &out)
+    {
+        VkBufferCreateInfo info;
+        info.size = size;
+        info.usage = usage;
+        if (!VkOk(vkCreateBuffer(device, info, nullptr, out.buffer), "vkCreateBuffer")) { return false; };
+        out.size = size;
+        VkMemoryRequirements needs;
+        vkGetBufferMemoryRequirements(device, out.buffer, needs);
+        VkMemoryPropertyFlags kind = VkMemoryPropertyFlags.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+        if (cpu) { kind = VkMemoryPropertyFlags.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VkMemoryPropertyFlags.VK_MEMORY_PROPERTY_HOST_COHERENT_BIT; };
+        if (!Allocate(needs, kind, out.memory)) { DestroyBuffer(out); return false; };
+        vkBindBufferMemory(device, out.buffer, out.memory, 0);
+        if (cpu) { return VkOk(vkMapMemory(device, out.memory, 0, VK_WHOLE_SIZE, cast<VkMemoryMapFlags>(0), out.mapped), "vkMapMemory"); };
+        return true;
+    };
+    void DestroyBuffer(GpuBuffer &b)   // once the GPU has finished with it
+    {
+        vkDestroyBuffer(device, b.buffer, nullptr);
+        vkFreeMemory(device, b.memory, nullptr);
+        GpuBuffer none;
+        b = none;
+    };
+
+    VkImageView MakeView(VkImage image, VkFormat format, VkImageAspectFlags aspect, u32 mips)
+    {
+        VkImageViewCreateInfo info;
+        info.image = image;
+        info.viewType = VkImageViewType.VK_IMAGE_VIEW_TYPE_2D;
+        info.format = format;
+        info.subresourceRange = { aspect, 0, mips, 0, 1 };
+        VkImageView view;
+        VkOk(vkCreateImageView(device, info, nullptr, view), "vkCreateImageView");
+        return view;
+    };
+
+    // `code` is SPIR-V.
+    VkShaderModule MakeShader(array<u8> &code)
+    {
+        VkShaderModule shader;
+        if (code.size() < 4 || code.size() % 4 != 0) { Error("that isn't a compiled shader"); return shader; };
+        VkShaderModuleCreateInfo info;
+        info.codeSize = cast<u64>(code.size());
+        rawptr words := code[0];
+        info.pCode := words;
+        VkOk(vkCreateShaderModule(device, info, nullptr, shader), "vkCreateShaderModule");
+        return shader;
+    };
+
+    // What validation messages and graphics debuggers call it. `handle` is the Vulkan handle, cast to u64.
+    void SetName(VkObjectType type, u64 handle, string &text)
+    {
+        if (!validating) { return; };
+        VkDebugUtilsObjectNameInfoEXT info;
+        info.objectType = type;
+        info.objectHandle = handle;
+        info.pObjectName = text.cstr();
+        vkSetDebugUtilsObjectNameEXT(device, info);
+    };
+};
+
+Gpu gGpu;
+
+bool VkOk(VkResult result, string &what)
+{
+    if (result == VkResult.VK_SUCCESS) { return true; };
+    Error(string.format("{} failed: {}", what, result));
+    return false;
+};
+
+// What an image is being used for (Vahl's TextureLayout).
+enum ImageUse { Undefined, TransferSource, TransferDest, ColorAttachment, DepthAttachment, ShaderRead, Present };
+
+struct ImageUseInfo { VkImageLayout layout; VkPipelineStageFlags2 stage; VkAccessFlags2 access; };
+ImageUseInfo ImageUseFind(ImageUse use)
+{
+    ImageUseInfo info;
+    switch (use)
+    {
+        case ImageUse.TransferSource:
+            info.layout = VkImageLayout.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+            info.stage = VkPipelineStageFlags2.VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+            info.access = VkAccessFlags2.VK_ACCESS_2_TRANSFER_READ_BIT;
+        case ImageUse.TransferDest:
+            info.layout = VkImageLayout.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+            info.stage = VkPipelineStageFlags2.VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+            info.access = VkAccessFlags2.VK_ACCESS_2_TRANSFER_WRITE_BIT;
+        case ImageUse.ColorAttachment:
+            info.layout = VkImageLayout.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            info.stage = VkPipelineStageFlags2.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+            info.access = VkAccessFlags2.VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | VkAccessFlags2.VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT;
+        case ImageUse.DepthAttachment:
+            info.layout = VkImageLayout.VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+            info.stage = VkPipelineStageFlags2.VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VkPipelineStageFlags2.VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+            info.access = VkAccessFlags2.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VkAccessFlags2.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
+        case ImageUse.ShaderRead:
+            info.layout = VkImageLayout.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            info.stage = VkPipelineStageFlags2.VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VkPipelineStageFlags2.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+                VkPipelineStageFlags2.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+            info.access = VkAccessFlags2.VK_ACCESS_2_SHADER_READ_BIT;
+        case ImageUse.Present: info.layout = VkImageLayout.VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+        default: break;
+    };
+    return info;
+};
+
+// Has the GPU finish what it was doing with an image, and changes it to its next use. From Undefined, what was in it is lost.
+void ImageTransition(VkCommandBuffer commands, VkImage image, VkImageAspectFlags aspect, ImageUse from, ImageUse to)
+{
+    ImageUseInfo before = ImageUseFind(from);
+    ImageUseInfo after = ImageUseFind(to);
+    VkImageMemoryBarrier2 barrier;
+    barrier.srcStageMask = before.stage;
+    if (from == ImageUse.Undefined) { barrier.srcStageMask = after.stage; };     // so it waits for the swapchain's image to be free
+    barrier.srcAccessMask = before.access;
+    barrier.dstStageMask = after.stage;
+    barrier.dstAccessMask = after.access;
+    barrier.oldLayout = before.layout;
+    barrier.newLayout = after.layout;
+    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.image = image;
+    barrier.subresourceRange = { aspect, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS };
+    VkDependencyInfo info;
+    info.imageMemoryBarrierCount = 1;
+    info.pImageMemoryBarriers := barrier;
+    vkCmdPipelineBarrier2(commands, info);
+};

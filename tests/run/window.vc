@@ -1,0 +1,100 @@
+// The window, with a hidden one: where it opens, and events, which the test sends itself.
+import "platform/window.vc";
+
+i32 gFailed;
+void check(string &what, bool ok) { if (!ok) { print("FAILED: {}\n", what); gFailed += 1; }; };
+
+string gTyped;
+i32 gOnce;
+bool gTake;
+
+void send(Key key, KeyMod mod)
+{
+    SDL_Event e;
+    e.key.type = cast<u32>(SDL_EventType.key_down);
+    e.key.scancode = cast<u32>(key);
+    e.key.mod = cast<u16>(mod);
+    e.key.down = true;
+    SDL_PushEvent(e);
+};
+
+void test()
+{
+    PlatformMakeFolder("build/tests");
+    PlatformMakeFolder("build/tests/window");
+    file_erase("build/tests/window/settings.shad");
+    gFileManager.MountFolder("local", "build/tests/window", 2);
+    gSettings.SetInt("windowX", 150);
+    gSettings.SetInt("windowY", 120);
+    gSettings.SetInt("windowWidth", 500);
+    gSettings.SetInt("windowHeight", 350);
+    check("open", gWindow.Open("window test", true));
+    check("no quit", !gWindow.PollEvents());
+    check("size", gWindow.PixelWidth() == 500 && gWindow.PixelHeight() == 350);
+    SDL_Rect at;
+    SDL_GetWindowPosition(gWindow.window, at.x, at.y);
+    check("place", at.x == 150 && at.y == 120);
+
+    i32 taker = gWindow.AddKeyboardCallback([] (Key key, KeyMod mod)
+    {
+        u8 c = KeyToAscii(key, mod);
+        if (c != 0) { gTyped.append(c); } else { gTyped += string.format("<{}>", key); };
+        return gTake;
+    });
+    gOnce = gWindow.AddKeyboardCallback([] (Key key, KeyMod mod) { gTyped += "1"; gWindow.RemoveKeyboardCallback(gOnce); return false; });
+    gWindow.AddKeyboardCallback([] (Key key, KeyMod mod) { gTyped += "."; return false; });
+    send(Key.H, KeyMod.LShift);
+    send(Key.I, KeyMod.None);
+    send(Key.Escape, KeyMod.None);
+    gWindow.PollEvents();
+    gTake = true;                                            // now the first takes every key
+    send(Key.Space, KeyMod.RCtrl);
+    gWindow.PollEvents();
+    check("modifiers", gWindow.modifiers == KeyMod.RCtrl);
+    gWindow.RemoveKeyboardCallback(taker);
+    send(Key.Z, KeyMod.None);
+    gWindow.PollEvents();
+    print("{}\n", gTyped);
+
+    SDL_Event e;
+    e.wheel.type = cast<u32>(SDL_EventType.mouse_wheel);
+    e.wheel.y = 1.5;
+    SDL_PushEvent(e);
+    SDL_PushEvent(e);
+    gWindow.PollEvents();
+    check("wheel", gWindow.wheel.y == 3.0);
+    gWindow.PollEvents();
+    check("wheel stops", gWindow.wheel.y == 0.0);
+    check("no joystick button", !gWindow.JoystickButton(500));
+
+    SDL_SetWindowSize(gWindow.window, 420, 310);
+    SDL_SyncWindow(gWindow.window);
+    gWindow.PollEvents();
+    check("resized", gWindow.PixelWidth() == 420 && gWindow.PixelHeight() == 310 && gSettings.GetInt("windowWidth", 0) == 420);
+    SDL_Event quit;
+    quit.type = cast<u32>(SDL_EventType.quit);
+    SDL_PushEvent(quit);
+    check("quit", gWindow.PollEvents());
+    gWindow.Close();
+
+    gSettings.settings.free();                               // it's kept for the next time
+    gSettings.Load();
+    gSettings.SetInt("windowX", -20000);                     // on a display that's gone
+    check("open again", gWindow.Open("window test", true));
+    SDL_GetWindowPosition(gWindow.window, at.x, at.y);
+    check("same size", gWindow.PixelWidth() == 420 && gWindow.PixelHeight() == 310);
+    check("where it can be seen", at.x > -20000);
+    gWindow.Close();
+    gFileManager.UnmountAll();
+    gSettings.settings.free();
+    gLogger.early.free();
+    gTyped.free();
+};
+
+i32 main()
+{
+    i32 before = heapAllocations();
+    test();
+    print("{} failed, {} leaked\n", gFailed, heapAllocations() - before);
+    return gFailed;
+};

@@ -1,0 +1,43 @@
+// Draws a triangle in a window until it's closed.
+//   powershell -ExecutionPolicy Bypass -File examples\run.ps1 triangle [vsync=0] [validation=1]
+import "triangle_pipeline.vc";
+import "core/time.vc";
+
+i32 main(array<string> &args)
+{
+    pointer p := gVSync; CmdLineAdd("vsync", "wait for the display", p);
+    p := gValidation; CmdLineAdd("validation", "check Vulkan calls", p);
+    CmdLineParse(args);
+    PlatformMakeFolder("build/local");
+    gFileManager.MountFolder("local", "build/local", 2);
+    gSettings.Load();
+    if (!gWindow.Open("Voyager triangle", false) || !gGpu.Start() || !gFrames.Start()) { return 1; };
+    Triangle triangle;
+    if (!triangle.Make()) { return 1; };
+
+    i32 frames = 0;
+    i64 since = timer_now();
+    while (!gWindow.PollEvents())
+    {
+        if (!gFrames.Begin()) { sleep_ms(10); continue; };
+        gFrames.BeginPass({ 0.01, 0.02, 0.04, 1.0 });
+        triangle.Draw();
+        gFrames.EndPass();
+        gFrames.End();
+        frames += 1;
+        if (SecondsSince(since) >= 1.0)
+        {
+            Log("Gfx", string.format("{} frames a second", frames));
+            frames = 0;
+            since = timer_now();
+        };
+    };
+
+    gGpu.WaitIdle();
+    triangle.Destroy();
+    gFrames.Stop();
+    gGpu.Stop();
+    gWindow.Close();
+    gFileManager.UnmountAll();
+    return 0;
+};

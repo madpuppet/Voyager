@@ -9,22 +9,28 @@ A Vulkan game engine written in [VizC](https://github.com/madpuppet/VizC), porte
 ## Building
 
 `tools\vizc.ps1` compiles a program with the engine's folders and libraries. It uses the VizC repository beside this one
-(`..\VizC`, built in Release), or the `vizcomp.exe` named by the `VIZCOMP` environment variable.
+(`..\VizC`, built in Release), or the `vizcomp.exe` named by the `VIZCOMP` environment variable. The Vulkan SDK has to be
+installed, and SDL3 is taken from `..\VizC\third_party\SDL3\lib\x64` or the folder in `SDL3_DIR`.
 
 ```
 powershell -ExecutionPolicy Bypass -File tools\vizc.ps1 game.vc -o build\game.exe --run
+powershell -ExecutionPolicy Bypass -File examples\run.ps1 triangle
 powershell -ExecutionPolicy Bypass -File tests\run_tests.ps1
 ```
 
 The tests build and run each `tests\run\*.vc` optimised and with `--debug`. The `_vahl` tests compare with the output of
-Vahl's own C++ code (the maths bit for bit); `tests\vahl\make_reference.ps1` remakes that output.
+Vahl's own C++ code (the maths bit for bit); `tests\vahl\make_reference.ps1` remakes that output. The `triangle` test draws
+in a hidden window and checks the pixels, so it needs a graphics card with Vulkan 1.3.
 
 ## Layout
 
 | Folder | |
 | --- | --- |
 | `engine` | the engine: `import "core/files.vc";` |
-| `engine/platform/<platform>` | every operating system call, behind the same `Platform...` functions on each platform |
+| `engine/platform` | the window and input, through SDL3 |
+| `engine/platform/<platform>` | every other operating system call, behind the same `Platform...` functions on each platform |
+| `engine/gfx` | Vulkan |
+| `examples` | small programs: `examples\run.ps1 triangle` |
 | `native` | C code, which `tools\vizc.ps1` builds into a library when it changes: zlib 1.3.1 (its licence is in `zlib.h`) |
 
 ## What's ported
@@ -46,6 +52,23 @@ Vahl's own C++ code (the maths bit for bit); `tests\vahl\make_reference.ps1` rem
 | `engine/core/threads.vc` | `Thread` ids, `TaskList`, `WorkerFarm` |
 | `engine/core/time.vc` | `TimeManager` |
 | `engine/core/modules.vc` | `Module` |
+| `engine/platform/window.vc` | the window, keyboard, mouse, joystick and message box in `PIL` |
+| `engine/gfx/gpu.vc` | the Vulkan instance, device, buffers and image transitions in `PIL` |
+| `engine/gfx/frames.vc` | the swapchain, `FrameWait`, `BeginFrame` and `EndFrame` in `PIL` |
+
+### Coming from Vahl's PIL
+
+* `PIL` is split up: `gWindow`, `gGpu` and `gFrames`. `VKEY_A` is `Key.A`, `VKEY_1` is `Key.N1` and `VKEYMOD_CTRL` is `KeyMod.Ctrl`.
+* Passes are drawn with Vulkan 1.3's dynamic rendering, so there are no render pass or framebuffer objects to remake when the
+  window changes size.
+* `gFrames.Begin` makes the swapchain again by itself when the window has changed size, and returns false while it's minimised.
+  In Vahl a swapchain that went out of date stopped drawing until a resize event came.
+* A graphics card is chosen before built-in graphics; Vahl took the first device.
+* `KeyToAscii` follows the player's keyboard layout, instead of always a US one.
+* A window saved on a display that's gone opens where it can be seen.
+* Joysticks can be plugged in while the game runs.
+* `gFrames.EndAndCapture` gives a frame's pixels.
+* Still to come: the sound device, watching for changed files, the resource thread's queue, textures, materials and timing.
 
 ### Coming from Vahl's core
 

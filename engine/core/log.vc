@@ -71,3 +71,12 @@ void LogWrite(string &line)
         else { if (!gLogger.closed) { gLogger.early += line; }; };
     };
 };
+
+// Whether asserts are checked: release builds skip what's in them.
+bool IsDebugBuild()
+{
+    bool debug = false;
+    assert(SetTrue(debug));
+    return debug;
+};
+bool SetTrue(bool &value) { value = true; return true; };

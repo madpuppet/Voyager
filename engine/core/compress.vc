@@ -1,9 +1,10 @@
 // Compressed blocks, in the form Vahl's MemBlock::CompressTo makes: the size of the data as a little endian u32, then the
 // data compressed with zlib, or as it is when that doesn't make it smaller.
 
+import "strings.vc";                    // memcpy
+
 extern i32 voyager_compress(rawptr source, i32 size, rawptr dest, i32 destSize);       // native/compress.c
 extern i32 voyager_decompress(rawptr source, i32 size, rawptr dest, i32 destSize);
-extern rawptr memcpy(rawptr dest, rawptr source, u64 size);                             // the C library's
 
 rawptr BlockData(array<u8> &block)
 {

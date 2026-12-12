@@ -1,0 +1,111 @@
+// The parts of SDL3 the engine uses: window, events, joystick and Vulkan surface. Names and values are those of the
+// SDL 3 headers. Only engine/platform includes this. SDL's window and event functions are for the main thread.
+
+typedef SDL_Window : rawptr;
+typedef SDL_Joystick : rawptr;
+
+enum SDL_InitFlags : u32 { none = 0, audio = 0x10, video = 0x20, joystick = 0x200 };
+
+enum SDL_WindowFlags : u64
+{
+    none = 0,
+    fullscreen = 0x1,
+    hidden = 0x8,
+    resizable = 0x20,
+    minimized = 0x40,
+    maximized = 0x80,
+    high_pixel_density = 0x2000,
+    vulkan = 0x10000000
+};
+
+enum SDL_EventType : u32
+{
+    quit = 0x100,
+    window_moved = 0x205,
+    window_resized = 0x206,
+    window_pixel_size_changed = 0x207,
+    window_display_changed = 0x213,
+    key_down = 0x300,
+    key_up = 0x301,
+    mouse_wheel = 0x403,
+    joystick_added = 0x605,
+    joystick_removed = 0x606
+};
+
+struct SDL_WindowEvent { u32 type; u32 reserved; u64 timestamp; u32 windowID; i32 data1; i32 data2; };
+struct SDL_KeyboardEvent
+{
+    u32 type;
+    u32 reserved;
+    u64 timestamp;
+    u32 windowID;
+    u32 which;
+    u32 scancode;
+    u32 key;
+    u16 mod;
+    u16 raw;
+    bool down;
+    bool repeat;
+};
+struct SDL_MouseWheelEvent { u32 type; u32 reserved; u64 timestamp; u32 windowID; u32 which; f32 x; f32 y; };
+struct SDL_JoyDeviceEvent { u32 type; u32 reserved; u64 timestamp; u32 which; };
+
+union SDL_Event
+{
+    u32 type;
+    SDL_WindowEvent window;
+    SDL_KeyboardEvent key;
+    SDL_MouseWheelEvent wheel;
+    SDL_JoyDeviceEvent joystick;
+    array<u64, 16> size;               // SDL writes up to 128 bytes
+};
+
+struct SDL_Rect { i32 x; i32 y; i32 w; i32 h; };
+
+enum SDL_MessageBoxFlags : u32 { error = 0x10, warning = 0x20, information = 0x40 };
+enum SDL_MessageBoxButtonFlags : u32 { none = 0, return_default = 1, escape_default = 2 };
+struct SDL_MessageBoxButtonData { SDL_MessageBoxButtonFlags flags; i32 buttonID; rawptr text; };
+struct SDL_MessageBoxData
+{
+    SDL_MessageBoxFlags flags;
+    SDL_Window window;
+    rawptr title;
+    rawptr message;
+    i32 numbuttons;
+    SDL_MessageBoxButtonData &buttons;
+    rawptr colorScheme;
+};
+
+extern bool SDL_Init(SDL_InitFlags flags);
+extern void SDL_Quit();
+extern rawptr SDL_GetError();
+extern void SDL_free(rawptr mem);
+extern bool SDL_PollEvent(SDL_Event &event);
+extern bool SDL_PushEvent(SDL_Event &event);
+
+extern SDL_Window SDL_CreateWindow(rawptr title, i32 w, i32 h, SDL_WindowFlags flags);
+extern void SDL_DestroyWindow(SDL_Window window);
+extern bool SDL_ShowWindow(SDL_Window window);
+extern bool SDL_SyncWindow(SDL_Window window);
+extern SDL_WindowFlags SDL_GetWindowFlags(SDL_Window window);
+extern bool SDL_SetWindowPosition(SDL_Window window, i32 x, i32 y);
+extern bool SDL_GetWindowPosition(SDL_Window window, i32 &x, i32 &y);
+extern bool SDL_SetWindowSize(SDL_Window window, i32 w, i32 h);
+extern bool SDL_GetWindowSize(SDL_Window window, i32 &w, i32 &h);
+extern bool SDL_GetWindowSizeInPixels(SDL_Window window, i32 &w, i32 &h);
+extern bool SDL_SetWindowFullscreen(SDL_Window window, bool fullscreen);
+extern u32 SDL_GetDisplayForRect(SDL_Rect &rect);
+extern bool SDL_GetDisplayBounds(u32 display, SDL_Rect &rect);
+extern bool SDL_ShowMessageBox(SDL_MessageBoxData &data, i32 &buttonid);
+
+extern u32 SDL_GetMouseState(f32 &x, f32 &y);
+extern u32 SDL_GetKeyFromScancode(u32 scancode, u16 modstate, bool key_event);
+
+extern SDL_Joystick SDL_OpenJoystick(u32 id);
+extern void SDL_CloseJoystick(SDL_Joystick joystick);
+extern u32 SDL_GetJoystickID(SDL_Joystick joystick);
+extern i16 SDL_GetJoystickAxis(SDL_Joystick joystick, i32 axis);
+extern bool SDL_GetJoystickButton(SDL_Joystick joystick, i32 button);
+
+extern rawptr SDL_Vulkan_GetInstanceExtensions(u32 &count);                                  // an array of C strings
+extern bool SDL_Vulkan_CreateSurface(SDL_Window window, rawptr instance, rawptr allocator, u64 &surface);

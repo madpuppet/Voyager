@@ -1,0 +1,354 @@
+// The swapchain, and drawing to it a frame at a time (Vahl's PIL::FrameWait, BeginFrame and EndFrame). Two frames are in
+// progress: the CPU records one while the GPU draws the one before. All of it is for one thread, the one that draws.
+//
+//     if (gFrames.Begin())
+//     {
+//         gFrames.BeginPass({ 0.0, 0.0, 0.0, 1.0 });
+//         ... vkCmdDraw(gFrames.commands, ...);
+//         gFrames.EndPass();
+//         gFrames.End();
+//     };
+import "gpu.vc";
+
+bool gVSync = true;
+
+struct FrameData
+{
+    VkCommandPool pool;
+    VkCommandBuffer commands;
+    VkSemaphore imageFree;             // the swapchain's image can be drawn on
+    VkFence done;                      // the GPU has finished the frame
+};
+
+struct SwapImage { VkImage image; VkImageView view; VkSemaphore drawn; };
+
+struct Screenshot
+{
+    i32 width;
+    i32 height;
+    array<u8> pixels;                  // red, green, blue and alpha, from the top left
+};
+
+struct Frames
+{
+    VkSwapchainKHR swapchain;
+    VkFormat format;
+    VkColorSpaceKHR space;
+    VkExtent2D extent;
+    bool canCapture;
+    array<SwapImage> images;
+    array<FrameData, 2> frames;
+    i32 index;                         // of the frame being recorded: 0 or 1
+    u64 count;                         // frames finished
+
+    VkCommandBuffer commands;          // of the frame being recorded
+    u32 image;                         // in images, being drawn on
+    ImageUse imageUse;
+
+    bool stale;                        // the swapchain no longer fits the window
+    i32 madeWidth;                     // the window's size when it was made
+    i32 madeHeight;
+    bool madeVSync;
+
+    bool Start()
+    {
+        iterate<i, f&> frames
+        {
+            VkCommandPoolCreateInfo poolInfo;
+            poolInfo.queueFamilyIndex = gGpu.family;
+            VkFenceCreateInfo fenceInfo;
+            fenceInfo.flags = VkFenceCreateFlags.VK_FENCE_CREATE_SIGNALED_BIT;
+            f.imageFree = MakeSemaphore();
+            if (!VkOk(vkCreateCommandPool(gGpu.device, poolInfo, nullptr, f.pool), "vkCreateCommandPool") ||
+                !VkOk(vkCreateFence(gGpu.device, fenceInfo, nullptr, f.done), "vkCreateFence")) { return false; };
+            VkCommandBufferAllocateInfo info;
+            info.commandPool = f.pool;
+            info.commandBufferCount = 1;
+            if (!VkOk(vkAllocateCommandBuffers(gGpu.device, info, f.commands), "vkAllocateCommandBuffers")) { return false; };
+        };
+        stale = true;
+        return ChooseFormat();
+    };
+
+    void Stop()
+    {
+        gGpu.WaitIdle();
+        DestroyImages();
+        vkDestroySwapchainKHR(gGpu.device, swapchain, nullptr);
+        swapchain = cast<VkSwapchainKHR>(0);
+        iterate<i, f&> frames
+        {
+            vkDestroyCommandPool(gGpu.device, f.pool, nullptr);
+            vkDestroySemaphore(gGpu.device, f.imageFree, nullptr);
+            vkDestroyFence(gGpu.device, f.done, nullptr);
+            FrameData none;
+            f = none;
+        };
+    };
+
+    // Starts a frame. False if there's nothing to draw on just now, as when the window is minimised: try again later.
+    bool Begin()
+    {
+        FrameData &f := frames[index];
+        if (gWindow.PixelWidth() == 0 || gWindow.PixelHeight() == 0) { return false; };
+        if (!VkOk(vkWaitForFences(gGpu.device, 1, f.done, VK_TRUE, 10000000000), "vkWaitForFences")) { return false; };
+
+        bool acquired = false;
+        countup<attempt> 1..3
+        {
+            bool fits = !stale && madeWidth == gWindow.PixelWidth() && madeHeight == gWindow.PixelHeight() && madeVSync == gVSync;
+            if (!fits && !MakeSwapchain()) { return false; };
+            VkResult result = vkAcquireNextImageKHR(gGpu.device, swapchain, 10000000000, f.imageFree, cast<VkFence>(0), image);
+            if (result == VkResult.VK_ERROR_OUT_OF_DATE_KHR) { stale = true; continue; };
+            if (result == VkResult.VK_SUBOPTIMAL_KHR) { stale = true; }          // it can still show this frame
+            elif (!VkOk(result, "vkAcquireNextImageKHR")) { return false; };
+            acquired = true;
+            break;
+        };
+        if (!acquired) { return false; };
+
+        vkResetFences(gGpu.device, 1, f.done);                                  // only now that End will signal it again
+        vkResetCommandPool(gGpu.device, f.pool, cast<VkCommandPoolResetFlags>(0));
+        VkCommandBufferBeginInfo begin;
+        begin.flags = VkCommandBufferUsageFlags.VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        VkOk(vkBeginCommandBuffer(f.commands, begin), "vkBeginCommandBuffer");
+        commands = f.commands;
+        imageUse = ImageUse.Undefined;
+        return true;
+    };
+
+    void End() { Finish(nullptr); };
+    bool EndAndCapture(Screenshot &shot) { return Finish(shot); };              // waits for the GPU, so it's slow
+
+    void Use(ImageUse to)              // changes what the swapchain's image is used for
+    {
+        if (imageUse == to) { return; };
+        ImageTransition(commands, images[cast<i32>(image)].image, VkImageAspectFlags.VK_IMAGE_ASPECT_COLOR_BIT, imageUse, to);
+        imageUse = to;
+    };
+
+    // Starts drawing on the whole window, cleared to a colour.
+    void BeginPass(vec4 clear)
+    {
+        Use(ImageUse.ColorAttachment);
+        VkRenderingAttachmentInfo color;
+        color.imageView = images[cast<i32>(image)].view;
+        color.imageLayout = VkImageLayout.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        color.loadOp = VkAttachmentLoadOp.VK_ATTACHMENT_LOAD_OP_CLEAR;
+        color.storeOp = VkAttachmentStoreOp.VK_ATTACHMENT_STORE_OP_STORE;
+        color.clearValue.color.float32 = { clear.x, clear.y, clear.z, clear.w };
+        VkRenderingInfo info;
+        info.renderArea.extent = extent;
+        info.layerCount = 1;
+        info.colorAttachmentCount = 1;
+        info.pColorAttachments := color;
+        vkCmdBeginRendering(commands, info);
+        VkViewport viewport = { 0.0, 0.0, cast<f32>(extent.width), cast<f32>(extent.height), 0.0, 1.0 };
+        vkCmdSetViewport(commands, 0, 1, viewport);
+        vkCmdSetScissor(commands, 0, 1, info.renderArea);
+    };
+    void EndPass() { vkCmdEndRendering(commands); };
+
+    // ------------------------------------------------------------------ the rest is for the functions above
+
+    bool Finish(Screenshot &shot)
+    {
+        FrameData &f := frames[index];
+        GpuBuffer copy;
+        bool capture = shot.valid && canCapture && gGpu.MakeBuffer(cast<u64>(extent.width) * cast<u64>(extent.height) * 4,
+            VkBufferUsageFlags.VK_BUFFER_USAGE_TRANSFER_DST_BIT, true, copy);
+        if (capture) { CopyImage(copy); };
+        Use(ImageUse.Present);
+        VkOk(vkEndCommandBuffer(commands), "vkEndCommandBuffer");
+
+        VkSemaphoreSubmitInfo wait;
+        wait.semaphore = f.imageFree;
+        wait.stageMask = VkPipelineStageFlags2.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT | VkPipelineStageFlags2.VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+        VkSemaphoreSubmitInfo signal;
+        signal.semaphore = images[cast<i32>(image)].drawn;
+        signal.stageMask = VkPipelineStageFlags2.VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        VkCommandBufferSubmitInfo work;
+        work.commandBuffer = commands;
+        VkSubmitInfo2 submit;
+        submit.waitSemaphoreInfoCount = 1;
+        submit.pWaitSemaphoreInfos := wait;
+        submit.commandBufferInfoCount = 1;
+        submit.pCommandBufferInfos := work;
+        submit.signalSemaphoreInfoCount = 1;
+        submit.pSignalSemaphoreInfos := signal;
+        VkOk(vkQueueSubmit2(gGpu.queue, 1, submit, f.done), "vkQueueSubmit2");
+
+        VkPresentInfoKHR present;
+        present.waitSemaphoreCount = 1;
+        present.pWaitSemaphores := signal.semaphore;
+        present.swapchainCount = 1;
+        present.pSwapchains := swapchain;
+        present.pImageIndices := image;
+        VkResult result = vkQueuePresentKHR(gGpu.queue, present);
+        if (result == VkResult.VK_ERROR_OUT_OF_DATE_KHR || result == VkResult.VK_SUBOPTIMAL_KHR) { stale = true; }
+        else { VkOk(result, "vkQueuePresentKHR"); };
+
+        if (capture)
+        {
+            capture = VkOk(vkWaitForFences(gGpu.device, 1, f.done, VK_TRUE, 10000000000), "vkWaitForFences");
+            if (capture) { Read(copy, shot); };
+            gGpu.DestroyBuffer(copy);
+        };
+        commands = nullptr;
+        index = 1 - index;
+        count += 1;
+        return capture;
+    };
+
+    void CopyImage(GpuBuffer &to)
+    {
+        Use(ImageUse.TransferSource);
+        VkBufferImageCopy region;
+        region.imageSubresource = { VkImageAspectFlags.VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+        region.imageExtent = { extent.width, extent.height, 1 };
+        vkCmdCopyImageToBuffer(commands, images[cast<i32>(image)].image, VkImageLayout.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, to.buffer, 1, region);
+        VkMemoryBarrier2 toCpu;
+        toCpu.srcStageMask = VkPipelineStageFlags2.VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+        toCpu.srcAccessMask = VkAccessFlags2.VK_ACCESS_2_TRANSFER_WRITE_BIT;
+        toCpu.dstStageMask = VkPipelineStageFlags2.VK_PIPELINE_STAGE_2_HOST_BIT;
+        toCpu.dstAccessMask = VkAccessFlags2.VK_ACCESS_2_HOST_READ_BIT;
+        VkDependencyInfo info;
+        info.memoryBarrierCount = 1;
+        info.pMemoryBarriers := toCpu;
+        vkCmdPipelineBarrier2(commands, info);
+    };
+
+    void Read(GpuBuffer &from, Screenshot &shot)
+    {
+        shot.width = cast<i32>(extent.width);
+        shot.height = cast<i32>(extent.height);
+        shot.pixels.set_size(shot.width * shot.height * 4);
+        rawptr to := shot.pixels[0];
+        memcpy(to, from.mapped, from.size);
+        if (format != VkFormat.VK_FORMAT_B8G8R8A8_SRGB && format != VkFormat.VK_FORMAT_B8G8R8A8_UNORM) { return; };
+        countup<i> 0..shot.pixels.size() - 4 step 4
+        {
+            u8 blue = shot.pixels[i];
+            shot.pixels[i] = shot.pixels[i + 2];
+            shot.pixels[i + 2] = blue;
+        };
+    };
+
+    bool ChooseFormat()                // sRGB, so shaders work with linear colours
+    {
+        u32 found;
+        vkGetPhysicalDeviceSurfaceFormatsKHR(gGpu.physical, gGpu.surface, found, nullptr);
+        if (found == 0) { Error("the window has no formats to draw in"); return false; };
+        array<VkSurfaceFormatKHR> formats;
+        formats.set_size(cast<i32>(found));
+        vkGetPhysicalDeviceSurfaceFormatsKHR(gGpu.physical, gGpu.surface, found, formats[0]);
+        format = formats[0].format;
+        space = formats[0].colorSpace;
+        iterate<i, f&> formats
+        {
+            bool srgb = f.format == VkFormat.VK_FORMAT_B8G8R8A8_SRGB || f.format == VkFormat.VK_FORMAT_R8G8B8A8_SRGB;
+            if (srgb && f.colorSpace == VkColorSpaceKHR.VK_COLOR_SPACE_SRGB_NONLINEAR_KHR)
+            {
+                format = f.format;
+                space = f.colorSpace;
+                break;
+            };
+        };
+        return true;
+    };
+
+    VkPresentModeKHR ChoosePresentMode()
+    {
+        VkPresentModeKHR chosen = VkPresentModeKHR.VK_PRESENT_MODE_FIFO_KHR;      // vsync, which every device has
+        if (gVSync) { return chosen; };
+        u32 found;
+        vkGetPhysicalDeviceSurfacePresentModesKHR(gGpu.physical, gGpu.surface, found, nullptr);
+        array<VkPresentModeKHR> modes;
+        modes.set_size(cast<i32>(found));
+        if (found > 0) { vkGetPhysicalDeviceSurfacePresentModesKHR(gGpu.physical, gGpu.surface, found, modes[0]); };
+        iterate<i, mode> modes
+        {
+            if (mode == VkPresentModeKHR.VK_PRESENT_MODE_MAILBOX_KHR) { return mode; };
+            if (mode == VkPresentModeKHR.VK_PRESENT_MODE_IMMEDIATE_KHR) { chosen = mode; };
+        };
+        return chosen;
+    };
+
+    bool MakeSwapchain()
+    {
+        gGpu.WaitIdle();
+        madeWidth = gWindow.PixelWidth();
+        madeHeight = gWindow.PixelHeight();
+        madeVSync = gVSync;
+        stale = true;
+        VkSurfaceCapabilitiesKHR can;
+        if (!VkOk(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(gGpu.physical, gGpu.surface, can), "vkGetPhysicalDeviceSurfaceCapabilitiesKHR")) { return false; };
+        VkExtent2D size = can.currentExtent;
+        if (size.width == 4294967295)                                           // it's up to us
+        {
+            size.width = cast<u32>(ClampI32(madeWidth, cast<i32>(can.minImageExtent.width), cast<i32>(can.maxImageExtent.width)));
+            size.height = cast<u32>(ClampI32(madeHeight, cast<i32>(can.minImageExtent.height), cast<i32>(can.maxImageExtent.height)));
+        };
+        if (size.width == 0 || size.height == 0) { return false; };             // minimised
+
+        VkSwapchainCreateInfoKHR info;
+        info.surface = gGpu.surface;
+        info.minImageCount = can.minImageCount + 1;
+        if (can.maxImageCount != 0 && info.minImageCount > can.maxImageCount) { info.minImageCount = can.maxImageCount; };
+        info.imageFormat = format;
+        info.imageColorSpace = space;
+        info.imageExtent = size;
+        info.imageArrayLayers = 1;
+        info.imageUsage = VkImageUsageFlags.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+        canCapture = cast<bool>(can.supportedUsageFlags & VkImageUsageFlags.VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+        if (canCapture) { info.imageUsage |= VkImageUsageFlags.VK_IMAGE_USAGE_TRANSFER_SRC_BIT; };
+        info.preTransform = can.currentTransform;
+        info.compositeAlpha = VkCompositeAlphaFlagsKHR.VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+        info.presentMode = ChoosePresentMode();
+        info.clipped = VK_TRUE;
+        VkSwapchainKHR old = swapchain;
+        info.oldSwapchain = old;
+        swapchain = cast<VkSwapchainKHR>(0);
+        bool made = VkOk(vkCreateSwapchainKHR(gGpu.device, info, nullptr, swapchain), "vkCreateSwapchainKHR");
+        DestroyImages();
+        vkDestroySwapchainKHR(gGpu.device, old, nullptr);
+        if (!made) { return false; };
+        extent = size;
+
+        u32 found;
+        vkGetSwapchainImagesKHR(gGpu.device, swapchain, found, nullptr);
+        array<VkImage> got;
+        got.set_size(cast<i32>(found));
+        vkGetSwapchainImagesKHR(gGpu.device, swapchain, found, got[0]);
+        iterate<i, one> got
+        {
+            SwapImage entry;
+            entry.image = one;
+            entry.view = gGpu.MakeView(one, format, VkImageAspectFlags.VK_IMAGE_ASPECT_COLOR_BIT, 1);
+            entry.drawn = MakeSemaphore();
+            images.append(entry);
+        };
+        stale = false;
+        return true;
+    };
+
+    void DestroyImages()
+    {
+        iterate<i, one&> images
+        {
+            vkDestroyImageView(gGpu.device, one.view, nullptr);
+            vkDestroySemaphore(gGpu.device, one.drawn, nullptr);
+        };
+        images.free();
+    };
+
+    VkSemaphore MakeSemaphore()
+    {
+        VkSemaphoreCreateInfo info;
+        VkSemaphore semaphore1;
+        VkOk(vkCreateSemaphore(gGpu.device, info, nullptr, semaphore1), "vkCreateSemaphore");
+        return semaphore1;
+    };
+};
+
+Frames gFrames;

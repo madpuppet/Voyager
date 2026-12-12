@@ -5,6 +5,8 @@ param([string]$Name = "*")
 $repo = Split-Path $PSScriptRoot
 $out = "$repo\build\tests"
 New-Item -ItemType Directory -Force $out | Out-Null
+& "$repo\tools\shaders.ps1"
+if ($LASTEXITCODE -ne 0) { exit 1 }
 function Get-Lines([string]$path) { ,([System.IO.File]::ReadAllText($path).Replace("`r", "") -split "`n") }
 $failed = 0
 $ran = 0

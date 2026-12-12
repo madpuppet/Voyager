@@ -283,3 +283,16 @@ array<u32> StringBytes(string &str)
     iterate<i, c> str { codes.append(cast<u32>(c)); };
     return codes;
 };
+
+// The text of a C string, which ends with a 0.
+extern u64 strlen(rawptr text);
+extern rawptr memcpy(rawptr dest, rawptr source, u64 size);                             // the C library's
+string StringFromC(rawptr text)
+{
+    string out;
+    if (!text.valid) { return out; };
+    u64 size = strlen(text);
+    out.set_size(cast<i32>(size));
+    if (size > 0) { rawptr to := out[0]; memcpy(to, text, size); };
+    return out;
+};

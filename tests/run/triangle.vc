@@ -1,0 +1,70 @@
+// The window and the GPU: draws a triangle in a hidden window, resizes it, and checks the pixels. The Vulkan validation
+// layer has to have nothing to say, if it's installed.
+import "../../examples/triangle/triangle_pipeline.vc";
+
+i32 gFailed;
+void check(string &what, bool ok) { if (!ok) { print("FAILED: {}\n", what); gFailed += 1; }; };
+
+// Whether the pixel at a fraction of the width and height is about this colour, in sRGB.
+bool is(Screenshot &shot, f32 x, f32 y, i32 r, i32 g, i32 b)
+{
+    i32 at = (cast<i32>(y * cast<f32>(shot.height)) * shot.width + cast<i32>(x * cast<f32>(shot.width))) * 4;
+    array<i32, 3> wanted = { r, g, b };
+    iterate<i, w> wanted { if (AbsI32(cast<i32>(shot.pixels[at + i]) - w) > 12) { return false; }; };
+    return true;
+};
+
+void draw(Triangle &triangle, string &name)
+{
+    Screenshot shot;
+    countup<i> 1..5                                              // so each swapchain image and both frames are used
+    {
+        gWindow.PollEvents();
+        if (!gFrames.Begin()) { check(name + " begin", false); return; };
+        gFrames.BeginPass({ 0.0, 0.0, 1.0, 1.0 });
+        triangle.Draw();
+        gFrames.EndPass();
+        if (i < 5) { gFrames.End(); } else { check(name + " capture", gFrames.EndAndCapture(shot)); };
+    };
+    if (shot.width == 0) { return; };
+    print("{} by {}\n", shot.width, shot.height);
+    check(name + " background", is(shot, 0.05, 0.05, 0, 0, 255) && is(shot, 0.95, 0.95, 0, 0, 255) && is(shot, 0.2, 0.3, 0, 0, 255));
+    check(name + " red near the top", is(shot, 0.5, 0.3, 243, 63, 63));
+    check(name + " grey in the middle", is(shot, 0.5, 0.5833, 156, 156, 156));
+    check(name + " green near the bottom right", is(shot, 0.7, 0.74, 39, 242, 85));
+};
+
+void test()
+{
+    gValidation = true;
+    gLogFilters = { "nothing" };                                 // the device's name differs
+    gSettings.SetInt("windowWidth", 400);
+    gSettings.SetInt("windowHeight", 300);
+    check("window", gWindow.Open("triangle test", true));
+    check("gpu", gGpu.Start());
+    check("frames", gFrames.Start());
+    Triangle triangle;
+    check("pipeline", triangle.Make());
+    draw(triangle, "first");
+    SDL_SetWindowSize(gWindow.window, 640, 200);
+    SDL_SyncWindow(gWindow.window);
+    draw(triangle, "resized");
+    gVSync = false;
+    draw(triangle, "without vsync");
+    gGpu.WaitIdle();
+    triangle.Destroy();
+    gFrames.Stop();
+    gGpu.Stop();
+    gWindow.Close();
+    gSettings.settings.free();
+    gLogFilters.free();
+    gLogger.early.free();
+};
+
+i32 main()
+{
+    i32 before = heapAllocations();
+    test();
+    print("{} validation problems, {} failed, {} leaked\n", gGpu.problems.load(), gFailed, heapAllocations() - before);
+    return gFailed;
+};
