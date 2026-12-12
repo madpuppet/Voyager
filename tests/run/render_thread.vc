@@ -1,0 +1,209 @@
+// Drawing on its own thread: what's handed over is what's drawn, the main thread can change views and release assets meanwhile,
+// and stopping and starting again. The Vulkan validation layer has to have nothing to say.
+import "assets/assets.vc";
+import "render/render_thread.vc";
+
+i32 gFailed;
+void check(string &what, bool ok) { if (!ok) { print("FAILED: {}\n", what); gFailed += 1; }; };
+
+struct UBO_Flat { vec4 color; };
+
+Screenshot gShot;
+Material &gFlat;
+View gView;
+DrawLists gLists;
+atomic<i32> gDrawn;
+atomic<i32> gWrongThread;
+atomic<i32> gSlow;                     // how long a task takes, in ms
+
+// The material whose task is drawing it, as a game's would be: handed over between Wait and Draw.
+Material &gMaking;
+Material &gDrawing;
+
+void Put(string &name, string &text) { check("write " + name, gFileManager.SaveFile("src:" + name, text)); };
+void WriteFiles()
+{
+    Put("flat.shader", "UBO_Flat Material;\nVS_IN Vertex_p3f_t2f_c4b\nVS_TO_FS vec4 tint\nFS_OUT vec4 outColor\nVERTEX_SHADER_CODE\nvoid main() { gl_Position = View.ortho * Model.model * vec4(pos, 1.0); tint = color; }\nFRAGMENT_SHADER_CODE\nvoid main() { outColor = tint * Material.color; }\n");
+    Put("flat.material", "renderpass: ui\n\tshader: flat\n\tubo: UBO_Flat\n\t\tcolor: 1, 1, 1, 1\n");
+    Put("green.material", "renderpass: ui\n\tshader: flat\n\tubo: UBO_Flat\n\t\tcolor: 0, 1, 0, 1\n");
+};
+
+bool Seen(i32 x, i32 y, u32 color)     // from the bottom left
+{
+    rawptr pixel := gShot.pixels[((gShot.height - 1 - y) * gShot.width + x) * 4];
+    array<u8, 4> &got := pixel;
+    return got[0] == cast<u8>(color & 255) && got[1] == cast<u8>((color >> 8) & 255) && got[2] == cast<u8>((color >> 16) & 255);
+};
+u32 Color(i32 n)                       // a different one each time, of parts that are all on or off
+{
+    u32 c = 0xFF000000;
+    if ((n & 1) != 0) { c |= 0xFF; };
+    if ((n & 2) != 0) { c |= 0xFF00; };
+    if ((n & 4) != 0) { c |= 0xFF0000; };
+    return c;
+};
+
+void AddTasks()
+{
+    gRenderScenes.SetView("ui", gView);
+    gRenderScenes.AddGraphicsTask("ui", [] ()
+    {
+        if (!IsOnThread(ThreadGUID.Render)) { gWrongThread.add(1); };
+        sleep_ms(gSlow.load());
+        gLists.Draw();
+        if (gDrawing.valid) { gDraw.UseMaterial(gDrawing); gDraw.AddQuad({ 0.0, 0.0, 10.0, 10.0 }, 0.0, 0xFFFFFFFF); };
+        gDrawn.add(1);
+    });
+    gRenderScenes.SetActiveScene("only");
+};
+
+void Fill(u32 color)
+{
+    gLists.Fill().UseMaterial(gFlat);
+    gLists.Fill().AddQuad({ 0.0, 0.0, 64.0, 64.0 }, 0.0, color);
+};
+
+void testHandOver()
+{
+    gView.orthoRect = { 0.0, 0.0, 64.0, 64.0 };
+    countup<i> 1..40
+    {
+        Fill(Color(i));                                          // while the frame before is drawn
+        gRenderThread.Wait();
+        gLists.Swap();
+        if (i % 5 != 0) { gRenderThread.Draw(); Fill(Color(i + 1)); gRenderThread.Wait(); gLists.Fill().Clear(); continue; };
+        check("captured", gRenderThread.DrawAndCapture(gShot));
+        check(string.format("frame {}", i), Seen(32, 32, Color(i)) && Seen(0, 63, Color(i)));
+    };
+    check("once each", gDrawn.exchange(0) == 40 && gWrongThread.load() == 0);
+};
+
+void testOverlap()                     // Draw doesn't wait, and the view it was given can change straight away
+{
+    gSlow.store(50);
+    gView.orthoRect = { 0.0, 0.0, 128.0, 128.0 };                // so the list is in the bottom left quarter
+    Fill(Color(1));
+    gRenderThread.Wait();
+    gLists.Swap();
+    gRenderThread.shot := gShot;
+    i64 from = timer_now();
+    gRenderThread.Draw();
+    gView.orthoRect = { 0.0, 0.0, 64.0, 64.0 };
+    Fill(Color(2));
+    check("it doesn't wait", SecondsSince(from) < 0.04 && gDrawn.load() == 0);
+    gRenderThread.Wait();
+    check("Wait does", SecondsSince(from) >= 0.05 && gDrawn.exchange(0) == 1);
+    gRenderThread.shot := nullptr;
+    check("the view from when it started", Seen(10, 10, Color(1)) && Seen(50, 50, Color(0)));
+    gSlow.store(0);
+    gLists.Swap();
+    check("the next", gRenderThread.DrawAndCapture(gShot) && Seen(50, 50, Color(2)));
+    gDrawn.store(0);
+};
+
+void testRelease()                     // of what's being drawn, and what's about to be
+{
+    gSlow.store(5);
+    countup<i> 1..30
+    {
+        gMaking := GetMaterial("green");
+        gAssets.Wait();
+        gRenderThread.Wait();
+        gAssets.Update();
+        gLists.Swap();
+        gDrawing := gMaking;
+        gRenderThread.Draw();
+        gLists.Fill().UseMaterial(gMaking);                      // this one is drawn in the frame after
+        gLists.Fill().AddQuad({ 20.0, 20.0, 10.0, 10.0 }, 0.0, 0xFFFFFFFF);
+        gAssets.Release(gMaking);
+        check("kept", gAssets.dropped.size() > 0);
+    };
+    gRenderThread.Wait();
+    gLists.Swap();
+    check("drawn after its release", gRenderThread.DrawAndCapture(gShot) && Seen(5, 5, 0xFF00FF00) && Seen(25, 25, 0xFF00FF00));
+    gDrawing := nullptr;
+    gRenderThread.Wait();
+    gLists.Swap();
+    gLists.Swap();                                               // empties both
+    gLists.Fill().Clear();
+    countup<i> 1..4 { gRenderThread.Draw(); gRenderThread.Wait(); };
+    check("freed in the end", gAssets.dropped.size() == 0 && gAssets.oldDropped.size() == 0);
+    gSlow.store(0);
+};
+
+void testStop()
+{
+    gRenderThread.Stop();
+    gRenderThread.Stop();                                        // does nothing
+    Material &green := GetMaterial("green");
+    gAssets.Wait();
+    i32 before = gAssets.assets.size();
+    gAssets.Release(green);
+    check("freed at once without the thread", gAssets.assets.size() < before && gAssets.dropped.size() == 0);
+    gDrawn.store(0);
+    gRenderThread.Start();
+    gRenderThread.Draw();                                        // and Stop waits for it
+    gRenderThread.Stop();
+    check("started again", gDrawn.load() == 1);
+};
+
+void test()
+{
+    RegisterMainThread();
+    gValidation = true;
+    gVSync = false;
+    gLogFilters = { "nothing" };                                 // the device's name differs
+    gSettings.SetInt("windowWidth", 64);
+    gSettings.SetInt("windowHeight", 64);
+    check("window", gWindow.Open("render thread test", true) && gGpu.Start() && gFrames.Start());
+    gFileManager.MountFolder("src", "build/test_thread/src", 1);
+    gFileManager.MountFolder("data", "build/test_thread/data", 0);
+    gAssets.Start();
+    WriteFiles();
+    check("scene", gRenderScenes.LoadText("pass: ui\n\tcolorAttachment: swapChainColor\n\t\tclear: 0 0 0 1\nscene: only\n\tpass: ui\n", "scene"));
+    gFlat := GetMaterial("flat");
+    gAssets.Wait();
+    AddTasks();
+    gRenderThread.Start();
+    testHandOver();
+    testOverlap();
+    testRelease();
+    testStop();
+    gLists.Free();
+    gAssets.Release(gFlat);
+    gRenderScenes.Stop();
+    check("all gone", gAssets.assets.size() == 0);
+    gAssets.Stop();
+    gFileManager.UnmountAll();
+    gFrames.Stop();
+    gGpu.Stop();
+    gWindow.Close();
+    gShot.pixels.free();
+    gSettings.settings.free();
+    gLogFilters.free();
+    gLogger.early.free();
+};
+
+void EmptyFolder(string &folder)
+{
+    PlatformMakeFolder(folder);
+    dir d;
+    dir_open(folder, d);
+    string entry;
+    dir_entry_type type;
+    array<string> found;
+    while (dir_getnext(d, entry, type) == file_error_code.Success) { if (type == dir_entry_type.File) { found.append(folder + "/" + entry); }; };
+    dir_close(d);
+    iterate<i, path&> found { file_erase(path); };
+};
+
+i32 main()
+{
+    PlatformMakeFolder("build/test_thread");
+    EmptyFolder("build/test_thread/src");
+    EmptyFolder("build/test_thread/data");
+    i32 before = heapAllocations();
+    test();
+    print("{} validation problems, {} failed, {} leaked\n", gGpu.problems.load(), gFailed, heapAllocations() - before);
+    return gFailed;
+};

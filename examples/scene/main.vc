@@ -12,7 +12,7 @@ import "core/time.vc";
 import "debug/console.vc";
 import "debug/profiler.vc";
 import "maths/random.vc";
-import "render/render_scene.vc";
+import "render/render_thread.vc";
 
 string gGameFolder = "../TrainDefense2";
 i32 gBeeCount = 1000;
@@ -31,8 +31,10 @@ struct Scene1                          // everything the tasks share
     Material &white;
     Font &font;
     array<Bee> bees;
-    DrawList beeList;                  // filled by workers while the rest of the frame is set up
-    DrawList particleList;
+    DrawLists beeLists;                // filled by workers while the rest of the frame is set up
+    DrawLists particleLists;
+    DrawLists uiLists;
+    DrawLists overlay;                 // the profiler and console
     f32 time;
     f32 frameTime;
 };
@@ -56,14 +58,14 @@ void Start()
     gScene.particleView.nearPlane = 1.0;
 
     gRenderScenes.SetView("particles_to_texture", gScene.particleView);
-    gRenderScenes.AddGraphicsTask("particles_to_texture", [] () { gScene.particleList.Draw(); });
+    gRenderScenes.AddGraphicsTask("particles_to_texture", [] () { gScene.particleLists.Draw(); });
     gRenderScenes.SetView("main", gScene.camera);
-    gRenderScenes.AddGraphicsTask("main", [] () { DrawRoom(); gScene.beeList.Draw(); });
+    gRenderScenes.AddGraphicsTask("main", [] () { DrawRoom(); gScene.beeLists.Draw(); });
     gRenderScenes.AddGraphicsTask("tonemap", [] () { if (gScene.tonemap.Bind(gDrawPass)) { gFrames.Draw(0, 3); }; });
     gRenderScenes.SetView("ui", gScene.camera);
-    gRenderScenes.AddGraphicsTask("ui", [] () { DrawUI(); });
+    gRenderScenes.AddGraphicsTask("ui", [] () { gScene.uiLists.Draw(); });
     gRenderScenes.SetView("_systemui", gScene.camera);
-    gRenderScenes.AddGraphicsTask("_systemui", [] () { gProfiler.Draw(gDraw, gScene.camera.orthoRect); gConsole.Draw(gDraw, gScene.camera.orthoRect); });
+    gRenderScenes.AddGraphicsTask("_systemui", [] () { gScene.overlay.Draw(); });
     gRenderScenes.SetActiveScene("standard");
 };
 
@@ -77,32 +79,32 @@ void DrawRoom()
     gScene.room.Draw(gDrawPass);
 };
 
-void DrawUI()
+void FillUI()                          // on the main thread, for the ui pass to draw
 {
+    DrawList &list := gScene.uiLists.Fill();
     rect all = gScene.camera.orthoRect;
     vec4 color = { 0.7, 0.6, 0.5, 1.0 };
     Alignment align = cast<Alignment>(cast<i32>(gScene.time * 0.5) % 9);
     f32 size = 64.0 + sinf(gScene.time) * 32.0;
     rect area = { 100.0, all.h - 400.0, all.w - 200.0, 300.0 };
-    gDraw.UseMaterial(gScene.white);
-    gDraw.AddOutline(area, 0.0, 0x40FFFFFF);
-    gScene.font.DrawText(gDraw, "Train Defense", area, 0.0, align, size, color, 6.0, TextFlags.ScaleToFit);
+    list.UseMaterial(gScene.white);
+    list.AddOutline(area, 0.0, 0x40FFFFFF);
+    gScene.font.DrawText(list, "Train Defense", area, 0.0, align, size, color, 6.0, TextFlags.ScaleToFit);
 
     color = { 1.0, 1.0, 1.0, 1.0 };
-    string text = string.format("{} bees, {} particles", gScene.bees.size(), gScene.particleList.vertices.size() / 6);
+    string text = string.format("{} bees, {} particles", gScene.bees.size(), 5000);
     f32 wide = gScene.font.CalcWidth(text, 32.0) + 40.0;
     rect strip = { all.w - wide - 20.0, all.h - 70.0, wide, 50.0 };
-    gDraw.UseMaterial(gScene.white);
-    gDraw.AddQuad(strip, 0.0, 0x80402000);
-    gScene.font.DrawText(gDraw, text, strip, 0.0, Alignment.Center, 32.0, color, -3.0, TextFlags.None);
+    list.UseMaterial(gScene.white);
+    list.AddQuad(strip, 0.0, 0x80402000);
+    gScene.font.DrawText(list, text, strip, 0.0, Alignment.Center, 32.0, color, -3.0, TextFlags.None);
 };
 
 void MoveBees(f32 step)
 {
     while (gScene.bees.size() > MaxI32(gBeeCount, 0)) { gScene.bees.remove(gScene.bees.size() - 1); };
     while (gScene.bees.size() < gBeeCount) { gScene.bees.append({ RandomVec(1.0), RandomVec(0.2) }); };
-    DrawList &list := gScene.beeList;
-    list.Clear();
+    DrawList &list := gScene.beeLists.Fill();
     list.UseMaterial(gScene.beeMaterial);
     list.StartPrimitive(PrimType.TriangleList);
     vec4 x = gScene.camera.camera.rows[0] * 0.07;                // they face the camera
@@ -127,8 +129,7 @@ void MoveBees(f32 step)
 
 void MoveParticles()
 {
-    DrawList &list := gScene.particleList;
-    list.Clear();
+    DrawList &list := gScene.particleLists.Fill();
     list.UseMaterial(gScene.particleMaterial);
     list.StartPrimitive(PrimType.TriangleList);
     vec3 right = { 0.1, 0.0, 0.0 };
@@ -179,6 +180,7 @@ i32 main(array<string> &args)
     gProfiler.Start("white_ortho", "hack");
     gConsole.Start("white_ortho", "hack");
 
+    gRenderThread.Start();
     WorkerFarm &farm := new WorkerFarm;
     farm.Start(ThreadGUID.Tasks, "tasks", 2);
     i64 last = timer_now();
@@ -197,26 +199,30 @@ i32 main(array<string> &args)
         };
         mouse = gWindow.mouse;
         if (SecondsSince(checked) >= 1.0) { gAssets.Refresh(); checked = timer_now(); };
-        gAssets.Update();
         gConsole.Update(gScene.frameTime);
         MoveCamera();
         farm.AddTask([] () { gProfiler.Begin("bees"); MoveBees(gScene.frameTime); gProfiler.End(); }, false);
         farm.AddTask([] () { gProfiler.Begin("particles"); MoveParticles(); gProfiler.End(); }, false);
-        gProfiler.Begin("wait for the GPU");
-        bool drawing = gFrames.Begin();
+        gProfiler.Begin("ui");
+        FillUI();
+        gProfiler.Draw(gScene.overlay.Fill(), gScene.camera.orthoRect);
+        gConsole.Draw(gScene.overlay.Fill(), gScene.camera.orthoRect);
         gProfiler.End();
         gProfiler.Begin("wait for tasks");
         farm.Wait();
         gProfiler.End();
-        if (!drawing) { sleep_ms(10); continue; };
-        gProfiler.Begin("draw");
-        gRenderScenes.Draw();
+        gProfiler.Begin("wait for drawing");
+        gRenderThread.Wait();                                    // from here to Draw, nothing else is running
         gProfiler.End();
-        gProfiler.Begin("show");
-        gFrames.End();
-        gProfiler.End();
+        gAssets.Update();
+        gScene.beeLists.Swap();
+        gScene.particleLists.Swap();
+        gScene.uiLists.Swap();
+        gScene.overlay.Swap();
+        gRenderThread.Draw();
     };
 
+    gRenderThread.Stop();
     farm.Stop();
     delete farm;
     gConsole.Stop();

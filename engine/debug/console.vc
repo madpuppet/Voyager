@@ -4,7 +4,7 @@
 //     gConsole.Start("white_ortho", "hack");               // once gWindow, gAssets and gRenderScenes have loaded
 //     gConsole.AddCommand("give", "give=coins: coins to spend", [] (string &param) { gCoins += StringToI32(param); });
 //     ... gConsole.Update(step);                                // once a frame
-//     ... gConsole.Draw(gDraw, view.orthoRect);                 // last in the last pass
+//     ... gConsole.Draw(gDraw, view.orthoRect);                 // last in the last pass, or fill a list for it on the main thread
 //     gConsole.Stop();                                          // before gAssets.Stop and gWindow.Close
 //
 // "name=value" runs a command or sets a command-line variable, and "name" on its own runs a command, turns a bool on, or shows

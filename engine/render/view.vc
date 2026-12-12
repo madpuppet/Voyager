@@ -1,5 +1,5 @@
 // Where a pass is seen from (Vahl's View). +y is up, +z goes into the screen, and the front of a triangle is clockwise.
-// Passes can share one. Change it on the drawing thread, before gRenderScenes.Draw.
+// Passes can share one. gRenderScenes copies it when a frame starts, so changes are for the next one.
 import "gfx/uniforms.vc";
 
 struct View

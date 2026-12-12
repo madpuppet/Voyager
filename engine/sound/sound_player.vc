@@ -206,7 +206,7 @@ struct SoundPlayer
         lock (gSoundAccess) { iterate<i, m&> mixers { if (StringSame(m.name, mixer)) { UseReverb(m, -1); }; }; };
     };
 
-    // What's playing, as a table going down from the top of `area`. For the drawing thread.
+    // What's playing, as a table going down from the top of `area`.
     void DrawTable(DrawList &draw, Font &font, rect area)
     {
         array<SoundPlaying> now;

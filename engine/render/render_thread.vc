@@ -1,0 +1,124 @@
+// Draws each frame on a thread of its own, while the main thread works on the next one (Vahl's RenderThread).
+//
+//     gRenderThread.Start();                                    // last, once everything that draws has loaded
+//     while (!gWindow.PollEvents())
+//     {
+//         MoveThings();                                         // the frame before this one is being drawn meanwhile
+//         hud.Draw(gHudLists.Fill());
+//
+//         gRenderThread.Wait();                                 // until it has been. From here to Draw, nothing else is running
+//         gAssets.Update();
+//         gHudLists.Swap();                                     // hand over what's to be drawn
+//         gShown = gPlayer;
+//         gRenderThread.Draw();                                 // gRenderScenes' active scene. It doesn't wait
+//     };
+//     gRenderThread.Stop();                                     // before anything that draws
+//
+// gRenderScenes' tasks run on this thread, so they can only use what doesn't change between Draw and Wait: copies made between
+// Wait and Draw, as above, or what only the tasks themselves change. The views given to gRenderScenes are copied for you, and
+// assets can be got, used and released on either thread. gDraw, gFrames, gBindings and a material's Uniforms are for the tasks.
+//
+// What's seen is a frame later than without the thread, which is the price of doing both at once. A program that doesn't need it
+// can still call gFrames.Begin, gRenderScenes.Draw and gFrames.End itself.
+import "core/threads.vc";
+import "render_scene.vc";
+
+// Two lists: one to fill, on any thread, while the other is drawn (Vahl's DefDynamicRenderer).
+struct DrawLists
+{
+    array<DrawList, 2> lists;
+    i32 filling;
+
+    DrawList &Fill() { return lists[filling]; };                 // empty after each Swap
+    void Swap() { filling = 1 - filling; lists[filling].Clear(); };              // between gRenderThread's Wait and Draw
+    void Draw() { lists[1 - filling].Draw(); };                  // in a task
+    void Free() { iterate<i, list&> lists { list.Free(); }; };
+};
+
+struct RenderWorker { thread run; };                             // as a global can't hold a thread
+
+struct RenderThread
+{
+    RenderWorker &worker;
+    semaphore start;
+    semaphore finished;
+    bool drawing;                      // between Draw and Wait
+    bool stopping;
+    bool captured;
+    Screenshot &shot;
+
+    void Start()
+    {
+        stopping = false;
+        worker := new RenderWorker;
+        gAssets.DropLater(true);
+        StartThread(worker.run, cast<i32>(ThreadGUID.Render), "render", [] () { gRenderThread.Work(); });
+    };
+
+    void Stop()
+    {
+        if (!worker.valid) { return; };
+        Wait();
+        stopping = true;
+        start.signal();
+        worker.run.join();
+        delete worker;
+        worker := nullptr;
+        gAssets.DropLater(false);
+    };
+
+    void Wait()                        // not from a task
+    {
+        if (!drawing) { return; };
+        finished.wait();
+        drawing = false;
+        gAssets.DropOld();
+    };
+
+    void Draw()
+    {
+        Wait();
+        gRenderScenes.CopyViews();
+        drawing = true;
+        start.signal();
+    };
+
+    // The same, but waits for it and keeps the picture. False if there was nothing to draw on.
+    bool DrawAndCapture(Screenshot &into)
+    {
+        Wait();
+        shot := into;
+        Draw();
+        Wait();
+        shot := nullptr;
+        return captured;
+    };
+
+    // ------------------------------------------------------------------ the thread
+
+    void Work()
+    {
+        while (true)
+        {
+            start.wait();
+            if (stopping) { return; };
+            gProfiler.Begin("wait for the GPU");
+            bool begun = gFrames.Begin();
+            gProfiler.End();
+            captured = false;
+            if (begun)
+            {
+                gProfiler.Begin("draw");
+                gRenderScenes.DrawSeen();
+                gProfiler.End();
+                gProfiler.Begin("show");
+                if (shot.valid) { captured = gFrames.EndAndCapture(shot); } else { gFrames.End(); };
+                gProfiler.End();
+            }
+            else { sleep_ms(10); };                              // the window is minimised, so there's no hurry
+            finished.signal();
+        };
+    };
+};
+
+RenderThread gRenderThread;

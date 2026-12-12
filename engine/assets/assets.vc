@@ -24,7 +24,7 @@ import "ui.vc";
 
 enum AssetState { Loading, Loaded, Failed };
 
-// What a kind of asset does. Update calls TakeOver on the drawing thread, and the rest can be called on any.
+// What a kind of asset does. Update calls TakeOver while nothing is drawing, and the rest can be called on any.
 interface Asset
 {
     AssetInfo &Info();
@@ -80,6 +80,9 @@ struct Assets
     hashtable<Asset> assets;           // by AssetKey
     WorkerFarm &farm;
     array<Asset> reloaded;             // for Update
+    bool dropLater;                    // gRenderThread is running
+    array<Asset> dropped;              // released since DropOld
+    array<Asset> oldDropped;           // and before that
     atomic_flag refreshing;
     bool stopping;
 
@@ -91,7 +94,7 @@ struct Assets
         kinds = { TextureKind(), ShaderKind(), MaterialKind(), MeshKind(), FontKind(), SoundKind(), ShadFileKind(), UIAssetKind() };
     };
 
-    // On the drawing thread, before gFrames.Stop. Frees every asset, whether or not it's been released.
+    // On the main thread, before gFrames.Stop. Frees every asset, whether or not it's been released.
     void Stop()
     {
         Wait();
@@ -99,7 +102,11 @@ struct Assets
         delete farm;
         stopping = true;                                         // so Release leaves them to this
         iterate<i, asset> reloaded { asset.Free(); delete asset; };
+        iterate<i, asset> oldDropped { asset.Free(); delete asset; };
+        iterate<i, asset> dropped { asset.Free(); delete asset; };
         iterate<i, asset> assets { asset.Free(); delete asset; };
+        oldDropped.free();
+        dropped.free();
         reloaded.free();
         assets.free();
         kinds.free();
@@ -177,6 +184,20 @@ struct Assets
         };
     };
 
+    // For gRenderThread. While it runs, assets that nobody wants any more are only freed once it has drawn the frame that's
+    // being made as well as the one it's drawing, as either can still use them.
+    void DropLater(bool later)
+    {
+        dropLater = later;
+        if (!later) { DropOld(); DropOld(); };
+    };
+    void DropOld()
+    {
+        array<Asset> ready;
+        lock (access) { ready = oldDropped; oldDropped = dropped; dropped.clear(); };
+        iterate<i, asset> ready { asset.Free(); delete asset; };
+    };
+
     // ------------------------------------------------------------------ reloading
 
     // Looks for source files that have changed since they were loaded, in the background, and loads them again. Call it about
@@ -188,7 +209,7 @@ struct Assets
         farm.AddTask([me] () { Assets &all := me; all.CheckFiles(); all.refreshing.clear(); }, false);
     };
 
-    // Puts reloaded assets in place. On the drawing thread, between frames. If one didn't load, the old one stays.
+    // Puts reloaded assets in place. On the main thread, between frames (after gRenderThread.Wait). If one didn't load, the old one stays.
     void Update()
     {
         array<Asset> ready;
@@ -254,6 +275,7 @@ struct Assets
         AssetInfo &info := asset.Info();
         if (info.references > 0 || info.reloading || info.state.load() == cast<i32>(AssetState.Loading)) { return; };
         assets.remove(AssetKey(info.kind, info.name));
+        if (dropLater) { dropped.append(asset); return; };
         asset.Free();
         delete asset;
     };

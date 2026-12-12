@@ -2,7 +2,7 @@
 //
 //     gGpuTimers.Begin("shadows"); ... gGpuTimers.End();
 //
-// They can be inside each other. `times` is for the last frame that has been measured, which is two behind.
+// They can be inside each other. Times() is for the last frame that has been measured, which is two behind.
 import "gpu.vc";
 
 struct GpuTime
@@ -19,12 +19,15 @@ struct GpuTimerFrame { VkQueryPool pool; i32 used; array<GpuTime> times; };
 
 struct GpuTimers
 {
+    mutex access;                      // of times
     array<GpuTime> times;
     array<GpuTimerFrame, 2> frames;
     i32 index;
     VkCommandBuffer commands;
     array<i32> open;                   // in the frame's times
     u64 mask;                          // the bits that count in a timestamp: none if the device has no timers
+
+    array<GpuTime> Times() { lock (access) { return times; }; };                // on any thread
 
     bool Start()                       // gFrames calls these
     {
@@ -74,7 +77,7 @@ struct GpuTimers
                     t.ms = cast<f64>(took) * tickMs;
                     t.start = cast<f64>((ticks[t.first] - ticks[0]) & mask) * tickMs;
                 };
-                times = f.times;
+                lock (access) { times = f.times; };
             };
         };
         f.times.clear();

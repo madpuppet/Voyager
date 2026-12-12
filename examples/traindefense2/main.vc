@@ -17,7 +17,7 @@ import "core/time.vc";
 import "debug/console.vc";
 import "debug/profiler.vc";
 import "maths/random.vc";
-import "render/render_scene.vc";
+import "render/render_thread.vc";
 import "sound/sound_player.vc";
 import "terrain.vc";
 
@@ -32,6 +32,8 @@ i32 kTiles = 300;
 
 struct Bee { vec3 pos; vec3 vel; };
 struct Tile { Texture &texture; };
+
+struct Seen { vec3 cameraPos; vec3 ahead; bool extras; };
 
 struct Application
 {
@@ -50,8 +52,11 @@ struct Application
     Font &font;
     UI &hud;
     array<Bee> bees;
-    DrawList beeList;                  // filled by workers while the rest of the frame is set up
-    DrawList particleList;
+    DrawLists beeLists;                // filled by workers while the rest of the frame is set up
+    DrawLists particleLists;
+    DrawLists hudLists;
+    DrawLists overlay;                 // the profiler and console
+    Seen seen;                         // what the frame being drawn needs of all this
     array<UBO_Model> rooms;
 
     f32 step;                          // seconds since the last frame
@@ -100,8 +105,10 @@ struct Application
     {
         iterate<i, tile&> tiles { gAssets.Release(tile.texture); };
         tiles.free();
-        beeList.Free();
-        particleList.Free();
+        beeLists.Free();
+        particleLists.Free();
+        hudLists.Free();
+        overlay.Free();
     };
 
     void Update()
@@ -199,7 +206,7 @@ struct Application
 
     void MoveBees()
     {
-        beeList.Clear();
+        DrawList &beeList := beeLists.Fill();
         beeList.UseMaterial(beeMaterial);
         beeList.StartPrimitive(PrimType.TriangleList);
         vec3 right = view.camera.rows[0].xyz() * 0.1;            // they face the camera
@@ -222,7 +229,7 @@ struct Application
 
     void MoveParticles()
     {
-        particleList.Clear();
+        DrawList &particleList := particleLists.Fill();
         particleList.UseMaterial(particleMaterial);
         particleList.StartPrimitive(PrimType.TriangleList);
         vec3 right = { 0.1, 0.0, 0.0 };
@@ -241,15 +248,35 @@ struct Application
         particleList.EndPrimitive();
     };
 
-    // ------------------------------------------------------------------ drawing
+    void FillHud()                     // on the main thread, as the hud moves there
+    {
+        DrawList &list := hudLists.Fill();
+        hud.Draw(list);
+        hud.DrawAnim(list, "on", 1, white, { 200.0, 200.0, 800.0, 800.0 });
+        list.UseMaterial(white);
+        list.AddQuad({ 0.0, 520.0, 2000.0, 1.0 }, 0.0, 0xFF80FFFF);
+        Alignment align = cast<Alignment>(cast<i32>(time * 0.5) % 9);
+        font.DrawText(list, "Train Defense", { 100.0, 300.0, 1000.0, 300.0 }, 0.0, align, 64.0 + sinf(time) * 32.0, { 0.7, 0.6, 0.5, 1.0 }, 6.0, TextFlags.ScaleToFit);
+    };
+
+    void HandOver()                    // between gRenderThread's Wait and Draw
+    {
+        seen = { cameraPos, view.camera.rows[2].xyz(), gShowExtras };
+        beeLists.Swap();
+        particleLists.Swap();
+        hudLists.Swap();
+        overlay.Swap();
+    };
+
+    // ------------------------------------------------------------------ drawing, on its own thread: only what HandOver gave it
 
     void DrawMain()
     {
-        if (gShowExtras)
+        if (seen.extras)
         {
             Material &own;
             if (roomMaterial.valid) { room.DrawInstances(gDrawPass, rooms, roomMaterial); } else { room.DrawInstances(gDrawPass, rooms, own); };
-            beeList.Draw();
+            beeLists.Draw();
         };
         gProfiler.BeginGpu("terrain");
         gTerrain.Draw(gDrawPass);
@@ -258,14 +285,8 @@ struct Application
 
     void DrawUI()
     {
-        gTerrain.DrawTree(gDraw, cameraPos, view.camera.rows[2].xyz());
-        if (!gShowExtras) { return; };
-        hud.Draw(gDraw);
-        hud.DrawAnim(gDraw, "on", 1, white, { 200.0, 200.0, 800.0, 800.0 });
-        gDraw.UseMaterial(white);
-        gDraw.AddQuad({ 0.0, 520.0, 2000.0, 1.0 }, 0.0, 0xFF80FFFF);
-        Alignment align = cast<Alignment>(cast<i32>(time * 0.5) % 9);
-        font.DrawText(gDraw, "Train Defense", { 100.0, 300.0, 1000.0, 300.0 }, 0.0, align, 64.0 + sinf(time) * 32.0, { 0.7, 0.6, 0.5, 1.0 }, 6.0, TextFlags.ScaleToFit);
+        gTerrain.DrawTree(gDraw, seen.cameraPos, seen.ahead);
+        hudLists.Draw();
     };
 };
 
@@ -277,15 +298,15 @@ vec3 RandomVec(f32 size) { vec3 v; v.x = RandomF32(gSeed, -size, size); v.y = Ra
 void AddTasks()
 {
     gRenderScenes.SetView("particles_to_texture", gApp.targetView);
-    gRenderScenes.AddGraphicsTask("particles_to_texture", [] () { if (gShowExtras) { gApp.particleList.Draw(); }; });
+    gRenderScenes.AddGraphicsTask("particles_to_texture", [] () { gApp.particleLists.Draw(); });
     gRenderScenes.SetView("main", gApp.view);
-    gRenderScenes.AddComputeTask("main", [] () { gProfiler.Begin("terrain"); gTerrain.Update(gApp.cameraPos); gProfiler.End(); });
+    gRenderScenes.AddComputeTask("main", [] () { gProfiler.Begin("terrain"); gTerrain.Update(gApp.seen.cameraPos); gProfiler.End(); });
     gRenderScenes.AddGraphicsTask("main", [] () { gApp.DrawMain(); });
     gRenderScenes.AddGraphicsTask("tonemap", [] () { if (gApp.tonemap.Bind(gDrawPass)) { gFrames.Draw(0, 3); }; });
     gRenderScenes.SetView("ui", gApp.view);
     gRenderScenes.AddGraphicsTask("ui", [] () { gApp.DrawUI(); });
     gRenderScenes.SetView("_systemui", gApp.view);
-    gRenderScenes.AddGraphicsTask("_systemui", [] () { gProfiler.Draw(gDraw, gApp.view.orthoRect); gConsole.Draw(gDraw, gApp.view.orthoRect); });
+    gRenderScenes.AddGraphicsTask("_systemui", [] () { gApp.overlay.Draw(); });
     gRenderScenes.SetActiveScene("standard");
 };
 
@@ -320,6 +341,7 @@ i32 main(array<string> &args)
     gConsole.Start("white_ortho", "hack");
     gWindow.AddKeyboardCallback([] (Key key, KeyMod mod) { if (key != Key.T) { return false; }; gApp.StartTrain(); return true; });
 
+    gRenderThread.Start();
     WorkerFarm &farm := new WorkerFarm;
     farm.Start(ThreadGUID.Tasks, "tasks", 2);
     i64 checked = timer_now();
@@ -328,29 +350,28 @@ i32 main(array<string> &args)
         gProfiler.Frame();
         gFrameTimer.Update();
         if (SecondsSince(checked) >= 1.0) { gAssets.Refresh(); checked = timer_now(); };
-        gAssets.Update();
         gConsole.Update(cast<f32>(gFrameTimer.delta));
         gProfiler.Begin("update");
         gApp.Update();
-        gProfiler.End();
         if (gShowExtras)
         {
             farm.AddTask([] () { gProfiler.Begin("bees"); gApp.MoveBees(); gProfiler.End(); }, false);
             farm.AddTask([] () { gProfiler.Begin("particles"); gApp.MoveParticles(); gProfiler.End(); }, false);
+            gApp.FillHud();
         };
-        gProfiler.Begin("wait for the GPU");
-        bool drawing = gFrames.Begin();
-        gProfiler.End();
+        gProfiler.Draw(gApp.overlay.Fill(), gApp.view.orthoRect);
+        gConsole.Draw(gApp.overlay.Fill(), gApp.view.orthoRect);
         farm.Wait();
-        if (!drawing) { sleep_ms(10); continue; };
-        gProfiler.Begin("draw");
-        gRenderScenes.Draw();
         gProfiler.End();
-        gProfiler.Begin("show");
-        gFrames.End();
+        gProfiler.Begin("wait for drawing");
+        gRenderThread.Wait();
         gProfiler.End();
+        gAssets.Update();
+        gApp.HandOver();
+        gRenderThread.Draw();
     };
 
+    gRenderThread.Stop();
     farm.Stop();
     delete farm;
     gApp.Stop();

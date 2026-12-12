@@ -20,7 +20,7 @@ powershell -ExecutionPolicy Bypass -File tests\run_tests.ps1
 
 The tests build and run each `tests\run\*.vc` optimised and with `--debug`. The `_vahl` tests compare with the output of
 Vahl's and TrainDefense2's own C++ code (the maths and the land bit for bit); `tests\vahl\make_reference.ps1` remakes that
-output. The `triangle`, `quad`, `assets`, `render_scene`, `ui` and `terrain` tests draw in a hidden window and check the
+output. The `triangle`, `quad`, `assets`, `render_scene`, `render_thread`, `ui` and `terrain` tests draw in a hidden window and check the
 pixels, so they need a graphics card with Vulkan 1.3.
 
 ## Layout
@@ -79,6 +79,7 @@ pixels, so they need a graphics card with Vulkan 1.3.
 | `engine/assets/sounds.vc`, `shad_files.vc` | `Sound`, `ShadBin` |
 | `engine/sound/sound_player.vc` | `SoundManager` |
 | `engine/render/render_scene.vc` | `RenderSceneManager`, and `renderscene.py` |
+| `engine/render/render_thread.vc` | `RenderThread`, and the double buffer in `DefDynamicRenderer` |
 | `engine/render/view.vc` | `View` |
 | `engine/render/draw.vc` | `ImmDynamicRenderer` and `DefDynamicRenderer` |
 | `engine/debug/console.vc` | `Console` |
@@ -120,6 +121,31 @@ if (gFrames.Begin()) { gRenderScenes.Draw(); gFrames.End(); };
 * A font's characters can be on several pages. Vahl drew them all with the first page's material.
 * `show.font` is the global `gShowFontBorders`, for a program to put on its command line.
 * Left out: the `assetserver` scene, and `BFRF_WordWrap`, which did nothing.
+
+### Coming from Vahl's render thread
+
+```c
+gRenderThread.Start();
+while (!gWindow.PollEvents())
+{
+    MoveThings();                                               // while the frame before this one is drawn
+    hud.Draw(gHudLists.Fill());
+    gRenderThread.Wait();
+    gAssets.Update();                                           // nothing else is running here
+    gHudLists.Swap();
+    gShown = gPlayer;
+    gRenderThread.Draw();                                       // the active scene. It doesn't wait
+};
+gRenderThread.Stop();
+```
+
+* A program can have it or not. `examples/scene` and `examples/traindefense2` do, and `examples/ui` draws on the main thread.
+* Everything is handed over in one place, between `Wait` and `Draw`. In Vahl the two threads shared things like the camera, which
+  could change halfway through a frame.
+* `gRenderScenes` copies its views as a frame starts. Anything else that its tasks need is for the program to copy.
+* `DrawLists` is a pair of `DrawList`s: one is filled on any thread while the other is drawn.
+* An asset that's released isn't freed until the frames that could still use it have been drawn.
+* What's on the screen is a frame behind what it would be without the thread, as it was in Vahl.
 
 ### Coming from Vahl's console and profiler
 
@@ -266,7 +292,7 @@ the pixel, from where the camera starts.
 * A pipeline's vertex inputs come from its vertex struct by reflection, so a new vertex format is only a struct.
 * `SamplerWrap_MirrorRepeat` and `MirrorClamp` did each other's job in Vahl.
 * Vahl had arrays of 3D and cube textures too, which nothing put anything in. They're left out until something needs them.
-* Still to come: drawing on a thread of its own.
+* `gFrames` draws on whichever one thread calls it. `gRenderThread` is a thread for it: see below.
 
 ### Coming from Vahl's core
 

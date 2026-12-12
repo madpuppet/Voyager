@@ -11,6 +11,7 @@
 //
 // A program can have lists of its own, filled on any thread, such as particles in a task. Then in the pass they're for:
 //     particles.Draw();
+// With gRenderThread, use a DrawLists, so that one can be filled while another is drawn.
 // They keep what's in them, to draw again, until Clear. The materials have to stay until then.
 import "assets/materials.vc";
 import "gfx/frames.vc";

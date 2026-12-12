@@ -23,6 +23,8 @@
 //     gRenderScenes.SetActiveScene("standard");
 //     ... if (gFrames.Begin()) { gRenderScenes.Draw(); gFrames.End(); };
 //     gRenderScenes.Stop();                                            // before gAssets.Stop
+//
+// render_thread.vc can do the drawing on a thread of its own.
 import "assets/assets.vc";
 import "core/shad.vc";
 import "core/threads.vc";
@@ -49,6 +51,7 @@ struct ScenePass
     i32 depth = -1;
     PassSettings settings;
     View &view;
+    View seen;                         // a copy of it, for the frame being drawn
 };
 
 struct Scene { string name; array<i32> passes; };                // in gRenderScenes.passes
@@ -132,7 +135,12 @@ struct RenderScenes
         return false;
     };
 
-    void Draw()                        // the active scene, between gFrames.Begin and End. Without one, the window is black
+    // The active scene, between gFrames.Begin and End. Without one, the window is black.
+    void Draw() { CopyViews(); DrawSeen(); };
+
+    // The two halves of that, for gRenderThread: once the copies are made, the views can change while it draws.
+    void CopyViews() { iterate<i, p&> passes { if (p.view.valid) { p.seen = p.view; }; }; };
+    void DrawSeen()
     {
         i32 width = cast<i32>(gFrames.extent.width);
         i32 height = cast<i32>(gFrames.extent.height);
@@ -163,7 +171,7 @@ struct RenderScenes
         View pixels;
         pixels.orthoRect = { 0.0, 0.0, w, h };
         View &view := pixels;
-        if (pass.view.valid) { view := pass.view; };
+        if (pass.view.valid) { view := pass.seen; };
         UBO_View seen = view.Uniforms(w / h);
         pointer p := seen;
         gProfiler.BeginGpu(pass.name);
