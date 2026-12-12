@@ -1,0 +1,376 @@
+// Vahl's .material files: how to draw in each pass (shader, blending, depth), and the numbers and textures for the shader.
+//
+//     renderpass: ui, _systemui
+//         shader: standard_ortho
+//         blend: blend                        opaque, alpha, blend, additive or subtractive
+//         cull: none                          none, front or back
+//         zread: false
+//         zwrite: false
+//         ubo: UBO_Material                   the shader's uniforms, by their names in the struct
+//             blendColor: 1, 1, 1, 1
+//             tex: grass, flower              up to four textures
+//             tex[1]: rocks                   for arrays
+//             smp: lllrrn                     a sampler for each texture: see ReadSampler
+//
+// "copy: <pass>" starts with what an earlier pass has. "compute" instead of a renderpass is for a compute shader.
+import "assets.vc";
+import "core/shad.vc";
+import "gfx/frames.vc";
+import "gfx/glsl.vc";
+import "gfx/passes.vc";
+
+struct MaterialTexture { i32 offset; string name; };             // where in the uniforms its number goes
+struct MaterialSampler { i32 offset; SamplerSettings settings; };
+
+struct MaterialPassData
+{
+    string pass;                       // empty for compute
+    string shader;
+    BlendMode blend;
+    CullMode cull;
+    bool depthRead;
+    bool depthWrite;
+    string uniforms;                   // the struct, and its contents
+    array<u8> values;
+    array<MaterialTexture> textures;
+    array<MaterialTexture> images;     // that compute shaders write
+    array<MaterialSampler> samplers;
+};
+struct MaterialData { i64 structs; array<MaterialPassData> passes; };           // structs: a hash of the uniforms' fields
+
+struct TextureUse { i32 offset; Texture &texture; };
+
+struct MaterialPass
+{
+    i32 pass = -1;                     // from AddRenderPass, or kComputePass
+    i32 source;                        // in MaterialData's passes
+    reflect_type &uniforms;
+    array<u8> values;
+    array<TextureUse> textures;
+    array<TextureUse> images;
+    Shader &shader;
+    ShaderPipeline &pipeline;
+};
+i32 kComputePass = -2;
+
+struct Material : Asset
+{
+    AssetInfo info;
+    MaterialData data;
+    array<MaterialPass> passes;
+
+    bool IsLoaded() { return info.IsLoaded(); };
+    AssetInfo &Info() { return info; };
+
+    // Draws with it from now on. False if it hasn't loaded, or isn't for this pass.
+    bool Bind(i32 pass)
+    {
+        MaterialPass &found := FindPass(pass);
+        if (!found.valid) { return false; };
+        iterate<i, t&> found.textures { PutNumber(found.values, t.offset, t.texture.Index()); };            // they change when reloaded
+        iterate<i, t&> found.images { PutNumber(found.values, t.offset, t.texture.ImageIndex()); };
+        gBindings.SetUniforms(UniformSlot.Material, Uniforms(pass));
+        gFrames.BindPipeline(found.pipeline.pipeline);
+        return true;
+    };
+
+    // Runs its compute shader, outside a pass. Its images have to be ready: texture.gpu.Use(gFrames.commands, ImageUse.Storage);
+    bool Dispatch(i32 x, i32 y, i32 z)
+    {
+        if (!Bind(kComputePass)) { return false; };
+        gFrames.Dispatch(x, y, z);
+        return true;
+    };
+
+    // Its uniforms for a pass, or kComputePass, to change before Bind. On the drawing thread. Empty until it has loaded, and
+    // the reference is empty if they're another struct:
+    //     UBO_Material &u := white.Uniforms(pass); if (u.valid) { u.blendColor = red; };
+    // Bind sets the textures that the file names.
+    pointer Uniforms(i32 pass)
+    {
+        pointer none;
+        MaterialPass &found := FindPass(pass);
+        if (!found.valid) { return none; };
+        rawptr first := found.values[0];
+        return PointerMake(cast<i64>(first), found.uniforms);
+    };
+
+    MaterialPass &FindPass(i32 pass)   // empty if it can't be drawn with
+    {
+        MaterialPass &none;
+        if (!info.IsLoaded()) { return none; };
+        iterate<i, p&> passes { if (p.pass == pass) { return p; }; };
+        return none;
+    };
+
+    // ------------------------------------------------------------------ loading
+
+    bool Build(array<SourceFile> &files)
+    {
+        string path = files[0].path;
+        string &text := files[0].data;
+        array<ShadNode> roots = ShadParse(text);
+        iterate<i, node&> roots
+        {
+            array<string> names = node.values;
+            if (node.IsName("compute")) { names = { "" }; }
+            elif (!node.IsName("renderpass")) { continue; };
+            iterate<n, name&> names
+            {
+                MaterialPassData pass;
+                pass.pass = name;
+                if (!ReadPass(node, path, pass)) { return false; };
+                data.passes.append(pass);
+            };
+        };
+        if (data.passes.size() == 0) { Error(path + " has no renderpass or compute"); return false; };
+        data.structs = StructsHash();
+        return true;
+    };
+
+    bool ReadPass(ShadNode &node, string &path, MaterialPassData &pass)
+    {
+        iterate<i, line&> node.children
+        {
+            i32 found = 0;                                       // -1 for a value that isn't right
+            string field = line.field.lower();
+            string value = line.Text(0);
+            switch (field)
+            {
+                case "copy":
+                    string name = pass.pass;
+                    found = -1;
+                    iterate<p, other&> data.passes { if (StringEqual(other.pass, value)) { pass = other; found = p; break; }; };
+                    pass.pass = name;
+                case "shader": pass.shader = value;
+                case "blend":
+                    array<string> blends = { "opaque", "alpha", "blend", "additive", "subtractive" };
+                    found = StringFindInList(value, blends);
+                    if (found >= 0) { pass.blend = cast<BlendMode>(found); };
+                case "cull":
+                    array<string> culls = { "none", "front", "back" };
+                    found = StringFindInList(value, culls);
+                    if (found >= 0) { pass.cull = cast<CullMode>(found); };
+                case "zread": pass.depthRead = line.Bool(0);
+                case "zwrite": pass.depthWrite = line.Bool(0);
+                case "ubo", "static_ubo": if (!ReadUniforms(line, path, pass)) { return false; };
+                default: break;
+            };
+            if (found < 0) { Error(string.format("{}: {} can't be '{}'", path, field, value)); return false; };
+        };
+        if (pass.shader.size() == 0 || pass.uniforms.size() == 0)
+        {
+            Error(string.format("{}: the pass '{}' needs a shader and a ubo", path, pass.pass));
+            return false;
+        };
+        return true;
+    };
+
+    bool ReadUniforms(ShadNode &node, string &path, MaterialPassData &pass)
+    {
+        string name = node.Text(0);
+        reflect_type &type := FindStruct(name);
+        if (!type.valid) { Error(string.format("{}: the program has no struct called '{}'", path, name)); return false; };
+        pass.uniforms = name;
+        pass.values.clear();
+        pass.values.set_size(type.size);
+        pass.textures.clear();
+        pass.images.clear();
+        pass.samplers.clear();
+        rawptr first := pass.values[0];
+        iterate<i, line&> node.children
+        {
+            string field;                                        // "tex" or "tex[1]"
+            string index;
+            StringSplitAt(line.field, field, index, '[');
+            i32 item = StringToI32(index);
+            bool found = false;
+            bool ok = false;
+            iterate<n, m&> type.members
+            {
+                string member = m.name;
+                if (!StringEqual(member, field)) { continue; };
+                reflect_type &of := m.type;
+                i32 count = 1;
+                if (m.type.type == ReflectionType.array) { of := m.type.itemType; count = m.type.count; };
+                found = item >= 0 && item < count;
+                ok = found && ReadValue(line, pass, of, m.offset + item * of.size, cast<i64>(first));
+                break;
+            };
+            if (!found) { Error(string.format("{}: {} has no {}", path, name, line.field)); return false; };
+            if (!ok) { Error(string.format("{}: {} in {} can't be '{}'", path, line.field, name, line.Text(0))); return false; };
+        };
+        return true;
+    };
+
+    bool ReadValue(ShadNode &line, MaterialPassData &pass, reflect_type &type, i32 offset, i64 start)
+    {
+        rawptr at = cast<rawptr>(start + cast<i64>(offset));
+        i32 names = MinI32(line.values.size(), 4);
+        string name = type.name;
+        switch (name)
+        {
+            case "f32": f32 &f := at; f = line.F32(0);
+            case "i32": i32 &n := at; n = line.I32(0);
+            case "vec4": vec4 &v := at; v = line.Vec4(0);
+            case "ivec4": ivec4 &v := at; v = line.IVec4(0);
+            case "mat4x4":                                       // three angles in degrees, then the scale, then the position
+                mat4x4 &m := at;
+                vec3 turn = line.Vec3(0) * 0.017453292;
+                mat4x4 turned = mat_euler(turn.x, turn.y, turn.z);
+                mat4x4 scaled = mat_scale(line.Vec3(3));
+                mat4x4 moved = mat_translate(line.Vec3(6));
+                m = turned * scaled;
+                m = m * moved;
+            case "texidx4": countup<i> 0..names - 1 { pass.textures.append({ offset + i * 4, line.Text(i) }); };
+            case "imgidx4": countup<i> 0..names - 1 { pass.images.append({ offset + i * 4, line.Text(i) }); };
+            case "smpidx4":
+                countup<i> 0..names - 1
+                {
+                    MaterialSampler sampler;
+                    sampler.offset = offset + i * 4;
+                    if (!ReadSampler(line.Text(i), sampler.settings)) { return false; };
+                    pass.samplers.append(sampler);
+                };
+            default: return false;
+        };
+        return true;
+    };
+
+    i64 StructsHash()
+    {
+        string text;
+        iterate<i, pass&> data.passes
+        {
+            reflect_type &type := FindStruct(pass.uniforms);
+            if (type.valid) { text += GlslUniforms(type, "", 3); };
+        };
+        return text.hash();
+    };
+
+    void Write(BinaryWriter &writer) { pointer p := data; writer.Write(p); };
+    bool Read(BinaryReader &reader)    // not if the program's structs have changed since
+    {
+        pointer p := data;
+        return reader.Read(p) && data.structs == StructsHash();
+    };
+
+    void AskFor()
+    {
+        Asset me := this;
+        iterate<i, from&> data.passes
+        {
+            MaterialPass pass;
+            pass.source = i;
+            pass.pass = kComputePass;
+            if (from.pass.size() > 0) { pass.pass = FindRenderPass(from.pass); };
+            if (pass.pass == -1) { Log("Asset", string.format("{} is for a pass that isn't here: {}", info.name, from.pass)); continue; };
+            pass.uniforms := FindStruct(from.uniforms);
+            pass.values = from.values;
+            pass.shader := GetShader(from.shader);
+            gAssets.WaitFor(me, pass.shader);
+            iterate<t, texture&> from.textures { AskForTexture(texture, pass.textures); };
+            iterate<t, texture&> from.images { AskForTexture(texture, pass.images); };
+            iterate<s, sampler&> from.samplers { PutNumber(pass.values, sampler.offset, gBindings.FindSampler(sampler.settings)); };
+            passes.append(pass);
+        };
+    };
+    void AskForTexture(MaterialTexture &from, array<TextureUse> &list)
+    {
+        Asset me := this;
+        TextureUse used;
+        used.offset = from.offset;
+        used.texture := GetTexture(from.name);
+        gAssets.WaitFor(me, used.texture);
+        list.append(used);
+    };
+
+    bool Make()                        // a texture that didn't load is white
+    {
+        iterate<i, pass&> passes
+        {
+            MaterialPassData &from := data.passes[pass.source];
+            if (!pass.shader.IsLoaded()) { Error(string.format("can't draw with the material {}, as its shader {} didn't load", info.name, from.shader)); return false; };
+            if (pass.shader.data.compute != (pass.pass == kComputePass))
+            {
+                Error(string.format("the material {} has '{}' in the wrong place: compute shaders go in 'compute', and others in a renderpass", info.name, from.shader));
+                return false;
+            };
+            if (!StringSame(pass.shader.data.uniforms, from.uniforms))
+            {
+                Error(string.format("the material {} has '{}' for its shader {}, which has '{}'", info.name, from.uniforms, from.shader, pass.shader.data.uniforms));
+                return false;
+            };
+            PipelineSettings settings;
+            if (pass.pass >= 0) { settings.color = gRenderPasses[pass.pass].color; settings.depth = gRenderPasses[pass.pass].depth; };
+            settings.blend = from.blend;
+            settings.cull = from.cull;
+            settings.depthRead = from.depthRead;
+            settings.depthWrite = from.depthWrite;
+            pass.pipeline := pass.shader.FindPipeline(settings);
+            if (!pass.pipeline.valid) { return false; };
+        };
+        return true;
+    };
+
+    bool TakeOver(Asset newer)
+    {
+        Material &other := newer;
+        array<MaterialPass> old = passes;
+        passes = other.passes;
+        other.passes = old;
+        data = other.data;
+        return true;
+    };
+    void Free()
+    {
+        iterate<i, pass&> passes
+        {
+            gAssets.Release(pass.shader);
+            iterate<t, used&> pass.textures { gAssets.Release(used.texture); };
+            iterate<t, used&> pass.images { gAssets.Release(used.texture); };
+        };
+        passes.free();
+    };
+};
+
+void PutNumber(array<u8> &values, i32 offset, i32 number)
+{
+    rawptr at := values[offset];
+    i32 &n := at;
+    n = number;
+};
+
+// Six letters: the filter when smaller, when bigger and between mips (linear or nearest), wrapping across and down (repeat,
+// clamp, mirror, or b to mirror once), and for shadows the comparison (none, gequal, lequal or equal).
+bool ReadSampler(string &text, SamplerSettings &settings)
+{
+    if (text.size() != 6) { return false; };
+    i32 min = StringFind("nl", text[0], 0);
+    i32 mag = StringFind("nl", text[1], 0);
+    i32 mip = StringFind("nl", text[2], 0);
+    i32 u = StringFind("crmb", text[3], 0);
+    i32 v = StringFind("crmb", text[4], 0);
+    i32 compare = StringFind("ngle", text[5], 0);
+    if (min < 0 || mag < 0 || mip < 0 || u < 0 || v < 0 || compare < 0) { return false; };
+    settings.min = cast<SamplerFilter>(min);
+    settings.mag = cast<SamplerFilter>(mag);
+    settings.mip = cast<SamplerFilter>(mip);
+    settings.u = cast<SamplerWrap>(u);
+    settings.v = cast<SamplerWrap>(v);
+    settings.compare = cast<SamplerCompare>(compare);
+    return true;
+};
+
+AssetKind MaterialKind()
+{
+    AssetKind kind;
+    kind.name = "Material";
+    kind.ext = ".vamat";
+    kind.version = 100;                // Vahl's hold different things
+    kind.sources = { ".material" };
+    kind.make = [] () { Material &m := new Material; Asset a := m; return a; };
+    return kind;
+};
+
+Material &GetMaterial(string &name) { Material &m := gAssets.Get("Material", name, false); return m; };

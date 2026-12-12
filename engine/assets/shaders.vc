@@ -1,0 +1,301 @@
+// Vahl's .shader files, which hold all of a shader's stages. The part before each kind of code is in every stage:
+//
+//     UBO_Material Material;                  the material's uniforms: any struct in the program whose name starts with UBO_
+//     VS_IN Vertex_p3f_t2f_c4b                the vertex struct. Leave it out to make vertices from gl_VertexIndex
+//     VS_TO_FS vec2 uv                        from the vertex to the fragment shader
+//     FS_OUT vec4 outColor
+//     VERTEX_SHADER_CODE                      then FRAGMENT_SHADER_CODE. Or COMPUTE_SHADER_CODE, with THREADS 16 16 1
+//
+// Shaders also see Global, View and Model (uniforms.vc), globalTextures2d and globalSamplers, and compute shaders
+// globalImagesRGB8 and globalImagesR16. Building one runs glslc, from the Vulkan SDK. Its errors have the .shader's own lines.
+import "assets.vc";
+import "gfx/glsl.vc";
+import "gfx/pipeline.vc";
+
+struct ShaderData
+{
+    bool compute;
+    string uniforms;                   // the material's struct
+    string vertex;                     // the vertex struct, or empty
+    i64 declared;                      // which of these structs' fields it was built for, as a hash
+    array<u8> first;                   // SPIR-V: the vertex or compute shader
+    array<u8> second;                  // the fragment shader
+};
+
+struct ShaderPipeline { PipelineSettings settings; Pipeline pipeline; };
+struct ShaderPipelineSlot { ShaderPipeline &entry; };
+
+struct Shader : Asset
+{
+    AssetInfo info;
+    ShaderData data;
+    mutex access;                      // of the list, as materials load on several threads
+    array<ShaderPipelineSlot> pipelines;
+
+    bool IsLoaded() { return info.IsLoaded(); };
+    AssetInfo &Info() { return info; };
+
+    bool Build(array<SourceFile> &files)
+    {
+        ShaderParser parser;
+        parser.name = StringGetFilename(files[0].path);
+        string &text := files[0].data;
+        if (!parser.Parse(text)) { return false; };
+        data.compute = parser.code[cast<i32>(ShaderPart.Compute)].size() > 0;
+        data.uniforms = parser.uniforms;
+        data.vertex = parser.vertex;
+        data.declared = ShaderDeclaredHash(data);
+        if (data.compute) { return parser.Compile(ShaderPart.Compute, data.first); };
+        return parser.Compile(ShaderPart.Vertex, data.first) && parser.Compile(ShaderPart.Fragment, data.second);
+    };
+
+    void Write(BinaryWriter &writer) { pointer p := data; writer.Write(p); };
+    bool Read(BinaryReader &reader)    // not if the program's structs have changed since
+    {
+        pointer p := data;
+        return reader.Read(p) && data.declared == ShaderDeclaredHash(data);
+    };
+
+    void AskFor() { };
+    bool Make() { return true; };
+    bool TakeOver(Asset newer)
+    {
+        Shader &other := newer;
+        bool had = data.first.size() > 0;                        // not if it never loaded
+        if (had && (data.compute != other.data.compute || !StringSame(data.uniforms, other.data.uniforms)))
+        {
+            Error("restart to use the new " + info.name + ".shader: it has other uniforms");
+            return false;
+        };
+        lock (access)
+        {
+            array<Pipeline> made;
+            bool ok = true;
+            iterate<i, slot&> pipelines
+            {
+                Pipeline pipeline;
+                ok = ok && other.MakePipeline(slot.entry.settings, pipeline);
+                made.append(pipeline);
+            };
+            if (!ok) { iterate<i, p&> made { p.Destroy(); }; return false; };
+            iterate<i, slot&> pipelines { slot.entry.pipeline.Destroy(); slot.entry.pipeline = made[i]; };
+            data = other.data;
+        };
+        return true;
+    };
+    void Free()
+    {
+        iterate<i, slot&> pipelines { slot.entry.pipeline.Destroy(); delete slot.entry; };
+        pipelines.free();
+    };
+
+    // The pipeline for these settings, which materials share. Empty if it can't be made. It goes with the shader.
+    ShaderPipeline &FindPipeline(PipelineSettings &settings)
+    {
+        lock (access)
+        {
+            iterate<i, slot&> pipelines { if (SamePipeline(slot.entry.settings, settings)) { return slot.entry; }; };
+            ShaderPipeline &entry := new ShaderPipeline;
+            entry.settings = settings;
+            if (!MakePipeline(settings, entry.pipeline)) { delete entry; ShaderPipeline &none; return none; };
+            ShaderPipelineSlot slot;
+            slot.entry := entry;
+            pipelines.append(slot);
+            return entry;
+        };
+    };
+
+    bool MakePipeline(PipelineSettings &wanted, Pipeline &pipeline)
+    {
+        if (data.compute) { return pipeline.MakeCompute(info.name, data.first); };
+        PipelineSettings settings = wanted;
+        settings.vertex := FindStruct(data.vertex);
+        return pipeline.Make(info.name, data.first, data.second, settings);
+    };
+};
+
+bool SamePipeline(PipelineSettings &a, PipelineSettings &b)      // for one shader, so the vertices are the same
+{
+    return a.color == b.color && a.depth == b.depth && a.blend == b.blend && a.cull == b.cull && a.depthRead == b.depthRead &&
+        a.depthWrite == b.depthWrite && a.lines == b.lines;
+};
+
+AssetKind ShaderKind()
+{
+    AssetKind kind;
+    kind.name = "Shader";
+    kind.ext = ".vashdr";
+    kind.version = 100;                // Vahl's are for its own descriptor sets
+    kind.sources = { ".shader" };
+    kind.make = [] () { Shader &s := new Shader; Asset a := s; return a; };
+    return kind;
+};
+
+Shader &GetShader(string &name) { Shader &s := gAssets.Get("Shader", name, false); return s; };
+
+//========== Building ===========================================
+
+// The same for every shader. bindings.glsl is this for shaders that aren't .shader files.
+string ShaderArrays(bool compute)
+{
+    string text = "#version 450\n#extension GL_EXT_nonuniform_qualifier : require\n" +
+        "layout(set = 0, binding = 0) uniform texture2D globalTextures2d[1024];\nlayout(set = 0, binding = 1) uniform sampler globalSamplers[32];\n";
+    if (compute)
+    {
+        text += "layout(set = 0, binding = 2, rgba8) uniform image2D globalImagesRGB8[512];\n";
+        text += "layout(set = 0, binding = 3, r16) uniform image2D globalImagesR16[512];\n";
+    };
+    return text + GlslUniforms(UBO_Global.reflect, "Global", 0) + GlslUniforms(UBO_View.reflect, "View", 1) + GlslUniforms(UBO_Model.reflect, "Model", 2);
+};
+
+i64 ShaderDeclaredHash(ShaderData &data)
+{
+    string text = ShaderArrays(data.compute);
+    reflect_type &uniforms := FindStruct(data.uniforms);
+    reflect_type &vertex := FindStruct(data.vertex);
+    if (uniforms.valid) { text += GlslUniforms(uniforms, "", 3); };
+    if (vertex.valid) { text += GlslVertexInputs(vertex); };
+    return text.hash();
+};
+
+enum ShaderPart { Common, Vertex, Fragment, Compute };
+
+struct ShaderParser
+{
+    string name;                       // of the file, for errors
+    string uniforms;
+    string vertex;
+    string material;                   // the uniforms' block
+    string inputs;                     // what only one stage declares
+    string outputs;
+    string targets;
+    i32 links;                         // between the vertex and fragment shaders
+    i32 targetCount;
+    string threads;
+    array<string, 4> code;
+
+    bool Fail(i32 line, string &why) { Error(string.format("{}:{}: {}", name, line, why)); return false; };
+
+    bool Parse(string &text)
+    {
+        i32 part = cast<i32>(ShaderPart.Common);
+        i32 number = 0;
+        i32 start = 0;
+        StartPart(part, 1);
+        while (start < text.size())
+        {
+            i32 end = StringFind(text, '\n', start);
+            if (end < 0) { end = text.size(); };
+            string line = StringPart(text, start, end);
+            start = end + 1;
+            number += 1;
+            array<string> words = StringSplitIntoTokens(line);
+            string first;
+            if (words.size() > 0) { first = words[0]; };
+            string second;
+            if (words.size() > 1) { second = words[1]; };
+            string third;
+            if (words.size() > 2) { third = words[2]; };
+            bool code1 = false;
+            switch (first)
+            {
+                case "VERTEX_SHADER_CODE": part = cast<i32>(ShaderPart.Vertex); StartPart(part, number + 1); continue;
+                case "FRAGMENT_SHADER_CODE": part = cast<i32>(ShaderPart.Fragment); StartPart(part, number + 1); continue;
+                case "COMPUTE_SHADER_CODE": part = cast<i32>(ShaderPart.Compute); StartPart(part, number + 1); continue;
+                case "VS_IN":
+                    reflect_type &found := FindStruct(second);
+                    if (!found.valid) { return Fail(number, "the program has no vertex struct called " + second); };
+                    vertex = second;
+                    inputs += GlslVertexInputs(found);
+                case "VS_TO_FS":
+                    if (third.size() == 0) { return Fail(number, "this needs a type and a name"); };
+                    string type = GlslVariableType(second);
+                    string flat;
+                    if (type[0] == 'i' || type[0] == 'u') { flat = "flat "; };                  // GLSL doesn't blend whole numbers
+                    inputs += string.format("layout(location = {}) {}out {} {};\n", links, flat, type, third);
+                    outputs += string.format("layout(location = {}) {}in {} {};\n", links, flat, type, third);
+                    links += 1;
+                case "FS_OUT":
+                    if (third.size() == 0) { return Fail(number, "this needs a type and a name"); };
+                    targets += string.format("layout(location = {}) out {} {};\n", targetCount, GlslVariableType(second), third);
+                    targetCount += 1;
+                case "THREADS":
+                    if (words.size() != 4) { return Fail(number, "this needs three numbers: THREADS 16 16 1"); };
+                    threads = string.format("layout(local_size_x = {}, local_size_y = {}, local_size_z = {}) in;\n", words[1], words[2], words[3]);
+                default:
+                    if (part == 0 && first.size() > 4 && StringSame(StringPart(first, 0, 4), "UBO_"))
+                    {
+                        reflect_type &block := FindStruct(first);
+                        if (!block.valid) { return Fail(number, "the program has no struct called " + first); };
+                        if (second.size() == 0) { return Fail(number, "this needs a name: " + first + " Material;"); };
+                        uniforms = first;
+                        material = GlslUniforms(block, second, 3);
+                        if (material.size() == 0) { return false; };
+                    }
+                    else { code1 = true; };
+            };
+            if (code1) { code[part] += line; };
+            code[part] += "\n";                                  // so the lines keep their numbers
+        };
+        bool compute = code[3].size() > 0;
+        if (compute == (code[1].size() > 0 && code[2].size() > 0))
+        {
+            return Fail(number, "a shader needs both VERTEX_SHADER_CODE and FRAGMENT_SHADER_CODE, or just COMPUTE_SHADER_CODE");
+        };
+        if (compute && threads.size() == 0) { return Fail(number, "a compute shader needs THREADS, such as THREADS 16 16 1"); };
+        return true;
+    };
+
+    void StartPart(i32 part, i32 line) { code[part] += string.format("#line {} \"{}\"\n", line, name); };
+
+    string GlslVariableType(string &type)
+    {
+        if (StringSame(type, "f32")) { return "float"; };
+        if (StringSame(type, "i32")) { return "int"; };
+        return type;
+    };
+
+    bool Compile(ShaderPart part, array<u8> &spirv)
+    {
+        string text = ShaderArrays(part == ShaderPart.Compute) + material;
+        string stage;
+        switch (part)
+        {
+            case ShaderPart.Vertex: stage = "vertex"; text += inputs;
+            case ShaderPart.Fragment: stage = "fragment"; text += outputs + targets;
+            default: stage = "compute"; text += threads;
+        };
+        text += code[0] + code[cast<i32>(part)];
+
+        string base = string.format("{}voyager_{}_{}_{}", PlatformTempFolder(), PlatformProcessId(), name, stage);
+        string source = base + ".glsl";
+        string made = base + ".spv";
+        string errors = base + ".txt";
+        string glslc = "glslc";
+        string sdk = PlatformEnvironment("VULKAN_SDK");
+        if (sdk.size() > 0) { glslc = sdk + "/Bin/glslc"; };
+        file f;
+        if (file_open(source, file_open_mode.Create, f) != file_error_code.Success) { Error("couldn't write " + source); return false; };
+        fprint(f, text);
+        file_close(f);
+        i32 result = PlatformRun(string.format("\"{}\" -g --target-env=vulkan1.3 -fshader-stage={} \"{}\" -o \"{}\" 2> \"{}\"", glslc, stage, source, made, errors));
+        string said;
+        ReadWholeFile(errors, said);
+        bool ok = result == 0 && ReadWholeFile(made, spirv);
+        if (!ok) { Error(string.format("couldn't build {}'s {} shader:\n{}", name, stage, StringTrim(said))); };
+        file_erase(source);
+        file_erase(made);
+        file_erase(errors);
+        return ok;
+    };
+};
+
+bool ReadWholeFile(string &path, array<u8> &data)
+{
+    FileHandle handle;
+    if (!OpenPath(path, false, handle)) { return false; };
+    i64 got;
+    file_read(handle.native, handle.size, data, got);
+    file_close(handle.native);
+    return got == handle.size;
+};

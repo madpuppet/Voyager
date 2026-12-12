@@ -1,0 +1,234 @@
+// Reads .obj models, as Vahl does: one material, a tenth of the size, and the normal as the vertex colour.
+import "core/strings.vc";
+import "core/log.vc";
+import "core/serializer.vc";
+import "gfx/geometry.vc";
+import "maths/math_utils.vc";
+
+struct ObjModel
+{
+    array<Vertex_p3f_t2f_c4b> vertices;
+    array<u32> indices;                // triangles
+    string material;                   // the .mtl file's name
+};
+
+struct ObjCorner { i32 position; i32 texCoord; i32 normal; };    // indexes, or -1
+
+struct ObjReader
+{
+    string &text;
+    i32 at;
+    ObjModel &model;
+    array<vec3> positions;
+    array<vec2> texCoords;
+    array<vec3> normals;
+    array<ObjCorner> face;
+    hashtable<u32> known;              // vertices already in the model, by VertexKey
+
+    u8 Peek() { if (at < text.size()) { return text[at]; }; return '\n'; };
+    void SkipSpaces() { while (Peek() == ' ' || Peek() == '\t' || Peek() == '\r') { at += 1; }; };
+    bool AtSpace() { return Peek() == ' ' || Peek() == '\t' || Peek() == '\r' || Peek() == '\n'; };
+    string Word()
+    {
+        SkipSpaces();
+        i32 start = at;
+        while (!AtSpace()) { at += 1; };
+        return StringPart(text, start, at);
+    };
+
+    bool Read(string &name)
+    {
+        i32 line = 1;
+        while (at < text.size())
+        {
+            string word = Word();
+            bool ok = true;
+            switch (word)
+            {
+                case "v": positions.append(Vec3());
+                case "vt": vec2 t; t.x = Number(); t.y = Number(); texCoords.append(t);
+                case "vn": normals.append(Vec3());
+                case "f": ok = Face();
+                case "mtllib": string library = Word(); model.material = StringGetFilenameNoExt(library);
+                default: break;
+            };
+            if (!ok) { Error(string.format("{}:{}: this face isn't right", name, line)); return false; };
+            while (at < text.size() && text[at] != '\n') { at += 1; };
+            at += 1;
+            line += 1;
+        };
+        if (model.indices.size() == 0) { Error(name + " has no faces"); return false; };
+        return true;
+    };
+
+    vec3 Vec3() { vec3 v; v.x = Number(); v.y = Number(); v.z = Number(); return v; };
+
+    f32 Number()
+    {
+        SkipSpaces();
+        bool minus = Peek() == '-';
+        if (minus || Peek() == '+') { at += 1; };
+        f64 value = 0.0;
+        i32 places = 0;
+        bool point = false;
+        while ((Peek() >= '0' && Peek() <= '9') || (Peek() == '.' && !point))
+        {
+            if (Peek() == '.') { point = true; }
+            else
+            {
+                value = value * 10.0 + cast<f64>(Peek() - '0');
+                if (point) { places -= 1; };
+            };
+            at += 1;
+        };
+        if (Peek() == 'e' || Peek() == 'E') { at += 1; places += Whole(); };
+        f64 scale = 1.0;
+        countup<i> 1..MinI32(AbsI32(places), 400) { scale *= 10.0; };
+        if (places < 0) { value /= scale; } else { value *= scale; };
+        if (minus) { value = -value; };
+        return cast<f32>(value);
+    };
+
+    i32 Whole()
+    {
+        bool minus = Peek() == '-';
+        if (minus || Peek() == '+') { at += 1; };
+        i32 value = 0;
+        while (Peek() >= '0' && Peek() <= '9') { value = value * 10 + cast<i32>(Peek() - '0'); at += 1; };
+        if (minus) { return -value; };
+        return value;
+    };
+
+    // An index counts from 1, or back from the latest with -1. Gives -1 for none, and -2 for one that isn't there.
+    i32 Index(i32 count)
+    {
+        if (Peek() == '/' || AtSpace()) { return -1; };
+        i32 index = Whole();
+        if (index > 0) { index -= 1; }
+        elif (index < 0) { index += count; }
+        else { return -2; };
+        if (index < 0 || index >= count) { return -2; };
+        return index;
+    };
+
+    bool Face()                        // "1 2 3", "1/1 2/2 3/3", "1//1 2//2 3//3" or "1/1/1 2/2/2 3/3/3"
+    {
+        face.clear();
+        SkipSpaces();
+        while (Peek() != '\n' && Peek() != '#')
+        {
+            ObjCorner corner = { -1, -1, -1 };
+            corner.position = Index(positions.size());
+            if (Peek() == '/') { at += 1; corner.texCoord = Index(texCoords.size()); };
+            if (Peek() == '/') { at += 1; corner.normal = Index(normals.size()); };
+            if (corner.position < 0 || corner.texCoord == -2 || corner.normal == -2 || !AtSpace()) { return false; };
+            face.append(corner);
+            SkipSpaces();
+        };
+        i32 size = face.size();
+        if (size == 4) { Quad(); }
+        elif (size > 4) { Polygon(); }
+        elif (size == 3) { Triangle(0, 1, 2); };                  // fewer is nothing to draw
+        return true;
+    };
+
+    vec3 Corner(i32 i) { return positions[face[i].position]; };
+    void Triangle(i32 a, i32 b, i32 c) { AddCorner(face[a]); AddCorner(face[b]); AddCorner(face[c]); };
+
+    void Quad()                        // cut along the shorter way across
+    {
+        vec3 across = Corner(2) - Corner(0);
+        vec3 other = Corner(3) - Corner(1);
+        if (across.dot(across) < other.dot(other)) { Triangle(0, 1, 2); Triangle(0, 2, 3); }
+        else { Triangle(0, 1, 3); Triangle(1, 2, 3); };
+    };
+
+    // Cuts off corners that have no other corner in them, so it works for polygons with dents too.
+    void Polygon()
+    {
+        vec3 normal;
+        array<i32> left;
+        countup<i> 0..face.size() - 1
+        {
+            vec3 a = Corner(i);
+            normal += a.cross(Corner((i + 1) % face.size()));
+            left.append(i);
+        };
+        while (left.size() > 3)
+        {
+            i32 count = left.size();
+            i32 cut = 0;                                         // if none will do, as it crosses itself
+            countup<i> 0..count - 1 { if (IsEar(left, i, normal)) { cut = i; break; }; };
+            Triangle(left[(cut + count - 1) % count], left[cut], left[(cut + 1) % count]);
+            left.remove(cut);
+        };
+        Triangle(left[0], left[1], left[2]);
+    };
+    bool IsEar(array<i32> &left, i32 i, vec3 normal)
+    {
+        i32 count = left.size();
+        vec3 a = Corner(left[(i + count - 1) % count]);
+        vec3 b = Corner(left[i]);
+        vec3 c = Corner(left[(i + 1) % count]);
+        if (Side(a, b, c, normal) <= 0.0) { return false; };
+        countup<n> 2..count - 2
+        {
+            vec3 p = Corner(left[(i + n) % count]);
+            if (Side(a, b, p, normal) >= 0.0 && Side(b, c, p, normal) >= 0.0 && Side(c, a, p, normal) >= 0.0) { return false; };
+        };
+        return true;
+    };
+    f32 Side(vec3 a, vec3 b, vec3 p, vec3 normal) { vec3 edge = b - a; vec3 turn = edge.cross(p - a); return turn.dot(normal); };     // above 0 is inside
+
+    void AddCorner(ObjCorner &corner)
+    {
+        Vertex_p3f_t2f_c4b v;
+        v.pos = positions[corner.position] * 0.1;
+        if (corner.texCoord >= 0) { vec2 t = texCoords[corner.texCoord]; v.texCoord = { t.x, 1.0 - t.y }; }
+        else { v.texCoord = { v.pos.x, v.pos.z }; };
+        if (corner.normal >= 0)
+        {
+            vec3 n = normals[corner.normal];
+            v.color = ColorToU32({ n.x * 0.5 + 0.5, n.z * 0.5 + 0.5, n.y * 0.5 + 0.5, 1.0 });
+        };
+        i64 key = VertexKey(v);
+        while (true)
+        {
+            u32 &found := known.find(key);
+            if (!found.valid) { break; };
+            u32 index = found;
+            if (SameVertex(model.vertices[cast<i32>(index)], v)) { model.indices.append(index); return; };
+            key += 1;                                            // another with the same hash
+        };
+        u32 next = cast<u32>(model.vertices.size());
+        known.insert(key, next);
+        model.indices.append(next);
+        model.vertices.append(v);
+    };
+    i64 VertexKey(Vertex_p3f_t2f_c4b &v)
+    {
+        u64 key = cast<u64>(v.color);
+        array<f32, 5> parts = { v.pos.x, v.pos.y, v.pos.z, v.texCoord.x, v.texCoord.y };
+        iterate<i, part> parts
+        {
+            FloatBits b;
+            b.f = part + 0.0;                                    // so -0 is 0
+            key = (key ^ cast<u64>(b.bits)) * 1099511628211;
+            key = key ^ (key >> 29);
+        };
+        return cast<i64>(key);
+    };
+    bool SameVertex(Vertex_p3f_t2f_c4b &a, Vertex_p3f_t2f_c4b &b)
+    {
+        return a.pos.x == b.pos.x && a.pos.y == b.pos.y && a.pos.z == b.pos.z && a.texCoord.x == b.texCoord.x && a.texCoord.y == b.texCoord.y && a.color == b.color;
+    };
+};
+
+// `name` is for errors.
+bool ReadObj(string &name, string &text, ObjModel &model)
+{
+    ObjReader reader;
+    reader.text := text;
+    reader.model := model;
+    return reader.Read(name);
+};

@@ -9,6 +9,24 @@ extern i32 MoveFileExW(rawptr from, rawptr to, u32 flags);
 extern i32 CreateDirectoryW(rawptr path, rawptr security);
 extern u32 GetEnvironmentVariableW(rawptr name, rawptr text, u32 chars);
 extern void OutputDebugStringW(rawptr text);
+extern u32 GetTempPathW(u32 chars, rawptr path);
+extern u32 GetCurrentProcessId();
+extern i32 CreateProcessW(rawptr program, rawptr command, rawptr processSecurity, rawptr threadSecurity, i32 inherit, u32 flags,
+    rawptr environment, rawptr folder, WinStartup &startup, WinProcess &process);
+extern u32 WaitForSingleObject(rawptr handle, u32 ms);
+extern i32 GetExitCodeProcess(rawptr process, u32 &code);
+extern i32 CloseHandle(rawptr handle);
+
+struct WinStartup                      // STARTUPINFOW
+{
+    u32 size;
+    array<rawptr,3> names;
+    array<u32,8> window;
+    u16 show;
+    u16 extraSize;
+    array<rawptr,4> handles;
+};
+struct WinProcess { rawptr process; rawptr thread; u32 processId; u32 threadId; };      // PROCESS_INFORMATION
 
 struct WinFileData                     // WIN32_FILE_ATTRIBUTE_DATA
 {
@@ -31,6 +49,15 @@ array<u16> WinWide(string &text)
     return wide;
 };
 rawptr WinData(array<u16> &wide) { rawptr p := wide[0]; return p; };
+string WinNarrow(array<u16> &wide, i32 size)                     // the first `size` of them as UTF-8
+{
+    string text;
+    if (size <= 0) { return text; };
+    text.set_size(WideCharToMultiByte(65001, 0, WinData(wide), size, nullptr, 0, nullptr, nullptr));
+    rawptr to := text[0];
+    WideCharToMultiByte(65001, 0, WinData(wide), size, to, text.size(), nullptr, nullptr);
+    return text;
+};
 
 // When the file was last written, in seconds since 1970 (UTC), or 0 if it isn't there.
 i64 PlatformFileTime(string &path)
@@ -57,18 +84,48 @@ bool PlatformMakeFolder(string &path)
     return CreateDirectoryW(WinData(wide), nullptr) != 0;
 };
 
+// An environment variable, or "" if there's no such one.
+string PlatformEnvironment(string &name)
+{
+    array<u16> wideName = WinWide(name);
+    array<u16> wide;
+    wide.set_size(cast<i32>(GetEnvironmentVariableW(WinData(wideName), nullptr, 0)) + 1);
+    return WinNarrow(wide, cast<i32>(GetEnvironmentVariableW(WinData(wideName), WinData(wide), cast<u32>(wide.size()))));
+};
+
+// The folder for temporary files, ending with a slash.
+string PlatformTempFolder()
+{
+    array<u16> wide;
+    wide.set_size(300);
+    string path = WinNarrow(wide, cast<i32>(GetTempPathW(300, WinData(wide))));
+    iterate<i, c&> path { if (c == '\\') { c = '/'; }; };
+    return path;
+};
+
+i32 PlatformProcessId() { return cast<i32>(GetCurrentProcessId()); };
+
+// Runs a command in the shell, without showing a window, and waits for it. Gives its exit code, or -1 if it couldn't start.
+i32 PlatformRun(string &command)
+{
+    array<u16> wide = WinWide("cmd.exe /d /s /c \"" + command + "\"");
+    WinStartup startup;
+    startup.size = cast<u32>(WinStartup.reflect.size);
+    WinProcess process;
+    if (CreateProcessW(nullptr, WinData(wide), nullptr, nullptr, 0, 0x08000000, nullptr, nullptr, startup, process) == 0) { return -1; };     // CREATE_NO_WINDOW
+    WaitForSingleObject(process.process, 0xFFFFFFFF);
+    u32 code;
+    GetExitCodeProcess(process.process, code);
+    CloseHandle(process.process);
+    CloseHandle(process.thread);
+    return cast<i32>(code);
+};
+
 // The folder for this user's own files (settings, saves) for the named game, made if it isn't there.
 string PlatformLocalFolder(string &game)
 {
-    array<u16> name = WinWide("APPDATA");
-    array<u16> wide;
-    wide.set_size(cast<i32>(GetEnvironmentVariableW(WinData(name), nullptr, 0)) + 1);
-    i32 size = cast<i32>(GetEnvironmentVariableW(WinData(name), WinData(wide), cast<u32>(wide.size())));
-    if (size == 0) { return "."; };
-    string path;
-    path.set_size(WideCharToMultiByte(65001, 0, WinData(wide), size, nullptr, 0, nullptr, nullptr));
-    rawptr text := path[0];
-    WideCharToMultiByte(65001, 0, WinData(wide), size, text, path.size(), nullptr, nullptr);
+    string path = PlatformEnvironment("APPDATA");
+    if (path.size() == 0) { return "."; };
     iterate<i, c&> path { if (c == '\\') { c = '/'; }; };
     path += "/" + game;
     PlatformMakeFolder(path);

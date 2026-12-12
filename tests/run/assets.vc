@@ -1,0 +1,477 @@
+// The asset system, with small files it writes itself and the pictures in tests\assets: loading textures, shaders, materials
+// and meshes, drawing with them, sharing and releasing, mistakes in files, what's kept in "data:", and reloading changed files.
+// The errors it prints are the ones it expects. The Vulkan validation layer has to have nothing to say, if it's installed.
+import "assets/assets.vc";
+import "core/time.vc";
+
+i32 gFailed;
+void check(string &what, bool ok) { if (!ok) { print("FAILED: {}\n", what); gFailed += 1; }; };
+
+struct UBO_Test
+{
+    vec4 color;
+    mat4x4 place;
+    array<vec4, 2> more;
+    ivec4 whole;
+    texidx4 tex;
+    smpidx4 smp;
+    f32 one;
+    i32 two;
+    vec2 gap;
+};
+struct UBO_Wrong { f32 first; vec4 second; };
+struct UBO_Fill { vec4 color; imgidx4 images; };
+
+i32 gPass;                             // on the window
+i32 gTargetPass;
+
+void Put(string &name, string &text) { check("write " + name, gFileManager.SaveFile("src:" + name, text)); };
+
+// A colour the window's middle should be, after drawing a whole screen with a material.
+void Draws(string &what, Material &material, i32 count, i32 r, i32 g, i32 b) { DrawsAt(what, material, count, 32, 32, r, g, b); };
+void DrawsAt(string &what, Material &material, i32 count, i32 x, i32 y, i32 r, i32 g, i32 b)
+{
+    if (!gFrames.Begin()) { check("begin", false); return; };
+    gFrames.BeginPass({ 0.0, 0.0, 0.0, 1.0 });
+    bool bound = material.Bind(gPass);
+    if (bound) { gFrames.Draw(0, count); };
+    gFrames.EndPass();
+    Seen(what, x, y, r, g, b);
+};
+void Seen(string &what, i32 x, i32 y, i32 r, i32 g, i32 b)
+{
+    Screenshot shot;
+    check("capture", gFrames.EndAndCapture(shot));
+    rawptr pixel := shot.pixels[(y * shot.width + x) * 4];
+    array<u8, 4> &got := pixel;
+    bool same = AbsI32(cast<i32>(got[0]) - r) <= 2 && AbsI32(cast<i32>(got[1]) - g) <= 2 && AbsI32(cast<i32>(got[2]) - b) <= 2;
+    check(string.format("{}: got {} {} {}, not {} {} {}", what, got[0], got[1], got[2], r, g, b), same);
+};
+
+string gFlat = "UBO_Test Material;\nVS_TO_FS vec2 uv\nVS_TO_FS ivec2 number\nFS_OUT vec4 outColor\n\nvec4 Sample2D(int tex, int smp, vec2 uv) { return texture(sampler2D(globalTextures2d[tex], globalSamplers[smp]), uv); }\n\nVERTEX_SHADER_CODE ====\nvoid main()\n{\n    vec2 at = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);\n    gl_Position = vec4(at * 2.0 - 1.0, 0.0, 1.0);\n    uv = at;\n    number = ivec2(1, 2);\n}\n\nFRAGMENT_SHADER_CODE ====\nvoid main()\n{\n    outColor = ";
+string Flat(string &color) { return gFlat + color + ";\n}\n"; };
+string gTextured = "Sample2D(Material.tex.x, Material.smp.x, uv) * Material.color";
+string gFlatMaterial = "renderpass: window\n\tshader: flat\n\tubo: UBO_Test\n\t\tcolor: 1, 1, 1, 1\n\t\ttex: corners\n\t\tsmp: nnnccn\n";
+
+void Start(bool sources)
+{
+    if (sources)
+    {
+        gFileManager.MountFolder("src", "build/test_assets/src", 1);
+        gFileManager.MountFolder("pictures", "tests/assets", 1);
+    };
+    gFileManager.MountFolder("data", "build/test_assets/data", 0);
+    gAssets.Start();
+};
+void Stop() { gAssets.Stop(); gFileManager.UnmountAll(); };
+
+void CopyPictures()
+{
+    array<string> names = { "corners.png", "heights.png", "photo.jpg", "clear.png", "grey.tga" };
+    iterate<i, name&> names
+    {
+        array<u8> block;
+        check(name, gFileManager.LoadFile("pictures:" + name, block) && gFileManager.SaveFile("src:" + name, block));
+    };
+};
+
+bool Same(ShaderPipeline &a, ShaderPipeline &b) { rawptr one := a; rawptr two := b; return one == two; };
+
+void testPictures()
+{
+    array<string> names = { "corners.png", "heights.png", "photo.jpg", "clear.png", "grey.tga" };
+    iterate<i, name&> names
+    {
+        array<u8> block;
+        Picture picture;
+        gFileManager.LoadFile("src:" + name, block);
+        check(name, ReadPicture(block, picture));
+        print("{}: {} x {} {}, {} bytes:", name, picture.width, picture.height, picture.format, picture.pixels.size());
+        countup<p> 0..5 { print(" {}", picture.pixels[p]); };
+        print("\n");
+    };
+    array<u8> junk = { 1, 2, 3, 4, 5 };
+    Picture picture;
+    check("junk", !ReadPicture(junk, picture));
+};
+
+void testTextures()
+{
+    Put("plain.tex", "mips: false\n");
+    Put("photo.tex", "format: R8G8B8A8_UNORM\n");
+    Put("clear.tex", "format: R16_UNORM\n");
+    Texture &corners := GetTexture("corners");
+    Texture &again := GetTexture("CORNERS");
+    Texture &heights := GetTexture("heights");
+    Texture &photo := GetTexture("photo");
+    Texture &grey := GetTexture("grey");
+    gAssets.Wait();
+    Asset a := corners;
+    check("shared", a.Info().references == 2 && gAssets.assets.size() == 4);
+    check("corners", corners.IsLoaded() && corners.gpu.mips == 3 && corners.Index() > 0 && corners.gpu.format == PixelFormat.R8G8B8A8_SRGB);
+    check("heights", heights.IsLoaded() && heights.gpu.format == PixelFormat.R16_UNORM);
+    check("photo", photo.IsLoaded() && photo.gpu.format == PixelFormat.R8G8B8A8_UNORM);
+    check("grey", grey.IsLoaded() && grey.gpu.format == PixelFormat.R8_UNORM);
+    Texture &clear := GetTexture("clear");
+    gAssets.Wait();
+    check("wrong format", clear.info.HasFailed() && clear.Index() == 0);
+    Texture &missing := GetTexture("missing");
+    gAssets.Wait();
+    check("missing", missing.info.HasFailed() && missing.Index() == 0);
+    gAssets.Release(corners);
+    check("still here", gAssets.assets.size() == 6);
+    gAssets.Release(again);
+    gAssets.Release(heights);
+    gAssets.Release(photo);
+    gAssets.Release(grey);
+    gAssets.Release(clear);
+    gAssets.Release(missing);
+    check("all gone", gAssets.assets.size() == 0);
+    countup<i> 1..50 { gAssets.Release(GetTexture("corners")); };       // some while they load
+    gAssets.Wait();
+    check("gone after loading", gAssets.assets.size() == 0);
+};
+
+void testMaterials()
+{
+    Put("flat.shader", Flat(gTextured));
+    Put("flat.material", gFlatMaterial);
+    Material &flat := GetMaterial("flat");
+    check("not yet", !flat.Bind(gPass) || flat.IsLoaded());
+    gAssets.Wait();
+    check("flat", flat.IsLoaded() && gAssets.assets.size() == 3);
+    DrawsAt("top left", flat, 3, 10, 10, 255, 0, 0);
+    DrawsAt("bottom left", flat, 3, 10, 50, 0, 255, 0);
+    DrawsAt("top right", flat, 3, 50, 10, 0, 0, 255);
+    check("not its pass", !flat.Bind(gTargetPass) && !flat.Bind(kComputePass));
+    UBO_Test &u := flat.Uniforms(gPass);
+    UBO_Wrong &w := flat.Uniforms(gPass);
+    check("typed", u.valid && !w.valid);
+    u.color = { 0.0, 1.0, 0.0, 1.0 };
+    DrawsAt("changed", flat, 3, 50, 50, 0, 255, 0);
+
+    // every kind of value, and "copy"
+    Put("many.material", "renderpass: target\n\tshader: flat\n\tblend: additive\n\tcull: back\n\tzread: true\n\tzwrite: true\n\tubo: UBO_Test\n\t\tcolor: 0.25, 0.5, 0.75, 1\n\t\tmore[1]: 5, 6, 7, 8\n\t\tplace: 0, 0, 0, 2, 3, 4, 10, 20, 30\n\t\twhole: 1, 2, 3, 4\n\t\tone: 1.5\n\t\ttwo: 2\n\t\ttex: corners, photo, missing\n\t\tsmp: lllrrn, nnncmn\nrenderpass: window, nowhere\n\tcopy: target\n\tzread: false\n\tzwrite: false\n\tblend: opaque\n\tcull: none\n");
+    Material &many := GetMaterial("many");
+    gAssets.Wait();
+    UBO_Test &m := many.Uniforms(gPass);
+    check("many", many.IsLoaded() && many.passes.size() == 2 && m.valid);
+    DrawsAt("many draws", many, 3, 55, 55, 137, 188, 225);                 // where the corner is white
+    print("more {} {}, whole {}, one {} two {}\n", m.more[0].x, m.more[1].w, m.whole.w, m.one, m.two);
+    print("place {} {} {}, {} {} {}\n", m.place.rows[0].x, m.place.rows[1].y, m.place.rows[2].z, m.place.rows[3].x, m.place.rows[3].y, m.place.rows[3].z);
+    check("textures", m.tex.x > 0 && m.tex.y > 0 && m.tex.x != m.tex.y && m.tex.z == 0 && m.smp.x != m.smp.y);
+    check("pipelines", Same(flat.passes[0].pipeline, many.passes[1].pipeline) && !Same(many.passes[0].pipeline, many.passes[1].pipeline));
+    check("settings", many.passes[0].pipeline.settings.blend == BlendMode.Additive && many.passes[0].pipeline.settings.cull == CullMode.Back);
+    gAssets.Release(flat);
+    gAssets.Release(many);
+    check("materials gone", gAssets.assets.size() == 0);
+
+    // a compute shader
+    Put("fill.shader", "UBO_Fill Material;\nCOMPUTE_SHADER_CODE\nTHREADS 8 8 1\nvoid main() { imageStore(globalImagesRGB8[Material.images.x], ivec2(gl_GlobalInvocationID.xy), Material.color); }\n");
+    Put("fill.material", "compute\n\tshader: fill\n\tubo: UBO_Fill\n\t\tcolor: 1, 0, 1, 1\n\t\timages: canvas\n");
+    Put("canvas.material", "renderpass: window\n\tshader: flat\n\tubo: UBO_Test\n\t\tcolor: 1, 1, 1, 1\n\t\ttex: canvas\n\t\tsmp: nnnccn\n");
+    Texture &canvas := MakeTargetTexture("canvas", 16, 16, PixelFormat.R8G8B8A8_UNORM);
+    Texture &twice := MakeTargetTexture("canvas", 16, 16, PixelFormat.R8G8B8A8_UNORM);
+    check("canvas", canvas.valid && canvas.IsLoaded() && !twice.valid);
+    Material &fill := GetMaterial("fill");
+    Material &show := GetMaterial("canvas");
+    gAssets.Wait();
+    check("resize", canvas.Resize(24, 24) && canvas.gpu.width == 24);
+    if (!gFrames.Begin()) { check("begin", false); return; };
+    canvas.gpu.Use(gFrames.commands, ImageUse.Storage);
+    check("dispatch", fill.Dispatch(3, 3, 1));
+    canvas.gpu.Use(gFrames.commands, ImageUse.ShaderRead);
+    gFrames.BeginPass({ 0.0, 0.0, 0.0, 1.0 });
+    check("show", show.Bind(gPass));
+    gFrames.Draw(0, 3);
+    gFrames.EndPass();
+    Seen("filled", 60, 60, 255, 0, 255);
+    gAssets.Release(fill);
+    gAssets.Release(show);
+    gAssets.Release(canvas);
+    check("compute gone", gAssets.assets.size() == 0);
+};
+
+void Fails(string &name, string &text)                           // a material that mustn't load
+{
+    Put(name + ".material", text);
+    Material &m := GetMaterial(name);
+    gAssets.Wait();
+    check(name + " fails", m.info.HasFailed() && !m.Bind(gPass) && !m.Uniforms(gPass).valid);
+    gAssets.Release(m);
+};
+void ShaderFails(string &name, string &text)
+{
+    Put(name + ".shader", text);
+    Shader &s := GetShader(name);
+    gAssets.Wait();
+    check(name + " fails", s.info.HasFailed());
+    gAssets.Release(s);
+};
+
+void testMistakes()
+{
+    Fails("empty", "\n");
+    Fails("noshader", "renderpass: window\n\tubo: UBO_Test\n");
+    Fails("badblend", "renderpass: window\n\tblend: fuzzy\n");
+    Fails("badcopy", "renderpass: window\n\tcopy: ui\n");
+    Fails("badstruct", "renderpass: window\n\tshader: flat\n\tubo: UBO_None\n");
+    Fails("badmember", "renderpass: window\n\tshader: flat\n\tubo: UBO_Test\n\t\tcolour: 1, 1, 1, 1\n");
+    Fails("badindex", "renderpass: window\n\tshader: flat\n\tubo: UBO_Test\n\t\tmore[2]: 1, 1, 1, 1\n");
+    Fails("badsampler", "renderpass: window\n\tshader: flat\n\tubo: UBO_Test\n\t\tsmp: lllcn\n");
+    Fails("otherubo", "renderpass: window\n\tshader: flat\n\tubo: UBO_Material\n");
+    Fails("notcompute", "compute\n\tshader: flat\n\tubo: UBO_Test\n");
+    ShaderFails("nostage", "VERTEX_SHADER_CODE\nvoid main() { }\n");
+    ShaderFails("novertex", "VS_IN Vertex_null\n");
+    ShaderFails("nothreads", "COMPUTE_SHADER_CODE\nvoid main() { }\n");
+    ShaderFails("layout", "UBO_Wrong Material;\n");
+    ShaderFails("broken", Flat("nothing"));                      // the error has the file's own line
+    Fails("brokenshader", "renderpass: window\n\tshader: broken\n\tubo: UBO_Test\n");
+    check("mistakes gone", gAssets.assets.size() == 0);
+};
+
+string gMeshShader = "UBO_Test Material;\nVS_IN Vertex_p3f_t2f_c4b\nVS_TO_FS vec4 tint\nFS_OUT vec4 outColor\nVERTEX_SHADER_CODE\nvoid main() { gl_Position = View.ortho * Model.model * vec4(pos, 1.0); tint = color; }\nFRAGMENT_SHADER_CODE\nvoid main() { outColor = tint * Material.color; }\n";
+
+void testMeshes()
+{
+    ObjModel model;
+    string name = "dent.obj";                                    // an arrow: the corner at 1, 1 goes in
+    check("dent", ReadObj(name, "v 0 0 0\nv 4 0 0\nv 1 1 0\nv 0 4 0\nv -1 2 0\nf 1 2 3 4 5\n", model) && model.vertices.size() == 5);
+    f32 area = 0.0;
+    countup<i> 0..model.indices.size() / 3 - 1
+    {
+        vec3 a = model.vertices[cast<i32>(model.indices[i * 3])].pos;
+        vec3 b = model.vertices[cast<i32>(model.indices[i * 3 + 1])].pos - a;
+        vec3 turn = b.cross(model.vertices[cast<i32>(model.indices[i * 3 + 2])].pos - a);
+        check("dent's way round", turn.z > 0.0);
+        area += turn.z * 50.0;                                   // half, at a hundredth of the size
+    };
+    print("dent: {} indices, area {:.3f}\n", model.indices.size(), area);
+
+    ObjModel numbers;
+    name = "numbers.obj";
+    check("numbers", ReadObj(name, "mtllib things/Solid.mtl\r\nv -1.5e1 +2.5 1e-1 # no\r\nv 0 .5 -0\r\nv 1 0 0\r\nvt 0.25 0.75\r\nvn 0 1 0\r\nf -3/1/1 -2/1/1 -1//1 # yes\r\n", numbers));
+    Vertex_p3f_t2f_c4b &v := numbers.vertices[0];
+    print("numbers: {} {} {}, {} {}, {:x}, {}\n", v.pos.x, v.pos.y, v.pos.z, v.texCoord.x, v.texCoord.y, v.color, numbers.material);
+    ObjModel bad;
+    name = "bad.obj";
+    check("bad index", !ReadObj(name, "v 0 0 0\nv 1 0 0\nf 1 2 3\n", bad));
+    check("bad face", !ReadObj(name, "v 0 0 0\nf 1 1 x\n", bad));
+    check("no faces", !ReadObj(name, "v 0 0 0\n", bad));
+
+    Put("mesh.shader", gMeshShader);
+    Put("solid.material", "renderpass: window\n\tshader: mesh\n\tubo: UBO_Test\n\t\tcolor: 1, 1, 0, 1\n");
+    Put("blue.material", "renderpass: window\n\tshader: mesh\n\tubo: UBO_Test\n\t\tcolor: 0, 0, 1, 1\n");
+    Put("square.obj", "mtllib solid.mtl\nv -5 -5 0\nv 5 -5 0\nv 5 5 0\nv -5 5 0\nf 1 2 3 4\n");
+    Put("plain.obj", "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
+    StaticMesh &square := GetMesh("square");
+    StaticMesh &plain := GetMesh("plain");
+    Material &blue := GetMaterial("blue");
+    gAssets.Wait();
+    check("square", square.IsLoaded() && square.material.IsLoaded() && square.geometry.indexCount == 6 && !plain.IsLoaded());
+    print("square: {} {} to {} {}\n", square.bounds.min.x, square.bounds.min.y, square.bounds.size.x, square.bounds.size.y);
+    array<Vertex_p3f_t2f_c4b> vertices = { { { 0.0, 0.0, 0.0 } }, { { 1.0, 0.0, 0.0 } }, { { 0.0, 1.0, 0.0 } } };
+    array<u32> indices = { 0, 1, 2 };
+    StaticMesh &made := MakeMesh("made", vertices, indices, "blue");
+    check("made twice", !MakeMesh("made", vertices, indices, "blue").valid);
+    indices.clear();
+    check("made of nothing", !MakeMesh("nothing", vertices, indices, "blue").valid);
+    gAssets.Wait();
+    check("made", made.valid && made.IsLoaded());
+
+    if (!gFrames.Begin()) { check("begin", false); return; };
+    UBO_View view;
+    view.ortho = OrthoProj({ 0.0, 0.0, 64.0, 64.0 }, -10.0, 10.0);
+    pointer p := view;
+    gBindings.SetUniforms(UniformSlot.View, p);
+    array<UBO_Model> places;
+    array<vec3> spots = { { 16.0, 16.0, 0.0 }, { 48.0, 16.0, 0.0 } };
+    iterate<i, spot> spots
+    {
+        UBO_Model place;
+        place.model = mat_scale({ 10.0, 10.0, 1.0 }) * mat_translate(spot);
+        places.append(place);
+    };
+    gFrames.BeginPass({ 0.0, 0.0, 0.0, 1.0 });
+    Material &itsOwn;
+    check("draw squares", square.DrawInstances(gPass, places, itsOwn));
+    places.remove(0);
+    check("draw blue", square.DrawInstances(gPass, places, blue));
+    places[0].model = mat_scale({ 30.0, 30.0, 1.0 }) * mat_translate({ 2.0, 32.0, 0.0 });
+    p := places[0];
+    gBindings.SetUniforms(UniformSlot.Model, p);
+    check("draw made", made.Draw(gPass) && !plain.Draw(gPass) && !square.Draw(gTargetPass));
+    gFrames.EndPass();
+    Screenshot shot;
+    check("capture", gFrames.EndAndCapture(shot));
+    array<i32, 8> at = { 16, 47, 48, 47, 5, 25, 50, 10 };
+    countup<i> 0..3
+    {
+        i32 start = (at[i * 2 + 1] * 64 + at[i * 2]) * 4;
+        print("at {} {}: {} {} {}\n", at[i * 2], at[i * 2 + 1], shot.pixels[start], shot.pixels[start + 1], shot.pixels[start + 2]);
+    };
+    gAssets.Release(square);
+    gAssets.Release(plain);
+    gAssets.Release(blue);
+    gAssets.Release(made);
+    check("meshes gone", gAssets.assets.size() == 0);
+};
+
+// With "data:" alone, as a finished game has.
+void testData()
+{
+    Start(false);
+    StaticMesh &square := GetMesh("square");
+    Material &flat := GetMaterial("flat");
+    Texture &heights := GetTexture("heights");
+    gAssets.Wait();
+    check("from data", square.IsLoaded() && square.material.IsLoaded() && flat.IsLoaded() && heights.IsLoaded());
+    DrawsAt("from data", flat, 3, 10, 50, 0, 255, 0);
+    Stop();
+
+    gFileManager.MountFolder("data", "build/test_assets/data", 0);                  // damaged files are made again if they can be
+    array<u8> block;
+    gFileManager.LoadFile("data:square.vamdl", block);
+    block.set_size(block.size() / 2);
+    gFileManager.SaveFile("data:square.vamdl", block);
+    array<u8> junk = { 1, 2, 3 };
+    gFileManager.SaveFile("data:corners.vatex", junk);
+    gFileManager.SaveFile("data:flat.vashdr", junk);
+    gFileManager.UnmountAll();
+    Start(false);
+    StaticMesh &damaged := GetMesh("square");
+    gAssets.Wait();
+    check("damaged", damaged.info.HasFailed());
+    Stop();
+    Start(true);
+    StaticMesh &mended := GetMesh("square");
+    Material &again := GetMaterial("flat");
+    gAssets.Wait();
+    check("mended", mended.IsLoaded() && again.IsLoaded());
+    DrawsAt("mended", again, 3, 10, 10, 255, 0, 0);
+    Stop();
+};
+
+void Reload()                          // a change is loaded the second time it's seen
+{
+    countup<i> 1..2 { gAssets.Refresh(); gAssets.Wait(); };
+    gAssets.Update();
+    gAssets.Wait();                                              // what Update tries again
+    gAssets.Update();
+};
+void testReloading()
+{
+    Start(true);
+    Put("late.material", "renderpass: window\n\tshader: later\n\tubo: UBO_Test\n");
+    Material &flat := GetMaterial("flat");
+    StaticMesh &square := GetMesh("square");
+    Material &late := GetMaterial("late");
+    gAssets.Wait();
+    check("before", flat.IsLoaded() && late.info.HasFailed());
+    Reload();                                                    // nothing has changed
+    gAssets.Update();
+    ShaderPipeline &pipeline := flat.passes[0].pipeline;
+
+    sleep_ms(1100);                                              // file times are in whole seconds
+    Put("flat.shader", Flat("vec4(0.0, 0.0, 1.0, 1.0) * Material.color"));
+    Put("flat.material", "renderpass: window\n\tshader: flat\n\tubo: UBO_Test\n\t\tcolor: 1, 1, 0.5, 1\n\t\ttex: late\n\t\tsmp: nnnccn\n");
+    gAssets.Refresh();
+    gAssets.Wait();
+    gAssets.Update();
+    DrawsAt("seen once", flat, 3, 10, 10, 255, 0, 0);
+    Reload();
+    Draws("new shader and material", flat, 3, 0, 0, 188);
+    check("the same pipeline entry", Same(flat.passes[0].pipeline, pipeline));
+
+    sleep_ms(1100);
+    Put("flat.shader", Flat("oops"));
+    Put("square.obj", "mtllib blue.mtl\nv -5 -5 0\nv 5 -5 0\nv 5 5 0\nf 1 2 3\n");
+    Reload();
+    Draws("a broken shader leaves the old one", flat, 3, 0, 0, 188);
+    check("new mesh", square.geometry.indexCount == 3 && StringSame(square.material.info.name, "blue"));
+    check("not late yet", late.info.HasFailed());
+
+    sleep_ms(1100);
+    Put("flat.shader", Flat(gTextured));
+    file f;                                                      // as another program would
+    file_open("build/test_assets/src/later.shader", file_open_mode.Create, f);
+    fprint(f, Flat("vec4(1.0, 0.0, 0.0, 1.0)"));
+    file_close(f);
+    array<u8> block;
+    gFileManager.LoadFile("pictures:corners.png", block);
+    gFileManager.SaveFile("src:late.png", block);
+    Reload();
+    DrawsAt("mended shader and late texture", flat, 3, 10, 50, 0, 255, 0);
+    Draws("late material", late, 3, 255, 0, 0);
+
+    sleep_ms(1100);
+    gFileManager.LoadFile("pictures:photo.jpg", block);
+    gFileManager.DeleteFile("src:late.png");
+    gFileManager.SaveFile("src:late.jpg", block);
+    Reload();
+    Draws("new texture", flat, 3, 200, 100, 34);
+    gFileManager.SaveFile("src:photo.png", block);
+    gAssets.Refresh();
+    gAssets.Release(flat);                                       // while files are being looked at
+    gAssets.Release(square);
+    gAssets.Release(late);
+    gAssets.Wait();
+    gAssets.Update();
+    check("reloaded gone", gAssets.assets.size() == 0);
+    Stop();
+};
+
+void test()
+{
+    gValidation = true;
+    gVSync = false;
+    gLogFilters = { "nothing" };                                 // the device's name differs
+    gSettings.SetInt("windowWidth", 64);
+    gSettings.SetInt("windowHeight", 64);
+    check("window", gWindow.Open("assets test", true) && gGpu.Start() && gFrames.Start());
+    gPass = AddRenderPass("window", gFrames.format, VkFormat.VK_FORMAT_UNDEFINED);
+    gTargetPass = AddRenderPass("target", PixelFormatFind(PixelFormat.R8G8B8A8_UNORM).format, PixelFormatFind(PixelFormat.D32_SFLOAT).format);
+    Start(true);
+    CopyPictures();
+    testPictures();
+    testTextures();
+    testMaterials();
+    testMistakes();
+    testMeshes();
+    Stop();
+    testData();
+    testReloading();
+    countup<i> 1..3 { if (gFrames.Begin()) { gFrames.Use(ImageUse.ColorAttachment); gFrames.End(); }; };    // so what was destroyed goes
+    print("{} textures, {} images free\n", gBindings.freeTextures.size(), gBindings.freeImagesRGB8.size());
+    gFrames.Stop();
+    gGpu.Stop();
+    gWindow.Close();
+    gRenderPasses.free();
+    gSettings.settings.free();
+    gLogFilters.free();
+    gLogger.early.free();
+};
+
+void EmptyFolder(string &folder)
+{
+    PlatformMakeFolder(folder);
+    dir d;
+    dir_open(folder, d);
+    string entry;
+    dir_entry_type type;
+    array<string> found;
+    while (dir_getnext(d, entry, type) == file_error_code.Success) { if (type == dir_entry_type.File) { found.append(folder + "/" + entry); }; };
+    dir_close(d);
+    iterate<i, path&> found { file_erase(path); };
+};
+
+i32 main()
+{
+    PlatformMakeFolder("build/test_assets");
+    EmptyFolder("build/test_assets/src");
+    EmptyFolder("build/test_assets/data");
+    i32 before = heapAllocations();
+    test();
+    print("{} validation problems, {} failed, {} leaked\n", gGpu.problems.load(), gFailed, heapAllocations() - before);
+    return gFailed;
+};

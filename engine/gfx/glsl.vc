@@ -1,0 +1,79 @@
+// Writes GLSL for VIZC structs, so shaders see them without being told twice what's in them (Vahl's ShaderManager).
+import "uniforms.vc";
+import "core/strings.vc";
+import "core/log.vc";
+
+// The program's struct with this name, or an empty reference.
+reflect_type &FindStruct(string &name)
+{
+    reflect_type &none;
+    iterate<i, t&> reflect_types()
+    {
+        string its = t.name;
+        if (t.type == ReflectionType.struct && StringSame(its, name)) { return t; };
+    };
+    return none;
+};
+
+// How GLSL sees a type in a block of uniforms (by its std140 rules). `name` is empty if it can't be in one.
+struct GlslType { string name; i32 align; i32 size; };
+GlslType GlslFindType(reflect_type &type)
+{
+    string name = type.name;
+    switch (name)
+    {
+        case "f32": return { "float", 4, 4 };
+        case "i32": return { "int", 4, 4 };
+        case "u32": return { "uint", 4, 4 };
+        case "vec2": return { "vec2", 8, 8 };
+        case "vec3": return { "vec3", 16, 12 };
+        case "vec4": return { "vec4", 16, 16 };
+        case "ivec2": return { "ivec2", 8, 8 };
+        case "ivec3": return { "ivec3", 16, 12 };
+        case "ivec4", "texidx4", "smpidx4", "imgidx4": return { "ivec4", 16, 16 };
+        case "mat4x4": return { "mat4", 16, 64 };
+        default: GlslType none; return none;
+    };
+};
+
+// The block for a struct, which shaders use as `variable`.member. Empty, after saying why, if GLSL would lay it out differently.
+string GlslUniforms(reflect_type &type, string &variable, i32 binding)
+{
+    string none;
+    string text = string.format("layout(set = 1, binding = {}) uniform {} {{", binding, type.name);
+    i32 at = 0;
+    iterate<i, m&> type.members
+    {
+        bool isArray = m.type.type == ReflectionType.array;
+        reflect_type &item := m.type;
+        if (isArray) { item := m.type.itemType; };
+        GlslType info = GlslFindType(item);
+        if (info.name.size() == 0 || (isArray && info.size % 16 != 0))
+        {
+            Error(string.format("{}.{} can't be in a shader's uniforms, as it's {}", type.name, m.name, m.type.name));
+            return none;
+        };
+        at = (at + info.align - 1) / info.align * info.align;
+        if (m.offset != at)
+        {
+            Error(string.format("{}.{} is at byte {}, but shaders would look for it at {}. Fill the gap before it", type.name, m.name, m.offset, at));
+            return none;
+        };
+        if (isArray) { text += string.format(" {} {}[{}];", info.name, m.name, m.type.count); at += info.size * m.type.count; }
+        else { text += string.format(" {} {};", info.name, m.name); at += info.size; };
+    };
+    return text + string.format(" }} {};\n", variable);
+};
+
+// A vertex shader's inputs for a vertex struct. FindVertexFields makes the pipeline's side.
+string GlslVertexInputs(reflect_type &vertex)
+{
+    string text;
+    iterate<i, m&> vertex.members
+    {
+        GlslType info = GlslFindType(m.type);
+        if (StringSame(info.name, "uint")) { info.name = "vec4"; };             // a colour
+        text += string.format("layout(location = {}) in {} {};\n", i, info.name, m.name);
+    };
+    return text;
+};

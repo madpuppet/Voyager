@@ -1,0 +1,52 @@
+// Reads picture files (PNG, JPEG, TGA and BMP) into pixels for a GpuTexture.
+import "core/strings.vc";
+import "core/log.vc";
+import "gfx/texture.vc";
+
+extern rawptr voyager_image_load(rawptr data, i32 size, i32 &width, i32 &height, i32 &channels, i32 &channelBytes);     // native/image.c
+extern void voyager_image_free(rawptr pixels);
+
+struct Picture
+{
+    i32 width;
+    i32 height;
+    PixelFormat format;
+    array<u8> pixels;                  // from the top left
+};
+
+// Colours are sRGB, and pictures of one or two channels are plain numbers, as in Vahl. With three it adds an alpha of 255,
+// as graphics cards don't have three. 16 bit pictures can only have one channel, such as heights.
+bool ReadPicture(array<u8> &file, Picture &picture)
+{
+    i32 channels;
+    i32 channelBytes;
+    rawptr first := file[0];
+    rawptr pixels = voyager_image_load(first, file.size(), picture.width, picture.height, channels, channelBytes);
+    if (!pixels.valid) { return false; };
+    i32 count = picture.width * picture.height;
+    bool ok = channelBytes == 1 || channels == 1;
+    if (ok && channels == 3)
+    {
+        picture.format = PixelFormat.R8G8B8A8_SRGB;
+        picture.pixels.set_size(count * 4);
+        countup<i> 0..count - 1
+        {
+            countup<c> 0..2 { u8 &from := cast<rawptr>(cast<i64>(pixels) + cast<i64>(i * 3 + c)); picture.pixels[i * 4 + c] = from; };
+            picture.pixels[i * 4 + 3] = 255;
+        };
+    }
+    elif (ok)
+    {
+        if (channelBytes == 2) { picture.format = PixelFormat.R16_UNORM; }
+        else
+        {
+            array<PixelFormat, 4> formats = { PixelFormat.R8_UNORM, PixelFormat.R8G8_UNORM, PixelFormat.Undefined, PixelFormat.R8G8B8A8_SRGB };
+            picture.format = formats[channels - 1];
+        };
+        picture.pixels.set_size(count * channels * channelBytes);
+        rawptr to := picture.pixels[0];
+        memcpy(to, pixels, cast<u64>(picture.pixels.size()));
+    };
+    voyager_image_free(pixels);
+    return ok;
+};

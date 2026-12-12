@@ -1,0 +1,378 @@
+// Textures, shaders, materials, meshes and the like, by name (Vahl's AssetManager, AssetFactory and AssetLoadedManager).
+//
+//     gAssets.Start();                                          // once gFrames has started and the files are mounted
+//     StaticMesh &room := GetMesh("viking_room");               // loads in the background, with everything it needs
+//     ... if (room.IsLoaded()) { room.Draw(pass); };
+//     gAssets.Release(room);
+//
+// Everyone who asks for a name shares one asset, which stays until each of them has released it.
+//
+// An asset is made from its source files in "src:" ("viking_room.obj"), and what comes of that is saved in "data:"
+// ("viking_room.vamdl"). Next time that's loaded instead, unless a source file is newer. A game that ships needs only "data:".
+import "core/files.vc";
+import "core/log.vc";
+import "core/serializer.vc";
+import "core/threads.vc";
+import "textures.vc";
+import "shaders.vc";
+import "materials.vc";
+import "meshes.vc";
+
+enum AssetState { Loading, Loaded, Failed };
+
+// What a kind of asset does. Update calls TakeOver on the drawing thread, and the rest can be called on any.
+interface Asset
+{
+    AssetInfo &Info();
+    bool Build(array<SourceFile> &files);          // from source files, in the order its AssetKind has them
+    void Write(BinaryWriter &writer);              // what "data:" keeps
+    bool Read(BinaryReader &reader);
+    void AskFor();                                 // gets the assets it needs, and calls gAssets.WaitFor with each
+    bool Make();                                   // the rest of its loading, once those have loaded or failed
+    bool TakeOver(Asset newer);                    // swaps what it holds with one loaded from changed files
+    void Free();                                   // what it holds, and the assets it got
+};
+function Asset AssetMaker();
+
+struct SourceFile { string path; array<u8> data; };              // empty if it's one that can be missing
+
+struct AssetKind
+{
+    string name;
+    string ext;                        // of its files in "data:"
+    i32 version;                       // goes up when what Write writes changes, so that older files are made again
+    array<string> sources;             // the extensions each source file can have: ".png,.tga". A ? at the end: it can be missing
+    AssetMaker make;
+};
+
+struct AssetInfo                       // every asset has one
+{
+    string kind;
+    string name;
+    atomic<i32> state;                 // an AssetState
+
+    // the rest is for gAssets, which locks them
+    bool highPriority;
+    bool fromCode;                     // not from files
+    bool reloading;
+    i32 references = 1;
+    i32 waitingFor;                    // how many assets it still needs
+    array<Asset> waiting;              // assets that need this one
+    Asset replaces;                    // set in one made to reload that asset
+    i64 sourceTime;                    // when its source files last changed
+    i64 changedTime;                   // a later time that Refresh has seen once
+
+    bool IsLoaded() { return state.load() == cast<i32>(AssetState.Loaded); };
+    bool HasFailed() { return state.load() == cast<i32>(AssetState.Failed); };
+};
+
+struct AssetCheck { string kind; string name; i64 time; };
+
+struct Assets
+{
+    mutex access;
+    array<AssetKind> kinds;
+    hashtable<Asset> assets;           // by AssetKey
+    WorkerFarm &farm;
+    array<Asset> reloaded;             // for Update
+    atomic_flag refreshing;
+    bool stopping;
+
+    void Start()
+    {
+        stopping = false;
+        farm := new WorkerFarm;
+        farm.Start(ThreadGUID.AssetManager, "assets", ClampI32(cpu_count() - 2, 2, 8));
+        kinds = { TextureKind(), ShaderKind(), MaterialKind(), MeshKind() };
+    };
+
+    // On the drawing thread, before gFrames.Stop. Frees every asset, whether or not it's been released.
+    void Stop()
+    {
+        Wait();
+        farm.Stop();
+        delete farm;
+        stopping = true;                                         // so Release leaves them to this
+        iterate<i, asset> reloaded { asset.Free(); delete asset; };
+        iterate<i, asset> assets { asset.Free(); delete asset; };
+        reloaded.free();
+        assets.free();
+        kinds.free();
+    };
+
+    void Wait() { farm.Wait(); };      // until everything asked for so far has loaded. Not from a task of its own
+
+    void AddKind(AssetKind &kind) { kinds.append(kind); };       // a game can have its own
+
+    // The asset, which starts loading if nobody has it yet. Release it when done. GetTexture and the like are easier to use.
+    Asset Get(string &kind, string &name, bool highPriority)
+    {
+        lock (access)
+        {
+            Asset found := Find(kind, name);
+            if (found.valid) { found.Info().references += 1; return found; };
+            Asset asset := FindKind(kind).make();
+            asset.Info().highPriority = highPriority;
+            Add(asset, kind, name);
+            return asset;
+        };
+    };
+
+    // An asset made by the program instead of from files. It only has to AskFor and Make, unless it's Loaded already. False if
+    // the name is taken.
+    bool AddMade(Asset asset, string &kind, string &name)
+    {
+        lock (access)
+        {
+            if (Find(kind, name).valid) { Error(string.format("there's already a {} called {}", kind, name)); return false; };
+            asset.Info().fromCode = true;
+            Add(asset, kind, name);
+            return true;
+        };
+    };
+
+    void Release(Asset asset)
+    {
+        if (stopping || !asset.valid) { return; };
+        lock (access)
+        {
+            asset.Info().references -= 1;
+            DropIfUnused(asset);
+        };
+    };
+
+    // For AskFor: `asset` needs this one before Make.
+    void WaitFor(Asset asset, Asset needed)
+    {
+        lock (access)
+        {
+            if (needed.Info().state.load() != cast<i32>(AssetState.Loading)) { return; };
+            needed.Info().waiting.append(asset);
+            asset.Info().waitingFor += 1;
+        };
+    };
+
+    // ------------------------------------------------------------------ reloading
+
+    // Looks for source files that have changed since they were loaded, in the background, and loads them again. Call it about
+    // once a second while developing. A change is loaded the second time it's seen, as the file could still be being written.
+    void Refresh()
+    {
+        if (refreshing.test_and_set()) { return; };
+        pointer me := this;
+        farm.AddTask([me] () { Assets &all := me; all.CheckFiles(); all.refreshing.clear(); }, false);
+    };
+
+    // Puts reloaded assets in place. On the drawing thread, between frames. If one didn't load, the old one stays.
+    void Update()
+    {
+        array<Asset> ready;
+        lock (access) { ready = reloaded; reloaded.clear(); };
+        bool retry = false;
+        iterate<i, newer> ready
+        {
+            Asset asset := newer.Info().replaces;
+            AssetInfo &info := asset.Info();
+            if (newer.Info().IsLoaded() && asset.TakeOver(newer))
+            {
+                if (info.HasFailed()) { retry = true; };
+                info.state.store(cast<i32>(AssetState.Loaded));
+                Log("Asset", string.format("reloaded {} {}", info.kind, info.name));
+            };
+            newer.Free();
+            lock (access)
+            {
+                info.sourceTime = newer.Info().sourceTime;
+                info.reloading = false;
+                DropIfUnused(asset);
+            };
+            delete newer;
+        };
+        if (!retry) { return; };
+        lock (access)                                            // one that had failed could be why others did
+        {
+            array<Asset> failed;
+            iterate<i, asset> assets { if (asset.Info().HasFailed()) { failed.append(asset); }; };
+            iterate<i, asset> failed { Reload(asset); };
+        };
+    };
+
+    // ------------------------------------------------------------------ the rest is for the functions above
+
+    i64 AssetKey(string &kind, string &name) { return StringHash64(kind + ":" + name); };
+    Asset Find(string &kind, string &name)
+    {
+        Asset none;
+        i64 key = AssetKey(kind, name);
+        if (assets.contains(key)) { return assets.find(key); };
+        return none;
+    };
+    AssetKind &FindKind(string &name)
+    {
+        iterate<i, k&> kinds { if (StringSame(k.name, name)) { return k; }; };
+        Error("there's no kind of asset called " + name);
+        return kinds[0];
+    };
+
+    void Add(Asset asset, string &kind, string &name)
+    {
+        AssetInfo &info := asset.Info();
+        info.kind = kind;
+        info.name = name;
+        if (!info.replaces.valid) { assets.insert(AssetKey(kind, name), asset); };
+        if (info.IsLoaded()) { return; };
+        farm.AddTask([asset] () { gAssets.Load(asset); }, info.highPriority);
+    };
+
+    void DropIfUnused(Asset asset)
+    {
+        AssetInfo &info := asset.Info();
+        if (info.references > 0 || info.reloading || info.state.load() == cast<i32>(AssetState.Loading)) { return; };
+        assets.remove(AssetKey(info.kind, info.name));
+        asset.Free();
+        delete asset;
+    };
+
+    void Load(Asset asset)             // a task
+    {
+        AssetInfo &info := asset.Info();
+        AssetKind &kind := FindKind(info.kind);
+        info.waitingFor = 1;                                     // this task
+        if (!info.fromCode && !LoadFiles(asset, info, kind)) { Finish(asset, false); return; };
+        asset.AskFor();
+        bool ready;
+        lock (access) { info.waitingFor -= 1; ready = info.waitingFor == 0; };
+        if (ready) { Finish(asset, true); };
+    };
+
+    void Finish(Asset asset, bool ok)
+    {
+        ok = ok && asset.Make();
+        AssetInfo &info := asset.Info();
+        AssetState state = AssetState.Failed;
+        if (ok) { state = AssetState.Loaded; };
+        lock (access)
+        {
+            info.state.store(cast<i32>(state));
+            iterate<i, other> info.waiting
+            {
+                AssetInfo &its := other.Info();
+                its.waitingFor -= 1;
+                if (its.waitingFor == 0) { farm.AddTask([other] () { gAssets.Finish(other, true); }, its.highPriority); };
+            };
+            info.waiting.free();
+            if (info.replaces.valid) { reloaded.append(asset); }
+            else { DropIfUnused(asset); };
+        };
+    };
+
+    // Finds its source files, and when the newest was written. False if one that it has to have is missing.
+    bool FindSources(AssetKind &kind, string &name, array<SourceFile> &files, i64 &newest)
+    {
+        bool all = true;
+        newest = 0;
+        iterate<i, choices&> kind.sources
+        {
+            SourceFile file1;
+            bool optional = choices[choices.size() - 1] == '?';
+            array<string> extensions = StringSplit(StringReplace(choices, '?', ' '), ',');
+            iterate<e, ext&> extensions
+            {
+                string path = "src:" + name + ext;
+                i64 time = gFileManager.GetTimestamp(path);
+                if (time == 0) { continue; };
+                file1.path = path;
+                newest = MaxI64(newest, time);
+                break;
+            };
+            if (file1.path.size() == 0 && !optional) { all = false; };
+            files.append(file1);
+        };
+        return all;
+    };
+
+    bool LoadFiles(Asset asset, AssetInfo &info, AssetKind &kind)
+    {
+        array<SourceFile> files;
+        bool all = FindSources(kind, info.name, files, info.sourceTime);
+        string path = "data:" + info.name + kind.ext;
+        i64 made = gFileManager.GetTimestamp(path);
+        if (made > 0 && !info.replaces.valid && (!all || made > info.sourceTime) && ReadMade(asset, kind, path)) { return true; };
+        if (!all)
+        {
+            Error(string.format("there's no {} called {}: it needs a {} file", info.kind, info.name, kind.sources[0]));
+            return false;
+        };
+
+        iterate<i, f&> files
+        {
+            if (f.path.size() > 0 && !gFileManager.LoadFile(f.path, f.data)) { Error("couldn't read " + f.path); return false; };
+        };
+        if (!asset.Build(files)) { return false; };              // it says why
+        BinaryWriter writer;
+        writer.WriteU16(cast<u16>(kind.version));
+        writer.WriteString(info.name);
+        asset.Write(writer);
+        if (!gFileManager.SaveFile(path, Compress(writer.data))) { Log("Asset", "couldn't save " + path); };
+        return true;
+    };
+
+    bool ReadMade(Asset asset, AssetKind &kind, string &path)    // false to make it again
+    {
+        array<u8> block;
+        array<u8> data;
+        if (!gFileManager.LoadFile(path, block) || !Decompress(block, data)) { return false; };
+        BinaryReader reader;
+        reader.Open(data);
+        if (cast<i32>(reader.ReadU16()) != kind.version) { return false; };
+        reader.ReadString();
+        return asset.Read(reader) && reader.IsGood();
+    };
+
+    void Reload(Asset asset)
+    {
+        AssetInfo &info := asset.Info();
+        if (info.fromCode || info.reloading || info.state.load() == cast<i32>(AssetState.Loading)) { return; };
+        info.reloading = true;
+        Asset newer := FindKind(info.kind).make();
+        newer.Info().replaces := asset;
+        Add(newer, info.kind, info.name);
+    };
+
+    void CheckFiles()                  // a task
+    {
+        array<AssetCheck> checks;
+        bool failed = false;
+        lock (access)
+        {
+            iterate<i, asset> assets
+            {
+                AssetInfo &info := asset.Info();
+                failed = failed || info.HasFailed();
+                if (!info.fromCode) { checks.append({ info.kind, info.name, 0 }); };
+            };
+        };
+        if (failed) { gFileManager.Rescan(); };                  // its file could be there now
+        iterate<i, check&> checks
+        {
+            array<SourceFile> files;
+            if (!FindSources(FindKind(check.kind), check.name, files, check.time)) { check.time = 0; };
+        };
+        lock (access)
+        {
+            iterate<i, check&> checks
+            {
+                Asset asset := Find(check.kind, check.name);
+                if (!asset.valid || check.time == 0) { continue; };
+                AssetInfo &info := asset.Info();
+                if (info.reloading) { continue; };
+                if (check.time == info.sourceTime) { info.changedTime = 0; continue; };
+                if (check.time != info.changedTime) { info.changedTime = check.time; continue; };
+                info.changedTime = 0;
+                Reload(asset);
+            };
+        };
+    };
+};
+
+Assets gAssets;

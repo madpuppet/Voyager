@@ -305,3 +305,13 @@ i64 PointerAddress(pointer p)
     PointerParts &parts := raw;
     return parts.address;
 };
+pointer PointerMake(i64 address, reflect_type &type)             // points at what's there as this type, which has to be right
+{
+    pointer p;
+    rawptr raw := p;
+    PointerParts &parts := raw;
+    rawptr about := type;
+    parts.address = address;
+    parts.type = cast<i64>(about);
+    return p;
+};

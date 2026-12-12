@@ -281,6 +281,7 @@ struct Gpu
         VkPhysicalDeviceVulkan13Features use13;
         use13.dynamicRendering = VK_TRUE;
         use13.synchronization2 = VK_TRUE;
+        use13.shaderDemoteToHelperInvocation = VK_TRUE;                          // what "discard" becomes. Vulkan 1.3 always has it
         VkPhysicalDeviceVulkan12Features use12;                                  // for gBindings' arrays of textures
         use13.pNext := use12;
         use12.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
@@ -289,15 +290,18 @@ struct Gpu
         use12.descriptorBindingUpdateUnusedWhilePending = VK_TRUE;
         use12.descriptorBindingPartiallyBound = VK_TRUE;
         use12.samplerMirrorClampToEdge = VK_TRUE;
-        VkPhysicalDeviceFeatures has;
-        vkGetPhysicalDeviceFeatures(physical, has);
+        VkPhysicalDeviceVulkan12Features has12;                                  // some of what it needn't have
+        VkPhysicalDeviceFeatures2 has;
+        has.pNext := has12;
+        vkGetPhysicalDeviceFeatures2(physical, has);
+        use12.shaderStorageImageArrayNonUniformIndexing = has12.shaderStorageImageArrayNonUniformIndexing;
         VkPhysicalDeviceFeatures2 use;
         use.pNext := use13;
         use.features.samplerAnisotropy = VK_TRUE;
         use.features.shaderSampledImageArrayDynamicIndexing = VK_TRUE;
         use.features.shaderStorageImageArrayDynamicIndexing = VK_TRUE;
         use.features.shaderStorageImageExtendedFormats = VK_TRUE;
-        use.features.textureCompressionBC = has.textureCompressionBC;            // phones don't have it
+        use.features.textureCompressionBC = has.features.textureCompressionBC;            // phones don't have it
         string swapchainName = "VK_KHR_swapchain";
         array<rawptr, 1> extensions = { swapchainName.cstr() };
         VkDeviceCreateInfo info;

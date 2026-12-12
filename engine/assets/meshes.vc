@@ -1,0 +1,151 @@
+// Models that don't bend, from .obj files (Vahl's StaticMesh). The material is the one named after the .obj's .mtl file.
+import "assets.vc";
+import "obj.vc";
+import "gfx/frames.vc";
+import "gfx/geometry.vc";
+
+struct StaticMesh : Asset
+{
+    AssetInfo info;
+    Geometry geometry;
+    Material &material;
+    string materialName;
+    volume bounds;
+    ObjModel model;                    // only while it loads
+
+    bool IsLoaded() { return info.IsLoaded(); };                 // and its material has loaded, or failed
+    AssetInfo &Info() { return info; };
+
+    // Draws it with its own material, where the UniformSlot.Model uniforms put it. False if there's nothing to draw in this pass.
+    bool Draw(i32 pass)
+    {
+        if (!info.IsLoaded() || !material.Bind(pass)) { return false; };
+        gFrames.BindGeometry(geometry);
+        gFrames.DrawIndexed(0, geometry.indexCount);
+        return true;
+    };
+
+    // Draws it once for each of these, with another material, or with its own if that's nullptr.
+    bool DrawInstances(i32 pass, array<UBO_Model> &models, Material &other)
+    {
+        Material &used := material;
+        if (other.valid) { used := other; };
+        if (!info.IsLoaded() || !used.Bind(pass)) { return false; };
+        gFrames.BindGeometry(geometry);
+        iterate<i, m&> models
+        {
+            pointer p := m;
+            gBindings.SetUniforms(UniformSlot.Model, p);
+            gFrames.DrawIndexed(0, geometry.indexCount);
+        };
+        return true;
+    };
+
+    // ------------------------------------------------------------------ loading
+
+    bool Build(array<SourceFile> &files)
+    {
+        string path = files[0].path;
+        string &text := files[0].data;
+        if (!ReadObj(path, text, model)) { return false; };
+        materialName = model.material;
+        if (materialName.size() == 0) { Error(path + " has no mtllib line, which says what its material is called"); return false; };
+        return true;
+    };
+
+    void Write(BinaryWriter &writer)   // as Vahl's .vamdl
+    {
+        i32 size = model.vertices.size() * VertexSize();
+        writer.WriteU32(cast<u32>(size));
+        rawptr first := model.vertices[0];
+        writer.WriteBytes(first, size);
+        size = model.indices.size() * 4;
+        writer.WriteU32(cast<u32>(size));
+        first := model.indices[0];
+        writer.WriteBytes(first, size);
+        writer.WriteString(materialName);
+    };
+    bool Read(BinaryReader &reader)
+    {
+        array<u8> block = reader.ReadBlock();
+        if (block.size() == 0 || block.size() % VertexSize() != 0) { return false; };
+        model.vertices.set_size(block.size() / VertexSize());
+        rawptr to := model.vertices[0];
+        memcpy(to, BlockData(block), cast<u64>(block.size()));
+        block = reader.ReadBlock();
+        if (block.size() == 0 || block.size() % 12 != 0) { return false; };
+        model.indices.set_size(block.size() / 4);
+        to := model.indices[0];
+        memcpy(to, BlockData(block), cast<u64>(block.size()));
+        u32 count = cast<u32>(model.vertices.size());
+        iterate<i, index> model.indices { if (index >= count) { return false; }; };
+        materialName = reader.ReadString();
+        return true;
+    };
+    i32 VertexSize() { return Vertex_p3f_t2f_c4b.reflect.size; };
+
+    void AskFor()
+    {
+        Asset me := this;
+        material := GetMaterial(materialName);
+        gAssets.WaitFor(me, material);
+    };
+    bool Make()
+    {
+        vec3 low = model.vertices[0].pos;
+        vec3 high = low;
+        iterate<i, v&> model.vertices { low = low.min(v.pos); high = high.max(v.pos); };
+        bounds.min = low;
+        bounds.size = high - low;
+        rawptr first := model.vertices[0];
+        bool made = geometry.Make(first, model.vertices.size() * VertexSize(), model.indices);
+        ObjModel none;
+        model = none;
+        return made;
+    };
+    bool TakeOver(Asset newer)
+    {
+        StaticMesh &other := newer;
+        Geometry old = geometry;
+        geometry = other.geometry;
+        other.geometry = old;
+        Material &mine := material;
+        material := other.material;
+        other.material := mine;
+        materialName = other.materialName;
+        bounds = other.bounds;
+        return true;
+    };
+    void Free()
+    {
+        geometry.Destroy();
+        if (material.valid) { gAssets.Release(material); };
+        material := nullptr;
+    };
+};
+
+AssetKind MeshKind()
+{
+    AssetKind kind;
+    kind.name = "StaticMesh";
+    kind.ext = ".vamdl";
+    kind.version = 1;
+    kind.sources = { ".obj" };
+    kind.make = [] () { StaticMesh &m := new StaticMesh; Asset a := m; return a; };
+    return kind;
+};
+
+StaticMesh &GetMesh(string &name) { StaticMesh &m := gAssets.Get("StaticMesh", name, false); return m; };
+
+// A mesh the program makes itself. Empty if there's nothing in it, or the name is taken.
+StaticMesh &MakeMesh(string &name, array<Vertex_p3f_t2f_c4b> &vertices, array<u32> &indices, string &materialName)
+{
+    StaticMesh &none;
+    if (vertices.size() == 0 || indices.size() == 0) { Error("there's nothing in the mesh " + name); return none; };
+    StaticMesh &m := new StaticMesh;
+    m.model.vertices = vertices;
+    m.model.indices = indices;
+    m.materialName = materialName;
+    if (!gAssets.AddMade(m, "StaticMesh", name)) { delete m; return none; };
+    return m;
+};

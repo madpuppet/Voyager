@@ -1,0 +1,57 @@
+corners.png: 4 x 4 R8G8B8A8_SRGB, 64 bytes: 255 0 0 255 255 0
+heights.png: 2 x 2 R16_UNORM, 8 bytes: 0 0 232 3 0 128
+photo.jpg: 16 x 16 R8G8B8A8_SRGB, 1024 bytes: 200 100 50 255 200 100
+clear.png: 2 x 2 R8G8B8A8_SRGB, 16 bytes: 10 20 30 128 10 20
+grey.tga: 3 x 2 R8_UNORM, 6 bytes: 77 77 77 77 77 77
+ERROR: src:clear.tex: R8G8B8A8_SRGB can't be R16_UNORM
+ERROR: there's no Texture called missing: it needs a .png,.tga,.jpg file
+ERROR: there's no Texture called missing: it needs a .png,.tga,.jpg file
+more 0.0 8.0, whole 4, one 1.5 two 2
+place 2.0 3.0 4.0, 10.0 20.0 30.0
+ERROR: there's already a Texture called canvas
+ERROR: src:empty.material has no renderpass or compute
+ERROR: src:noshader.material: the pass 'window' needs a shader and a ubo
+ERROR: src:badblend.material: blend can't be 'fuzzy'
+ERROR: src:badcopy.material: copy can't be 'ui'
+ERROR: src:badstruct.material: the program has no struct called 'UBO_None'
+ERROR: src:badmember.material: UBO_Test has no colour
+ERROR: src:badindex.material: UBO_Test has no more[2]
+ERROR: src:badsampler.material: smp in UBO_Test can't be 'lllcn'
+ERROR: the material otherubo has 'UBO_Material' for its shader flat, which has 'UBO_Test'
+ERROR: the material notcompute has 'flat' in the wrong place: compute shaders go in 'compute', and others in a renderpass
+ERROR: nostage.shader:2: a shader needs both VERTEX_SHADER_CODE and FRAGMENT_SHADER_CODE, or just COMPUTE_SHADER_CODE
+ERROR: novertex.shader:1: the program has no vertex struct called Vertex_null
+ERROR: nothreads.shader:2: a compute shader needs THREADS, such as THREADS 16 16 1
+ERROR: UBO_Wrong.second is at byte 4, but shaders would look for it at 16. Fill the gap before it
+ERROR: couldn't build broken.shader's fragment shader:
+broken.shader:20: error: 'nothing' : undeclared identifier
+broken.shader:20: error: 'assign' :  cannot convert from ' temp float' to 'layout( location=0) out highp 4-component vector of float'
+2 errors generated.
+ERROR: couldn't build broken.shader's fragment shader:
+broken.shader:20: error: 'nothing' : undeclared identifier
+broken.shader:20: error: 'assign' :  cannot convert from ' temp float' to 'layout( location=0) out highp 4-component vector of float'
+2 errors generated.
+ERROR: can't draw with the material brokenshader, as its shader broken didn't load
+dent: 9 indices, area 6.000
+numbers: -1.5 0.25 0.01, 0.25 0.25, ffff7f7f, Solid
+ERROR: bad.obj:3: this face isn't right
+ERROR: bad.obj:2: this face isn't right
+ERROR: bad.obj has no faces
+ERROR: src:plain.obj has no mtllib line, which says what its material is called
+square: -0.5 -0.5 to 1.0 1.0
+ERROR: there's already a StaticMesh called made
+ERROR: there's nothing in the mesh nothing
+at 16 47: 255 255 0
+at 48 47: 0 0 255
+at 5 25: 0 0 255
+at 50 10: 0 0 0
+ERROR: there's no StaticMesh called square: it needs a .obj file
+ERROR: there's no Shader called later: it needs a .shader file
+ERROR: can't draw with the material late, as its shader later didn't load
+ERROR: there's no Texture called late: it needs a .png,.tga,.jpg file
+ERROR: couldn't build flat.shader's fragment shader:
+flat.shader:20: error: 'oops' : undeclared identifier
+flat.shader:20: error: 'assign' :  cannot convert from ' temp float' to 'layout( location=0) out highp 4-component vector of float'
+2 errors generated.
+1023 textures, 512 images free
+0 validation problems, 0 failed, 0 leaked

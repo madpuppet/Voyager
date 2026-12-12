@@ -1,0 +1,122 @@
+// Textures from picture files (Vahl's Texture): .png, .tga or .jpg. They get mips, unless a .tex file beside one says otherwise:
+//     mips: false
+//     format: R8G8B8A8_UNORM                  (a PixelFormat with pixels of the same size, such as for normals, which aren't colours)
+import "assets.vc";
+import "image.vc";
+import "core/shad.vc";
+import "gfx/texture.vc";
+
+struct Texture : Asset
+{
+    AssetInfo info;
+    GpuTexture gpu;                    // gpu.index is the texture's number, for shaders: 0, which is white, until it has loaded
+    Picture picture;                   // only while it loads
+    bool mips = true;
+
+    bool IsLoaded() { return info.IsLoaded(); };
+    AssetInfo &Info() { return info; };
+
+    bool Build(array<SourceFile> &files)
+    {
+        if (files[0].data.size() == 0 || !ReadPicture(files[0].data, picture))
+        {
+            Error(files[0].path + " isn't a picture that can be a texture. (16 bit ones can only have one channel)");
+            return false;
+        };
+        string &text := files[1].data;
+        array<ShadNode> settings = ShadParse(text);
+        iterate<i, node&> settings
+        {
+            if (node.IsName("mips")) { mips = node.Bool(0); }
+            elif (node.IsName("format"))
+            {
+                PixelFormat format;
+                string name = node.Text(0);
+                if (!PixelFormat.from_string(name, format) || PixelFormatFind(format).blocks || PixelFormatFind(format).depth ||
+                    PixelFormatFind(format).bytes != PixelFormatFind(picture.format).bytes)
+                {
+                    Error(string.format("{}: {} can't be {}", files[1].path, picture.format, name));
+                    return false;
+                };
+                picture.format = format;
+            };
+        };
+        return true;
+    };
+
+    // Vahl's .vatex, with whether to make mips at the end.
+    void Write(BinaryWriter &writer)
+    {
+        writer.WriteU16(cast<u16>(picture.width));
+        writer.WriteU16(cast<u16>(picture.height));
+        writer.WriteU16(cast<u16>(cast<i32>(picture.format)));
+        writer.WriteU16(1);
+        writer.WriteBlock(picture.pixels);
+        writer.WriteBool(mips);
+    };
+    bool Read(BinaryReader &reader)
+    {
+        picture.width = cast<i32>(reader.ReadU16());
+        picture.height = cast<i32>(reader.ReadU16());
+        picture.format = cast<PixelFormat>(cast<i32>(reader.ReadU16()));
+        if (reader.ReadU16() != 1) { return false; };
+        picture.pixels = reader.ReadBlock();
+        mips = reader.ReadBool();
+        return reader.IsGood();
+    };
+
+    void AskFor() { };
+    bool Make()
+    {
+        bool made = gpu.Make(info.name, picture.width, picture.height, picture.format, picture.pixels, mips);
+        picture.pixels.free();
+        return made;
+    };
+    bool TakeOver(Asset newer)
+    {
+        Texture &other := newer;
+        GpuTexture old = gpu;
+        gpu = other.gpu;
+        other.gpu = old;
+        return true;
+    };
+    void Free() { gpu.Destroy(); };
+
+    i32 Index() { if (info.IsLoaded()) { return gpu.index; }; return 0; };
+    i32 ImageIndex() { if (info.IsLoaded()) { return gpu.imageIndex; }; return -1; };
+
+    // For MakeTargetTexture's, on the drawing thread between frames. It keeps the same name, and what uses it finds the new one.
+    bool Resize(i32 width, i32 height)
+    {
+        if (gpu.width == width && gpu.height == height) { return true; };
+        GpuTexture target;
+        if (!target.MakeTarget(info.name, width, height, gpu.format)) { return false; };
+        gpu.Destroy();
+        gpu = target;
+        return true;
+    };
+};
+
+AssetKind TextureKind()
+{
+    AssetKind kind;
+    kind.name = "Texture";
+    kind.ext = ".vatex";
+    kind.version = 2;
+    kind.sources = { ".png,.tga,.jpg", ".tex?" };
+    kind.make = [] () { Texture &t := new Texture; Asset a := t; return a; };
+    return kind;
+};
+
+Texture &GetTexture(string &name) { Texture &t := gAssets.Get("Texture", name, false); return t; };
+
+// Something to draw on, that materials can use by its name. Make them before loading any materials. It's loaded at once.
+Texture &MakeTargetTexture(string &name, i32 width, i32 height, PixelFormat format)
+{
+    Texture &t := new Texture;
+    Texture &none;
+    if (!t.gpu.MakeTarget(name, width, height, format)) { delete t; return none; };
+    t.info.state.store(cast<i32>(AssetState.Loaded));
+    if (!gAssets.AddMade(t, "Texture", name)) { t.Free(); delete t; return none; };
+    return t;
+};

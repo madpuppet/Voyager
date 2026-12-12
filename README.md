@@ -19,8 +19,8 @@ powershell -ExecutionPolicy Bypass -File tests\run_tests.ps1
 ```
 
 The tests build and run each `tests\run\*.vc` optimised and with `--debug`. The `_vahl` tests compare with the output of
-Vahl's own C++ code (the maths bit for bit); `tests\vahl\make_reference.ps1` remakes that output. The `triangle` and `quad`
-tests draw in a hidden window and check the pixels, so they need a graphics card with Vulkan 1.3.
+Vahl's own C++ code (the maths bit for bit); `tests\vahl\make_reference.ps1` remakes that output. The `triangle`, `quad` and
+`assets` tests draw in a hidden window and check the pixels, so they need a graphics card with Vulkan 1.3.
 
 ## Layout
 
@@ -31,8 +31,9 @@ tests draw in a hidden window and check the pixels, so they need a graphics card
 | `engine/platform/<platform>` | every other operating system call, behind the same `Platform...` functions on each platform |
 | `engine/gfx` | Vulkan |
 | `engine/gfx/shaders` | what shaders include: `#include "bindings.glsl"` |
-| `examples` | small programs: `examples\run.ps1 triangle`, or `quad` |
-| `native` | C code, which `tools\vizc.ps1` builds into a library when it changes: zlib 1.3.1 (its licence is in `zlib.h`) |
+| `engine/assets` | textures, shaders, materials and meshes, from files |
+| `examples` | small programs: `examples\run.ps1 triangle`, `quad`, or `model`, which draws a TrainDefense2 model |
+| `native` | C code, which `tools\vizc.ps1` builds into a library when it changes: zlib 1.3.1 (its licence is in `zlib.h`) and stb_image 2.29 (public domain) |
 
 ## What's ported
 
@@ -62,6 +63,46 @@ tests draw in a hidden window and check the pixels, so they need a graphics card
 | `engine/gfx/geometry.vc` | `VahlGeometryBuffer` and the vertex format |
 | `engine/gfx/pipeline.vc` | the pipelines of `MaterialPlatformData`: blending, culling and depth |
 | `engine/gfx/gpu_timers.vc` | GPU timing and debug labels in `PIL` |
+| `engine/gfx/glsl.vc` | `ShaderManager`: what shaders are told about the program's structs |
+| `engine/gfx/passes.vc` | the passes' names, from `RenderSceneManager` |
+| `engine/assets/assets.vc` | `Asset`, `AssetRef`, `AssetFactory`, `AssetManager` and `AssetLoadedManager` |
+| `engine/assets/textures.vc`, `image.vc` | `Texture` |
+| `engine/assets/shaders.vc` | `Shader` |
+| `engine/assets/materials.vc` | `Material` |
+| `engine/assets/meshes.vc`, `obj.vc` | `StaticMesh` |
+
+### Coming from Vahl's assets
+
+```c
+gAssets.Start();                                // after the window, gGpu and gFrames, with "src:" and "data:" mounted
+i32 pass = AddRenderPass("main", color, depth); // before loading materials that draw in it
+StaticMesh &room := GetMesh("viking_room");     // loads in the background, with its material, shader and textures
+...
+room.Draw(pass);                                // nothing until it has loaded
+gAssets.Release(room);
+```
+
+* TrainDefense2's `.shader`, `.material`, `.obj` and picture files work as they are. Textures and meshes come out byte for byte
+  as Vahl builds them.
+* There are no destructors, so what `GetTexture` and the like give has to be released by hand, once for each time it was got.
+* `IsLoaded` is true once everything the asset needs has loaded too, so nobody waits for callbacks. A texture that can't be
+  loaded is white, and a material whose shader can't be doesn't draw.
+* `"data:"` is made again when the newest source file is newer. Vahl compared the oldest, so changing only a `.tex` did nothing.
+* `gAssets.Refresh()` looks for changed source files, and `gAssets.Update()` swaps in what was loaded from them. If a change
+  doesn't load, the old one stays. Both are the same on every platform, where Vahl used Windows's file notifications.
+* A shader's uniforms can be any struct in the program whose name starts with `UBO_`, with nothing to register. One that GLSL
+  would lay out differently is an error. In a game's own struct, `texidx4`, `smpidx4` and `imgidx4` members are the ones that
+  materials fill in with textures, samplers and images.
+* Compiling a shader reports errors with the `.shader` file's own line numbers. Whole numbers from the vertex to the fragment
+  shader are `flat`, as GLSL insists.
+* `SetUniform_vec4("blendColor", v)` is now `UBO_Material &u := material.Uniforms(pass); if (u.valid) { u.blendColor = v; };`.
+* A mistake in a material (a name the struct doesn't have, a sampler without six letters) is an error. Vahl carried on.
+* Textures have mips. A `.tex` file beside the picture, which Vahl never read, can turn them off (`mips: false`) or set its
+  format (`format: R8G8B8A8_UNORM`, for normals).
+* A shader has one set of pipelines, which its materials share.
+* A texture the program draws on is made with `MakeTargetTexture`, and materials use it by name.
+* `.vatex`, `.vashdr` and `.vamat` files have changed, so keep Voyager's `"data:"` apart from Vahl's.
+* Left out until something needs them: the asset server, and choosing what a platform's compiled files are.
 
 ### Coming from Vahl's PIL
 
@@ -86,7 +127,7 @@ tests draw in a hidden window and check the pixels, so they need a graphics card
 * A pipeline's vertex inputs come from its vertex struct by reflection, so a new vertex format is only a struct.
 * `SamplerWrap_MirrorRepeat` and `MirrorClamp` did each other's job in Vahl.
 * Vahl had arrays of 3D and cube textures too, which nothing put anything in. They're left out until something needs them.
-* Still to come: the sound device, watching for changed files, loading pictures, shaders and materials from files.
+* Still to come: the sound device.
 
 ### Coming from Vahl's core
 

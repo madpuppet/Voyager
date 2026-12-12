@@ -24,6 +24,7 @@ f32 MinF32(f32 a, f32 b) { if (a < b) { return a; }; return b; };
 f32 MaxF32(f32 a, f32 b) { if (a > b) { return a; }; return b; };
 i32 MinI32(i32 a, i32 b) { if (a < b) { return a; }; return b; };
 i32 MaxI32(i32 a, i32 b) { if (a > b) { return a; }; return b; };
+i64 MaxI64(i64 a, i64 b) { if (a > b) { return a; }; return b; };
 
 //========== Vectors ============================================
 
