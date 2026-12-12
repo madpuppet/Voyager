@@ -1,0 +1,114 @@
+// How long the GPU takes over each part of a frame, and names for the parts in graphics debuggers (Vahl's GPU profiling).
+//
+//     gGpuTimers.Begin("shadows"); ... gGpuTimers.End();
+//
+// They can be inside each other. `times` is for the last frame that has been measured, which is two behind.
+import "gpu.vc";
+
+struct GpuTime { string name; i32 depth; f64 ms; i32 first; i32 last; };        // `first` and `last` are its queries
+
+struct GpuTimerFrame { VkQueryPool pool; i32 used; array<GpuTime> times; };
+
+struct GpuTimers
+{
+    array<GpuTime> times;
+    array<GpuTimerFrame, 2> frames;
+    i32 index;
+    VkCommandBuffer commands;
+    array<i32> open;                   // in the frame's times
+    u64 mask;                          // the bits that count in a timestamp: none if the device has no timers
+
+    bool Start()                       // gFrames calls these
+    {
+        u32 count;
+        vkGetPhysicalDeviceQueueFamilyProperties(gGpu.physical, count, nullptr);
+        array<VkQueueFamilyProperties> families;
+        families.set_size(cast<i32>(count));
+        vkGetPhysicalDeviceQueueFamilyProperties(gGpu.physical, count, families[0]);
+        u64 one = 1;
+        mask = (one << cast<u8>(families[cast<i32>(gGpu.family)].timestampValidBits)) - 1;
+        VkQueryPoolCreateInfo info;
+        info.queryType = VkQueryType.VK_QUERY_TYPE_TIMESTAMP;
+        info.queryCount = 256;
+        iterate<i, f&> frames { if (!VkOk(vkCreateQueryPool(gGpu.device, info, nullptr, f.pool), "vkCreateQueryPool")) { return false; }; };
+        return true;
+    };
+
+    void Stop()
+    {
+        iterate<i, f&> frames
+        {
+            vkDestroyQueryPool(gGpu.device, f.pool, nullptr);
+            GpuTimerFrame none;
+            f = none;
+        };
+        times.free();
+        open.free();
+    };
+
+    void BeginFrame(VkCommandBuffer frameCommands, i32 frameIndex)              // once the GPU has finished the one before in its place
+    {
+        index = frameIndex;
+        commands = frameCommands;
+        GpuTimerFrame &f := frames[index];
+        if (f.used > 0)
+        {
+            array<u64, 256> ticks;
+            rawptr to := ticks[0];
+            VkResult got = vkGetQueryPoolResults(gGpu.device, f.pool, 0, cast<u32>(f.used), cast<u64>(f.used) * 8, to, 8, VkQueryResultFlags.VK_QUERY_RESULT_64_BIT);
+            if (got == VkResult.VK_SUCCESS)
+            {
+                iterate<i, t&> f.times
+                {
+                    if (t.last < 0) { continue; };
+                    u64 took = (ticks[t.last] - ticks[t.first]) & mask;
+                    t.ms = cast<f64>(took) * cast<f64>(gGpu.properties.limits.timestampPeriod) / 1000000.0;
+                };
+                times = f.times;
+            };
+        };
+        f.times.clear();
+        f.used = 0;
+        open.clear();
+        vkCmdResetQueryPool(commands, f.pool, 0, 256);
+    };
+
+    void Begin(string &name)
+    {
+        if (gGpu.validating)
+        {
+            VkDebugUtilsLabelEXT label;
+            label.pLabelName = name.cstr();
+            label.color = { 0.2, 0.2, 0.8, 1.0 };
+            vkCmdBeginDebugUtilsLabelEXT(commands, label);
+        };
+        GpuTimerFrame &f := frames[index];
+        GpuTime time;
+        time.name = name;
+        time.depth = open.size();
+        time.last = -1;
+        open.append(f.times.size());
+        time.first = Query();
+        f.times.append(time);
+    };
+
+    void End()
+    {
+        if (open.size() == 0) { Error("a GPU timer ended that hadn't begun"); return; };
+        GpuTime &time := frames[index].times[open[open.size() - 1]];
+        open.remove(open.size() - 1);
+        if (time.first >= 0) { time.last = Query(); };
+        if (gGpu.validating) { vkCmdEndDebugUtilsLabelEXT(commands); };
+    };
+
+    i32 Query()                        // -1 if there are none left
+    {
+        GpuTimerFrame &f := frames[index];
+        if (mask == 0 || f.used == 256) { return -1; };
+        vkCmdWriteTimestamp2(commands, VkPipelineStageFlags2.VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, f.pool, cast<u32>(f.used));
+        f.used += 1;
+        return f.used - 1;
+    };
+};
+
+GpuTimers gGpuTimers;

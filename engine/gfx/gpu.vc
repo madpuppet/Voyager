@@ -14,6 +14,10 @@ struct GpuBuffer
     rawptr mapped;                     // where the CPU sees it, if it does
 };
 
+function void GpuWork(VkCommandBuffer commands);
+function void GpuTask();
+struct LaterTask { u64 frame; GpuTask work; };
+
 struct CText { rawptr text; };          // a C string in an array for C: := to an item that's a bare rawptr copies that instead
 
 struct Gpu
@@ -32,13 +36,31 @@ struct Gpu
     VkDevice device;
     u32 family;                        // of queues that draw, compute, copy and present
     VkQueue queue;
+    mutex queueAccess;                 // held while using the queue, as loading can be on another thread than drawing
+
+    mutex onceAccess;                  // for Once
+    VkCommandPool oncePool;
+    VkCommandBuffer onceCommands;
+    VkFence onceDone;
+
+    atomic<u64> frame;                 // the one being recorded, or the next
+    mutex laterAccess;
+    array<LaterTask> later;            // the oldest first
 
     // Once the window is open, on the main thread. The rest of the engine's drawing can be on another.
-    bool Start() { return MakeInstance() && MakeSurface() && ChooseDevice() && MakeDevice(); };
+    bool Start() { return MakeInstance() && MakeSurface() && ChooseDevice() && MakeDevice() && MakeOnce(); };
 
     void Stop()                        // once everything made with it is gone
     {
-        if (device.valid) { vkDeviceWaitIdle(device); vkDestroyDevice(device, nullptr); device = nullptr; };
+        if (device.valid)
+        {
+            WaitIdle();
+            RunLater(true);
+            vkDestroyFence(device, onceDone, nullptr);
+            vkDestroyCommandPool(device, oncePool, nullptr);
+            vkDestroyDevice(device, nullptr);
+            device = nullptr;
+        };
         if (instance.valid)
         {
             vkDestroySurfaceKHR(instance, surface, nullptr);
@@ -50,9 +72,61 @@ struct Gpu
         physical = nullptr;
         validating = false;
         name.free();
+        later.free();
     };
 
-    void WaitIdle() { vkDeviceWaitIdle(device); };
+    void WaitIdle() { lock (queueAccess) { vkDeviceWaitIdle(device); }; };
+
+    // ------------------------------------------------------------------ work outside the frame
+
+    // Has the GPU do what `work` records, now, and waits for it. It can be called from any thread.
+    bool Once(GpuWork &work)
+    {
+        lock (onceAccess)
+        {
+            vkResetFences(device, 1, onceDone);
+            vkResetCommandPool(device, oncePool, cast<VkCommandPoolResetFlags>(0));
+            VkCommandBufferBeginInfo begin;
+            begin.flags = VkCommandBufferUsageFlags.VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+            if (!VkOk(vkBeginCommandBuffer(onceCommands, begin), "vkBeginCommandBuffer")) { return false; };
+            work(onceCommands);
+            if (!VkOk(vkEndCommandBuffer(onceCommands), "vkEndCommandBuffer")) { return false; };
+            VkCommandBufferSubmitInfo commands;
+            commands.commandBuffer = onceCommands;
+            VkSubmitInfo2 submit;
+            submit.commandBufferInfoCount = 1;
+            submit.pCommandBufferInfos := commands;
+            lock (queueAccess) { if (!VkOk(vkQueueSubmit2(queue, 1, submit, onceDone), "vkQueueSubmit2")) { return false; }; };
+            return VkOk(vkWaitForFences(device, 1, onceDone, VK_TRUE, 10000000000), "vkWaitForFences");
+        };
+    };
+
+    // Runs `work` once the GPU has finished every frame that has started, so it can destroy what they use.
+    void Later(GpuTask &work)
+    {
+        lock (laterAccess)
+        {
+            LaterTask task;
+            task.frame = frame.load();
+            task.work = work;
+            later.append(task);
+        };
+    };
+
+    void RunLater(bool all)            // gFrames calls it when it has waited for the frame two before this one
+    {
+        while (true)
+        {
+            LaterTask task;
+            lock (laterAccess)
+            {
+                if (later.size() == 0 || (!all && later[0].frame + 2 > frame.load())) { return; };
+                task = later[0];
+                later.remove(0);
+            };
+            task.work();
+        };
+    };
 
     // ------------------------------------------------------------------ starting
 
@@ -158,10 +232,17 @@ struct Gpu
         vkGetPhysicalDeviceProperties(candidate, about);
         if (about.apiVersion < VK_API_VERSION_1_3) { return false; };
         VkPhysicalDeviceVulkan13Features has13;
+        VkPhysicalDeviceVulkan12Features has12;
+        has13.pNext := has12;
         VkPhysicalDeviceFeatures2 has;
         has.pNext := has13;
         vkGetPhysicalDeviceFeatures2(candidate, has);
-        if (has.features.samplerAnisotropy == 0 || has13.dynamicRendering == 0 || has13.synchronization2 == 0) { return false; };
+        if (has13.dynamicRendering == 0 || has13.synchronization2 == 0 || has.features.samplerAnisotropy == 0 ||
+            has.features.shaderSampledImageArrayDynamicIndexing == 0 || has.features.shaderStorageImageArrayDynamicIndexing == 0 ||
+            has.features.shaderStorageImageExtendedFormats == 0 || has12.shaderSampledImageArrayNonUniformIndexing == 0 ||
+            has12.descriptorBindingSampledImageUpdateAfterBind == 0 || has12.descriptorBindingStorageImageUpdateAfterBind == 0 ||
+            has12.descriptorBindingUpdateUnusedWhilePending == 0 || has12.descriptorBindingPartiallyBound == 0 ||
+            has12.samplerMirrorClampToEdge == 0) { return false; };
 
         u32 count;
         vkEnumerateDeviceExtensionProperties(candidate, nullptr, count, nullptr);
@@ -200,9 +281,23 @@ struct Gpu
         VkPhysicalDeviceVulkan13Features use13;
         use13.dynamicRendering = VK_TRUE;
         use13.synchronization2 = VK_TRUE;
+        VkPhysicalDeviceVulkan12Features use12;                                  // for gBindings' arrays of textures
+        use13.pNext := use12;
+        use12.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
+        use12.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
+        use12.descriptorBindingStorageImageUpdateAfterBind = VK_TRUE;
+        use12.descriptorBindingUpdateUnusedWhilePending = VK_TRUE;
+        use12.descriptorBindingPartiallyBound = VK_TRUE;
+        use12.samplerMirrorClampToEdge = VK_TRUE;
+        VkPhysicalDeviceFeatures has;
+        vkGetPhysicalDeviceFeatures(physical, has);
         VkPhysicalDeviceFeatures2 use;
         use.pNext := use13;
         use.features.samplerAnisotropy = VK_TRUE;
+        use.features.shaderSampledImageArrayDynamicIndexing = VK_TRUE;
+        use.features.shaderStorageImageArrayDynamicIndexing = VK_TRUE;
+        use.features.shaderStorageImageExtendedFormats = VK_TRUE;
+        use.features.textureCompressionBC = has.textureCompressionBC;            // phones don't have it
         string swapchainName = "VK_KHR_swapchain";
         array<rawptr, 1> extensions = { swapchainName.cstr() };
         VkDeviceCreateInfo info;
@@ -214,6 +309,19 @@ struct Gpu
         if (!VkOk(vkCreateDevice(physical, info, nullptr, device), "vkCreateDevice")) { return false; };
         vkGetDeviceQueue(device, family, 0, queue);
         return true;
+    };
+
+    bool MakeOnce()
+    {
+        VkCommandPoolCreateInfo poolInfo;
+        poolInfo.queueFamilyIndex = family;
+        if (!VkOk(vkCreateCommandPool(device, poolInfo, nullptr, oncePool), "vkCreateCommandPool")) { return false; };
+        VkCommandBufferAllocateInfo info;
+        info.commandPool = oncePool;
+        info.commandBufferCount = 1;
+        VkFenceCreateInfo fenceInfo;
+        return VkOk(vkAllocateCommandBuffers(device, info, onceCommands), "vkAllocateCommandBuffers") &&
+            VkOk(vkCreateFence(device, fenceInfo, nullptr, onceDone), "vkCreateFence");
     };
 
     // ------------------------------------------------------------------ making things
@@ -251,7 +359,34 @@ struct Gpu
         if (cpu) { return VkOk(vkMapMemory(device, out.memory, 0, VK_WHOLE_SIZE, cast<VkMemoryMapFlags>(0), out.mapped), "vkMapMemory"); };
         return true;
     };
-    void DestroyBuffer(GpuBuffer &b)   // once the GPU has finished with it
+    // A buffer only the GPU can reach, holding a copy of `size` bytes.
+    bool MakeFilledBuffer(rawptr data, u64 size, VkBufferUsageFlags usage, GpuBuffer &out)
+    {
+        GpuBuffer staging;
+        if (!MakeBuffer(size, VkBufferUsageFlags.VK_BUFFER_USAGE_TRANSFER_SRC_BIT, true, staging)) { return false; };
+        memcpy(staging.mapped, data, size);
+        bool made = MakeBuffer(size, usage | VkBufferUsageFlags.VK_BUFFER_USAGE_TRANSFER_DST_BIT, false, out);
+        VkBuffer from = staging.buffer;
+        VkBuffer to = out.buffer;
+        made = made && Once([from, to, size] (VkCommandBuffer commands)
+        {
+            VkBufferCopy region;
+            region.size = size;
+            vkCmdCopyBuffer(commands, from, to, 1, region);
+            VkMemoryBarrier2 written;
+            written.srcStageMask = VkPipelineStageFlags2.VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+            written.srcAccessMask = VkAccessFlags2.VK_ACCESS_2_TRANSFER_WRITE_BIT;
+            written.dstStageMask = VkPipelineStageFlags2.VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+            written.dstAccessMask = VkAccessFlags2.VK_ACCESS_2_MEMORY_READ_BIT;
+            VkDependencyInfo info;
+            info.memoryBarrierCount = 1;
+            info.pMemoryBarriers := written;
+            vkCmdPipelineBarrier2(commands, info);
+        });
+        DestroyBuffer(staging);
+        return made;
+    };
+    void DestroyBuffer(GpuBuffer &b)   // once the GPU has finished with it: see Later
     {
         vkDestroyBuffer(device, b.buffer, nullptr);
         vkFreeMemory(device, b.memory, nullptr);
@@ -306,7 +441,8 @@ bool VkOk(VkResult result, string &what)
 };
 
 // What an image is being used for (Vahl's TextureLayout).
-enum ImageUse { Undefined, TransferSource, TransferDest, ColorAttachment, DepthAttachment, ShaderRead, Present };
+enum ImageUse { Undefined, TransferSource, TransferDest, ColorAttachment, DepthAttachment, ShaderRead, Present, Storage };
+bool ImageUseOnlyReads(ImageUse use) { return use == ImageUse.TransferSource || use == ImageUse.ShaderRead || use == ImageUse.Present; };
 
 struct ImageUseInfo { VkImageLayout layout; VkPipelineStageFlags2 stage; VkAccessFlags2 access; };
 ImageUseInfo ImageUseFind(ImageUse use)
@@ -335,6 +471,10 @@ ImageUseInfo ImageUseFind(ImageUse use)
             info.stage = VkPipelineStageFlags2.VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VkPipelineStageFlags2.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
                 VkPipelineStageFlags2.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
             info.access = VkAccessFlags2.VK_ACCESS_2_SHADER_READ_BIT;
+        case ImageUse.Storage:         // read and written by compute shaders
+            info.layout = VkImageLayout.VK_IMAGE_LAYOUT_GENERAL;
+            info.stage = VkPipelineStageFlags2.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+            info.access = VkAccessFlags2.VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VkAccessFlags2.VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
         case ImageUse.Present: info.layout = VkImageLayout.VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
         default: break;
     };
@@ -343,6 +483,10 @@ ImageUseInfo ImageUseFind(ImageUse use)
 
 // Has the GPU finish what it was doing with an image, and changes it to its next use. From Undefined, what was in it is lost.
 void ImageTransition(VkCommandBuffer commands, VkImage image, VkImageAspectFlags aspect, ImageUse from, ImageUse to)
+{
+    ImageTransitionMips(commands, image, aspect, 0, VK_REMAINING_MIP_LEVELS, from, to);
+};
+void ImageTransitionMips(VkCommandBuffer commands, VkImage image, VkImageAspectFlags aspect, u32 firstMip, u32 mips, ImageUse from, ImageUse to)
 {
     ImageUseInfo before = ImageUseFind(from);
     ImageUseInfo after = ImageUseFind(to);
@@ -357,7 +501,7 @@ void ImageTransition(VkCommandBuffer commands, VkImage image, VkImageAspectFlags
     barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     barrier.image = image;
-    barrier.subresourceRange = { aspect, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS };
+    barrier.subresourceRange = { aspect, firstMip, mips, 0, VK_REMAINING_ARRAY_LAYERS };
     VkDependencyInfo info;
     info.imageMemoryBarrierCount = 1;
     info.pImageMemoryBarriers := barrier;

@@ -4,11 +4,19 @@
 //     if (gFrames.Begin())
 //     {
 //         gFrames.BeginPass({ 0.0, 0.0, 0.0, 1.0 });
-//         ... vkCmdDraw(gFrames.commands, ...);
+//         pointer p := model; gBindings.SetUniforms(UniformSlot.Model, p);
+//         gFrames.BindPipeline(pipeline);
+//         gFrames.BindGeometry(geometry);
+//         gFrames.DrawIndexed(0, geometry.indexCount);
 //         gFrames.EndPass();
 //         gFrames.End();
 //     };
 import "gpu.vc";
+import "texture.vc";
+import "bindings.vc";
+import "pipeline.vc";
+import "geometry.vc";
+import "gpu_timers.vc";
 
 bool gVSync = true;
 
@@ -44,6 +52,8 @@ struct Frames
     VkCommandBuffer commands;          // of the frame being recorded
     u32 image;                         // in images, being drawn on
     ImageUse imageUse;
+    GpuTexture &passColor;             // what the pass draws on, if it isn't the window
+    GpuTexture &passDepth;
 
     bool stale;                        // the swapchain no longer fits the window
     i32 madeWidth;                     // the window's size when it was made
@@ -67,12 +77,15 @@ struct Frames
             if (!VkOk(vkAllocateCommandBuffers(gGpu.device, info, f.commands), "vkAllocateCommandBuffers")) { return false; };
         };
         stale = true;
-        return ChooseFormat();
+        return ChooseFormat() && gBindings.Start() && gGpuTimers.Start();
     };
 
     void Stop()
     {
         gGpu.WaitIdle();
+        gGpu.RunLater(true);
+        gGpuTimers.Stop();
+        gBindings.Stop();
         DestroyImages();
         vkDestroySwapchainKHR(gGpu.device, swapchain, nullptr);
         swapchain = cast<VkSwapchainKHR>(0);
@@ -92,6 +105,8 @@ struct Frames
         FrameData &f := frames[index];
         if (gWindow.PixelWidth() == 0 || gWindow.PixelHeight() == 0) { return false; };
         if (!VkOk(vkWaitForFences(gGpu.device, 1, f.done, VK_TRUE, 10000000000), "vkWaitForFences")) { return false; };
+
+        gGpu.RunLater(false);
 
         bool acquired = false;
         countup<attempt> 1..3
@@ -114,6 +129,9 @@ struct Frames
         VkOk(vkBeginCommandBuffer(f.commands, begin), "vkBeginCommandBuffer");
         commands = f.commands;
         imageUse = ImageUse.Undefined;
+        gBindings.BeginFrame(commands, index);
+        gGpuTimers.BeginFrame(commands, index);
+        SetPrimType(PrimType.TriangleList);
         return true;
     };
 
@@ -122,7 +140,7 @@ struct Frames
 
     void Use(ImageUse to)              // changes what the swapchain's image is used for
     {
-        if (imageUse == to) { return; };
+        if (imageUse == to && ImageUseOnlyReads(to)) { return; };
         ImageTransition(commands, images[cast<i32>(image)].image, VkImageAspectFlags.VK_IMAGE_ASPECT_COLOR_BIT, imageUse, to);
         imageUse = to;
     };
@@ -131,25 +149,84 @@ struct Frames
     void BeginPass(vec4 clear)
     {
         Use(ImageUse.ColorAttachment);
+        StartPass(images[cast<i32>(image)].view, cast<VkImageView>(0), extent, clear);
+    };
+
+    // Starts drawing on textures made by MakeTarget, of one size, cleared to a colour and to the furthest depth. Either can be
+    // nullptr. Shaders can read them once the pass has ended.
+    void BeginTexturePass(GpuTexture &color, GpuTexture &depth, vec4 clear)
+    {
+        passColor := color;
+        passDepth := depth;
+        VkImageView colorView;
+        VkImageView depthView;
+        VkExtent2D size;
+        if (depth.valid) { depth.Use(commands, ImageUse.DepthAttachment); depthView = depth.view; size = { cast<u32>(depth.width), cast<u32>(depth.height) }; };
+        if (color.valid) { color.Use(commands, ImageUse.ColorAttachment); colorView = color.view; size = { cast<u32>(color.width), cast<u32>(color.height) }; };
+        StartPass(colorView, depthView, size, clear);
+    };
+
+    void EndPass()
+    {
+        vkCmdEndRendering(commands);
+        if (passColor.valid) { passColor.Use(commands, ImageUse.ShaderRead); };
+        if (passDepth.valid) { passDepth.Use(commands, ImageUse.ShaderRead); };
+        passColor := nullptr;
+        passDepth := nullptr;
+    };
+
+    // Drawing uses the pipeline, geometry, primitive type and uniforms (gBindings.SetUniforms) set last. A new frame starts
+    // with triangle lists and uniforms of 0.
+    void BindPipeline(Pipeline &pipeline) { vkCmdBindPipeline(commands, pipeline.point, pipeline.handle); };
+    void BindGeometry(Geometry &geometry)
+    {
+        u64 start = 0;
+        vkCmdBindVertexBuffers(commands, 0, 1, geometry.vertices.buffer, start);
+        if (geometry.indices.size > 0) { vkCmdBindIndexBuffer(commands, geometry.indices.buffer, 0, VkIndexType.VK_INDEX_TYPE_UINT32); };
+    };
+    void SetPrimType(PrimType type) { vkCmdSetPrimitiveTopology(commands, cast<VkPrimitiveTopology>(cast<i32>(type))); };
+    void Draw(i32 first, i32 count)
+    {
+        gBindings.BindUniforms();
+        vkCmdDraw(commands, cast<u32>(count), 1, cast<u32>(first), 0);
+    };
+    void DrawIndexed(i32 first, i32 count)
+    {
+        gBindings.BindUniforms();
+        vkCmdDrawIndexed(commands, cast<u32>(count), 1, cast<u32>(first), 0, 0);
+    };
+    void Dispatch(i32 x, i32 y, i32 z)                                          // runs a compute shader, outside a pass
+    {
+        gBindings.BindUniforms();
+        vkCmdDispatch(commands, cast<u32>(x), cast<u32>(y), cast<u32>(z));
+    };
+
+    // ------------------------------------------------------------------ the rest is for the functions above
+
+    void StartPass(VkImageView colorView, VkImageView depthView, VkExtent2D size, vec4 clear)
+    {
         VkRenderingAttachmentInfo color;
-        color.imageView = images[cast<i32>(image)].view;
+        color.imageView = colorView;
         color.imageLayout = VkImageLayout.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         color.loadOp = VkAttachmentLoadOp.VK_ATTACHMENT_LOAD_OP_CLEAR;
         color.storeOp = VkAttachmentStoreOp.VK_ATTACHMENT_STORE_OP_STORE;
         color.clearValue.color.float32 = { clear.x, clear.y, clear.z, clear.w };
+        VkRenderingAttachmentInfo depth;
+        depth.imageView = depthView;
+        depth.imageLayout = VkImageLayout.VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        depth.loadOp = VkAttachmentLoadOp.VK_ATTACHMENT_LOAD_OP_CLEAR;
+        depth.storeOp = VkAttachmentStoreOp.VK_ATTACHMENT_STORE_OP_STORE;
+        depth.clearValue.depthStencil = { 1.0, 0 };
         VkRenderingInfo info;
-        info.renderArea.extent = extent;
+        info.renderArea.extent = size;
         info.layerCount = 1;
-        info.colorAttachmentCount = 1;
-        info.pColorAttachments := color;
+        if (colorView != cast<VkImageView>(0)) { info.colorAttachmentCount = 1; info.pColorAttachments := color; };
+        if (depthView != cast<VkImageView>(0)) { info.pDepthAttachment := depth; };
         vkCmdBeginRendering(commands, info);
-        VkViewport viewport = { 0.0, 0.0, cast<f32>(extent.width), cast<f32>(extent.height), 0.0, 1.0 };
+        VkViewport viewport = { 0.0, 0.0, cast<f32>(size.width), cast<f32>(size.height), 0.0, 1.0 };
         vkCmdSetViewport(commands, 0, 1, viewport);
         vkCmdSetScissor(commands, 0, 1, info.renderArea);
     };
-    void EndPass() { vkCmdEndRendering(commands); };
-
-    // ------------------------------------------------------------------ the rest is for the functions above
 
     bool Finish(Screenshot &shot)
     {
@@ -176,7 +253,7 @@ struct Frames
         submit.pCommandBufferInfos := work;
         submit.signalSemaphoreInfoCount = 1;
         submit.pSignalSemaphoreInfos := signal;
-        VkOk(vkQueueSubmit2(gGpu.queue, 1, submit, f.done), "vkQueueSubmit2");
+        lock (gGpu.queueAccess) { VkOk(vkQueueSubmit2(gGpu.queue, 1, submit, f.done), "vkQueueSubmit2"); };
 
         VkPresentInfoKHR present;
         present.waitSemaphoreCount = 1;
@@ -184,7 +261,8 @@ struct Frames
         present.swapchainCount = 1;
         present.pSwapchains := swapchain;
         present.pImageIndices := image;
-        VkResult result = vkQueuePresentKHR(gGpu.queue, present);
+        VkResult result;
+        lock (gGpu.queueAccess) { result = vkQueuePresentKHR(gGpu.queue, present); };
         if (result == VkResult.VK_ERROR_OUT_OF_DATE_KHR || result == VkResult.VK_SUBOPTIMAL_KHR) { stale = true; }
         else { VkOk(result, "vkQueuePresentKHR"); };
 
@@ -197,6 +275,7 @@ struct Frames
         commands = nullptr;
         index = 1 - index;
         count += 1;
+        gGpu.frame.add(1);
         return capture;
     };
 

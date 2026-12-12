@@ -296,3 +296,12 @@ string StringFromC(rawptr text)
     if (size > 0) { rawptr to := out[0]; memcpy(to, text, size); };
     return out;
 };
+
+// What a pointer points at. (rawptr r := p; gives where p itself is.)
+struct PointerParts { i64 address; i64 type; };                  // VIZC's own layout of one (see its README)
+i64 PointerAddress(pointer p)
+{
+    rawptr raw := p;
+    PointerParts &parts := raw;
+    return parts.address;
+};

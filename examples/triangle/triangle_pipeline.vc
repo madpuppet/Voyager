@@ -1,92 +1,27 @@
 // The triangle's pipeline, for main.vc and tests\run\triangle.vc.
 import "gfx/frames.vc";
+import "../load_shader.vc";
 
 struct Triangle
 {
-    VkPipelineLayout layout;
-    VkPipeline pipeline;
+    Pipeline pipeline;
 
     bool Make()
     {
         array<u8> vertexCode;
         array<u8> fragmentCode;
-        if (!LoadShader("triangle.vert.spv", vertexCode) || !LoadShader("triangle.frag.spv", fragmentCode)) { return false; };
-        string entry = "main";
-        array<VkPipelineShaderStageCreateInfo, 2> stages;
-        stages[0].stage = VkShaderStageFlags.VK_SHADER_STAGE_VERTEX_BIT;
-        stages[0].module = gGpu.MakeShader(vertexCode);
-        stages[0].pName = entry.cstr();
-        stages[1].stage = VkShaderStageFlags.VK_SHADER_STAGE_FRAGMENT_BIT;
-        stages[1].module = gGpu.MakeShader(fragmentCode);
-        stages[1].pName = entry.cstr();
-
-        VkPipelineLayoutCreateInfo layoutInfo;
-        VkOk(vkCreatePipelineLayout(gGpu.device, layoutInfo, nullptr, layout), "vkCreatePipelineLayout");
-        VkPipelineVertexInputStateCreateInfo vertices;
-        VkPipelineInputAssemblyStateCreateInfo assembly;
-        assembly.topology = VkPrimitiveTopology.VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-        VkPipelineViewportStateCreateInfo viewport;
-        viewport.viewportCount = 1;
-        viewport.scissorCount = 1;
-        VkPipelineRasterizationStateCreateInfo raster;
-        raster.cullMode = VkCullModeFlags.VK_CULL_MODE_BACK_BIT;
-        raster.frontFace = VkFrontFace.VK_FRONT_FACE_CLOCKWISE;
-        raster.lineWidth = 1.0;
-        VkPipelineMultisampleStateCreateInfo samples;
-        samples.rasterizationSamples = VkSampleCountFlags.VK_SAMPLE_COUNT_1_BIT;
-        VkPipelineColorBlendAttachmentState target;
-        target.colorWriteMask = VkColorComponentFlags.VK_COLOR_COMPONENT_R_BIT | VkColorComponentFlags.VK_COLOR_COMPONENT_G_BIT |
-            VkColorComponentFlags.VK_COLOR_COMPONENT_B_BIT | VkColorComponentFlags.VK_COLOR_COMPONENT_A_BIT;
-        VkPipelineColorBlendStateCreateInfo blend;
-        blend.attachmentCount = 1;
-        blend.pAttachments := target;
-        array<VkDynamicState, 2> changes = { VkDynamicState.VK_DYNAMIC_STATE_VIEWPORT, VkDynamicState.VK_DYNAMIC_STATE_SCISSOR };
-        VkPipelineDynamicStateCreateInfo dynamic;
-        dynamic.dynamicStateCount = 2;
-        dynamic.pDynamicStates := changes[0];
-        VkPipelineRenderingCreateInfo rendering;
-        rendering.colorAttachmentCount = 1;
-        rendering.pColorAttachmentFormats := gFrames.format;
-
-        VkGraphicsPipelineCreateInfo info;
-        info.pNext := rendering;
-        info.stageCount = 2;
-        info.pStages := stages[0];
-        info.pVertexInputState := vertices;
-        info.pInputAssemblyState := assembly;
-        info.pViewportState := viewport;
-        info.pRasterizationState := raster;
-        info.pMultisampleState := samples;
-        info.pColorBlendState := blend;
-        info.pDynamicState := dynamic;
-        info.layout = layout;
-        bool made = VkOk(vkCreateGraphicsPipelines(gGpu.device, cast<VkPipelineCache>(0), 1, info, nullptr, pipeline), "vkCreateGraphicsPipelines");
-        vkDestroyShaderModule(gGpu.device, stages[0].module, nullptr);
-        vkDestroyShaderModule(gGpu.device, stages[1].module, nullptr);
-        return made;
+        if (!LoadShader("triangle.vert", vertexCode) || !LoadShader("triangle.frag", fragmentCode)) { return false; };
+        PipelineSettings settings;
+        settings.color = gFrames.format;
+        settings.cull = CullMode.Back;
+        return pipeline.Make("triangle", vertexCode, fragmentCode, settings);
     };
 
-    void Destroy()
-    {
-        vkDestroyPipeline(gGpu.device, pipeline, nullptr);
-        vkDestroyPipelineLayout(gGpu.device, layout, nullptr);
-    };
+    void Destroy() { pipeline.Destroy(); };
 
     void Draw()
     {
-        vkCmdBindPipeline(gFrames.commands, VkPipelineBindPoint.VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-        vkCmdDraw(gFrames.commands, 3, 1, 0, 0);
+        gFrames.BindPipeline(pipeline);
+        gFrames.Draw(0, 3);
     };
-};
-
-bool LoadShader(string &name, array<u8> &code)      // tools\shaders.ps1 makes them
-{
-    string path = "build/shaders/" + name;
-    file f;
-    if (file_open(path, file_open_mode.Read, f) != file_error_code.Success) { Error("no " + path + ": run it from the repository's folder"); return false; };
-    i64 size;
-    file_size(f, size);
-    file_read(f, size, code, size);
-    file_close(f);
-    return true;
 };

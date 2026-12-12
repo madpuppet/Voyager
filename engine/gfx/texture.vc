@@ -1,0 +1,264 @@
+// Textures on the GPU (Vahl's TexturePlatformData): images to draw with, and targets to draw on. Shaders find one by its
+// `index` in globalTextures2d, and a target that compute shaders can write by its `imageIndex` too: see bindings.vc.
+import "gpu.vc";
+
+// Vahl's TexturePixelFormat, with the same numbers, which are in its saved textures.
+enum PixelFormat
+{
+    Undefined,
+    R4G4_UNORM, R4G4B4A4_UNORM, R5G6B5_UNORM, R5G5B5A1_UNORM,
+    R8_UNORM, R8_SNORM, R8_UINT, R8_SINT, R8_SRGB,
+    R8G8_UNORM, R8G8_SNORM, R8G8_UINT, R8G8_SINT,
+    R8G8B8A8_UNORM, R8G8B8A8_SNORM, R8G8B8A8_UINT, R8G8B8A8_SINT, R8G8B8A8_SRGB,
+    B8G8R8A8_UNORM, B8G8R8A8_SNORM, B8G8R8A8_UINT, B8G8R8A8_SINT, B8G8R8A8_SRGB,
+    R16_UNORM, R16_SNORM, R16_UINT, R16_SINT, R16_SFLOAT,
+    B10G11R11_UFLOAT,
+    BC1_RGB_UNORM, BC1_RGB_SRGB, BC3_RGBA_UNORM, BC3_RGBA_SRGB,
+    D32_SFLOAT, D24_UNORM_S8_UINT
+};
+
+// `bytes` is for a pixel, or a block of 4 by 4 pixels.
+struct PixelFormatInfo { VkFormat format; i32 bytes; bool blocks; bool depth; };
+PixelFormatInfo PixelFormatFind(PixelFormat format)
+{
+    switch (format)
+    {
+        case PixelFormat.R4G4_UNORM: return { VkFormat.VK_FORMAT_R4G4_UNORM_PACK8, 1 };
+        case PixelFormat.R4G4B4A4_UNORM: return { VkFormat.VK_FORMAT_R4G4B4A4_UNORM_PACK16, 2 };
+        case PixelFormat.R5G6B5_UNORM: return { VkFormat.VK_FORMAT_R5G6B5_UNORM_PACK16, 2 };
+        case PixelFormat.R5G5B5A1_UNORM: return { VkFormat.VK_FORMAT_R5G5B5A1_UNORM_PACK16, 2 };
+        case PixelFormat.R8_UNORM: return { VkFormat.VK_FORMAT_R8_UNORM, 1 };
+        case PixelFormat.R8_SNORM: return { VkFormat.VK_FORMAT_R8_SNORM, 1 };
+        case PixelFormat.R8_UINT: return { VkFormat.VK_FORMAT_R8_UINT, 1 };
+        case PixelFormat.R8_SINT: return { VkFormat.VK_FORMAT_R8_SINT, 1 };
+        case PixelFormat.R8_SRGB: return { VkFormat.VK_FORMAT_R8_SRGB, 1 };
+        case PixelFormat.R8G8_UNORM: return { VkFormat.VK_FORMAT_R8G8_UNORM, 2 };
+        case PixelFormat.R8G8_SNORM: return { VkFormat.VK_FORMAT_R8G8_SNORM, 2 };
+        case PixelFormat.R8G8_UINT: return { VkFormat.VK_FORMAT_R8G8_UINT, 2 };
+        case PixelFormat.R8G8_SINT: return { VkFormat.VK_FORMAT_R8G8_SINT, 2 };
+        case PixelFormat.R8G8B8A8_UNORM: return { VkFormat.VK_FORMAT_R8G8B8A8_UNORM, 4 };
+        case PixelFormat.R8G8B8A8_SNORM: return { VkFormat.VK_FORMAT_R8G8B8A8_SNORM, 4 };
+        case PixelFormat.R8G8B8A8_UINT: return { VkFormat.VK_FORMAT_R8G8B8A8_UINT, 4 };
+        case PixelFormat.R8G8B8A8_SINT: return { VkFormat.VK_FORMAT_R8G8B8A8_SINT, 4 };
+        case PixelFormat.R8G8B8A8_SRGB: return { VkFormat.VK_FORMAT_R8G8B8A8_SRGB, 4 };
+        case PixelFormat.B8G8R8A8_UNORM: return { VkFormat.VK_FORMAT_B8G8R8A8_UNORM, 4 };
+        case PixelFormat.B8G8R8A8_SNORM: return { VkFormat.VK_FORMAT_B8G8R8A8_SNORM, 4 };
+        case PixelFormat.B8G8R8A8_UINT: return { VkFormat.VK_FORMAT_B8G8R8A8_UINT, 4 };
+        case PixelFormat.B8G8R8A8_SINT: return { VkFormat.VK_FORMAT_B8G8R8A8_SINT, 4 };
+        case PixelFormat.B8G8R8A8_SRGB: return { VkFormat.VK_FORMAT_B8G8R8A8_SRGB, 4 };
+        case PixelFormat.R16_UNORM: return { VkFormat.VK_FORMAT_R16_UNORM, 2 };
+        case PixelFormat.R16_SNORM: return { VkFormat.VK_FORMAT_R16_SNORM, 2 };
+        case PixelFormat.R16_UINT: return { VkFormat.VK_FORMAT_R16_UINT, 2 };
+        case PixelFormat.R16_SINT: return { VkFormat.VK_FORMAT_R16_SINT, 2 };
+        case PixelFormat.R16_SFLOAT: return { VkFormat.VK_FORMAT_R16_SFLOAT, 2 };
+        case PixelFormat.B10G11R11_UFLOAT: return { VkFormat.VK_FORMAT_B10G11R11_UFLOAT_PACK32, 4 };
+        case PixelFormat.BC1_RGB_UNORM: return { VkFormat.VK_FORMAT_BC1_RGB_UNORM_BLOCK, 8, true };
+        case PixelFormat.BC1_RGB_SRGB: return { VkFormat.VK_FORMAT_BC1_RGB_SRGB_BLOCK, 8, true };
+        case PixelFormat.BC3_RGBA_UNORM: return { VkFormat.VK_FORMAT_BC3_UNORM_BLOCK, 16, true };
+        case PixelFormat.BC3_RGBA_SRGB: return { VkFormat.VK_FORMAT_BC3_SRGB_BLOCK, 16, true };
+        case PixelFormat.D32_SFLOAT: return { VkFormat.VK_FORMAT_D32_SFLOAT, 4, false, true };
+        case PixelFormat.D24_UNORM_S8_UINT: return { VkFormat.VK_FORMAT_D24_UNORM_S8_UINT, 4, false, true };
+        default: return { VkFormat.VK_FORMAT_UNDEFINED, 0 };
+    };
+};
+
+// The bytes in a picture of this size.
+i32 PixelFormatSize(PixelFormat format, i32 width, i32 height)
+{
+    PixelFormatInfo info = PixelFormatFind(format);
+    if (info.blocks) { return (width + 3) / 4 * ((height + 3) / 4) * info.bytes; };
+    return width * height * info.bytes;
+};
+
+struct GpuTexture
+{
+    VkImage image;
+    VkDeviceMemory memory;
+    VkImageView view;
+    PixelFormat format;
+    VkImageAspectFlags aspect;
+    i32 width;
+    i32 height;
+    i32 mips;
+    ImageUse use;                      // what the commands recorded so far leave it ready for
+    i32 index = -1;                    // in globalTextures2d, and for targets in globalImagesRGB8 or globalImagesR16
+    i32 imageIndex = -1;
+
+    // A picture to draw with. `pixels` goes from the top left, with no gaps. With `wantMips` the GPU makes smaller versions,
+    // if it can for this format. It can be called from any thread.
+    bool Make(string &name, i32 newWidth, i32 newHeight, PixelFormat newFormat, array<u8> &pixels, bool wantMips)
+    {
+        if (pixels.size() == 0 || pixels.size() != PixelFormatSize(newFormat, newWidth, newHeight))
+        {
+            Error(string.format("{} has {} bytes of pixels, which isn't right for {} by {} {}", name, pixels.size(), newWidth, newHeight, newFormat));
+            return false;
+        };
+        VkFormatFeatureFlags needed = VkFormatFeatureFlags.VK_FORMAT_FEATURE_BLIT_SRC_BIT | VkFormatFeatureFlags.VK_FORMAT_FEATURE_BLIT_DST_BIT |
+            VkFormatFeatureFlags.VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+        i32 newMips = 1;
+        if (wantMips && FormatCan(newFormat, needed)) { while (MaxI32(newWidth, newHeight) >> cast<u8>(newMips) > 0) { newMips += 1; }; };
+        VkImageUsageFlags usage = VkImageUsageFlags.VK_IMAGE_USAGE_SAMPLED_BIT | VkImageUsageFlags.VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        if (newMips > 1) { usage |= VkImageUsageFlags.VK_IMAGE_USAGE_TRANSFER_SRC_BIT; };
+        if (!MakeImage(name, newWidth, newHeight, newFormat, newMips, usage)) { return false; };
+
+        GpuBuffer staging;
+        u64 size = cast<u64>(pixels.size());
+        if (!gGpu.MakeBuffer(size, VkBufferUsageFlags.VK_BUFFER_USAGE_TRANSFER_SRC_BIT, true, staging)) { Free(); return false; };
+        rawptr from := pixels[0];
+        memcpy(staging.mapped, from, size);
+        VkBuffer source = staging.buffer;
+        VkImage to = image;
+        bool filled = gGpu.Once([source, to, newWidth, newHeight, newMips] (VkCommandBuffer commands)
+        {
+            FillImage(commands, source, to, newWidth, newHeight, newMips);
+        });
+        gGpu.DestroyBuffer(staging);
+        if (!filled) { Free(); return false; };
+        use = ImageUse.ShaderRead;
+        index = gBindings.AddTexture(view);
+        if (index < 0) { Free(); return false; };
+        return true;
+    };
+
+    // Something to draw on with gFrames.BeginTexturePass, and then with. Compute shaders can write to R8G8B8A8_UNORM and
+    // R16_UNORM ones. It starts black (or at the furthest depth). It can be called from any thread.
+    bool MakeTarget(string &name, i32 newWidth, i32 newHeight, PixelFormat newFormat)
+    {
+        bool depth = PixelFormatFind(newFormat).depth;
+        bool storage = !depth && (newFormat == PixelFormat.R8G8B8A8_UNORM || newFormat == PixelFormat.R16_UNORM) &&
+            FormatCan(newFormat, VkFormatFeatureFlags.VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT);
+        VkImageUsageFlags usage = VkImageUsageFlags.VK_IMAGE_USAGE_SAMPLED_BIT | VkImageUsageFlags.VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        if (depth) { usage |= VkImageUsageFlags.VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT; }
+        else { usage |= VkImageUsageFlags.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT; };
+        if (storage) { usage |= VkImageUsageFlags.VK_IMAGE_USAGE_STORAGE_BIT; };
+        if (!MakeImage(name, newWidth, newHeight, newFormat, 1, usage)) { return false; };
+
+        VkImage to = image;
+        VkImageAspectFlags parts = aspect;
+        bool cleared = gGpu.Once([to, parts, depth] (VkCommandBuffer commands)
+        {
+            ImageTransition(commands, to, parts, ImageUse.Undefined, ImageUse.TransferDest);
+            VkImageSubresourceRange all = { parts, 0, 1, 0, 1 };
+            VkClearColorValue black;
+            VkClearDepthStencilValue far = { 1.0, 0 };
+            if (depth) { vkCmdClearDepthStencilImage(commands, to, VkImageLayout.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, far, 1, all); }
+            else { vkCmdClearColorImage(commands, to, VkImageLayout.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, black, 1, all); };
+            ImageTransition(commands, to, parts, ImageUse.TransferDest, ImageUse.ShaderRead);
+        });
+        if (!cleared) { Free(); return false; };
+        use = ImageUse.ShaderRead;
+        index = gBindings.AddTexture(view);
+        if (storage) { imageIndex = gBindings.AddImage(view, newFormat); };
+        if (index < 0 || (storage && imageIndex < 0)) { Free(); return false; };
+        return true;
+    };
+
+    // The GPU can still be drawing with it: it goes once that's done. The frame being recorded can use it only before this.
+    void Destroy()
+    {
+        if (image == cast<VkImage>(0)) { return; };
+        GpuTexture old = this;
+        gGpu.Later([old] () { old.Free(); });
+        GpuTexture &self := this;
+        GpuTexture none;
+        self = none;
+    };
+
+    // Has the GPU finish what it was doing with it, ready for this. Not in a pass. Textures are ShaderRead unless a frame
+    // changes them; compute shaders need a target to be Storage while they write it.
+    void Use(VkCommandBuffer commands, ImageUse to)
+    {
+        if (use == to && ImageUseOnlyReads(to)) { return; };
+        ImageTransition(commands, image, aspect, use, to);
+        use = to;
+    };
+
+    // ------------------------------------------------------------------ the rest is for the functions above
+
+    void Free()
+    {
+        if (index >= 0) { gBindings.RemoveTexture(index); };
+        if (imageIndex >= 0) { gBindings.RemoveImage(imageIndex, format); };
+        vkDestroyImageView(gGpu.device, view, nullptr);
+        vkDestroyImage(gGpu.device, image, nullptr);
+        vkFreeMemory(gGpu.device, memory, nullptr);
+        GpuTexture &self := this;
+        GpuTexture none;
+        self = none;
+    };
+
+    bool MakeImage(string &name, i32 newWidth, i32 newHeight, PixelFormat newFormat, i32 newMips, VkImageUsageFlags usage)
+    {
+        PixelFormatInfo about = PixelFormatFind(newFormat);
+        VkFormatFeatureFlags needed = VkFormatFeatureFlags.VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+        if (cast<bool>(usage & VkImageUsageFlags.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)) { needed |= VkFormatFeatureFlags.VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT; };
+        if (about.depth) { needed |= VkFormatFeatureFlags.VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT; };
+        i32 limit = cast<i32>(gGpu.properties.limits.maxImageDimension2D);
+        if (newWidth < 1 || newHeight < 1 || newWidth > limit || newHeight > limit || !FormatCan(newFormat, needed))
+        {
+            Error(string.format("this graphics device can't make {}: {} by {} {}", name, newWidth, newHeight, newFormat));
+            return false;
+        };
+        width = newWidth;
+        height = newHeight;
+        format = newFormat;
+        mips = newMips;
+        VkImageAspectFlags seen = VkImageAspectFlags.VK_IMAGE_ASPECT_COLOR_BIT;                  // by shaders
+        if (about.depth) { seen = VkImageAspectFlags.VK_IMAGE_ASPECT_DEPTH_BIT; };
+        aspect = seen;
+        if (newFormat == PixelFormat.D24_UNORM_S8_UINT) { aspect |= VkImageAspectFlags.VK_IMAGE_ASPECT_STENCIL_BIT; };
+
+        VkImageCreateInfo info;
+        info.imageType = VkImageType.VK_IMAGE_TYPE_2D;
+        info.format = about.format;
+        info.extent = { cast<u32>(width), cast<u32>(height), 1 };
+        info.mipLevels = cast<u32>(mips);
+        info.arrayLayers = 1;
+        info.samples = VkSampleCountFlags.VK_SAMPLE_COUNT_1_BIT;
+        info.tiling = VkImageTiling.VK_IMAGE_TILING_OPTIMAL;
+        info.usage = usage;
+        if (!VkOk(vkCreateImage(gGpu.device, info, nullptr, image), "vkCreateImage")) { return false; };
+        VkMemoryRequirements needs;
+        vkGetImageMemoryRequirements(gGpu.device, image, needs);
+        if (!gGpu.Allocate(needs, VkMemoryPropertyFlags.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, memory)) { Free(); return false; };
+        vkBindImageMemory(gGpu.device, image, memory, 0);
+        view = gGpu.MakeView(image, about.format, seen, cast<u32>(mips));
+        gGpu.SetName(VkObjectType.VK_OBJECT_TYPE_IMAGE, cast<u64>(image), name);
+        gGpu.SetName(VkObjectType.VK_OBJECT_TYPE_IMAGE_VIEW, cast<u64>(view), name);
+        return true;
+    };
+};
+
+bool FormatCan(PixelFormat format, VkFormatFeatureFlags needed)
+{
+    VkFormatProperties can;
+    vkGetPhysicalDeviceFormatProperties(gGpu.physical, PixelFormatFind(format).format, can);
+    return (can.optimalTilingFeatures & needed) == needed;
+};
+
+// Copies a picture into a new image, and makes each smaller version from the one before.
+void FillImage(VkCommandBuffer commands, VkBuffer from, VkImage image, i32 width, i32 height, i32 mips)
+{
+    VkImageAspectFlags color = VkImageAspectFlags.VK_IMAGE_ASPECT_COLOR_BIT;
+    ImageTransition(commands, image, color, ImageUse.Undefined, ImageUse.TransferDest);
+    VkBufferImageCopy region;
+    region.imageSubresource = { color, 0, 0, 1 };
+    region.imageExtent = { cast<u32>(width), cast<u32>(height), 1 };
+    vkCmdCopyBufferToImage(commands, from, image, VkImageLayout.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, region);
+    countup<i> 1..mips - 1
+    {
+        u32 mip = cast<u32>(i);
+        ImageTransitionMips(commands, image, color, mip - 1, 1, ImageUse.TransferDest, ImageUse.TransferSource);
+        VkImageBlit blit;
+        blit.srcSubresource = { color, mip - 1, 0, 1 };
+        blit.srcOffsets[1] = { width, height, 1 };
+        width = MaxI32(width / 2, 1);
+        height = MaxI32(height / 2, 1);
+        blit.dstSubresource = { color, mip, 0, 1 };
+        blit.dstOffsets[1] = { width, height, 1 };
+        vkCmdBlitImage(commands, image, VkImageLayout.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, image, VkImageLayout.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            1, blit, VkFilter.VK_FILTER_LINEAR);
+    };
+    if (mips > 1) { ImageTransitionMips(commands, image, color, 0, cast<u32>(mips - 1), ImageUse.TransferSource, ImageUse.ShaderRead); };
+    ImageTransitionMips(commands, image, color, cast<u32>(mips - 1), 1, ImageUse.TransferDest, ImageUse.ShaderRead);
+};

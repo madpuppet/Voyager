@@ -1,0 +1,323 @@
+// What shaders can reach: every texture, sampler and writable image, in arrays (set 0), and four blocks of uniforms (set 1).
+// It's Vahl's global descriptor set. All pipelines share this one layout, so there is nothing to make for each material
+// but its pipeline, and what's bound stays bound. shaders/bindings.glsl has the shaders' side, with the same sizes.
+import "gpu.vc";
+import "texture.vc";
+import "uniforms.vc";
+
+enum UniformSlot { Global, View, Model, Material };              // Vahl's ShaderSet
+
+enum SamplerFilter { Nearest, Linear };
+enum SamplerWrap { Clamp, Repeat, MirrorRepeat, MirrorClamp };
+enum SamplerCompare { None, GEqual, LEqual, Equal };
+struct SamplerSettings
+{
+    SamplerFilter min = SamplerFilter.Linear;
+    SamplerFilter mag = SamplerFilter.Linear;
+    SamplerFilter mip = SamplerFilter.Linear;
+    SamplerWrap u = SamplerWrap.Repeat;
+    SamplerWrap v = SamplerWrap.Repeat;
+    SamplerCompare compare;            // for shadow maps
+    bool anisotropy;                   // sharper at shallow angles
+};
+bool operator==(SamplerSettings &a, SamplerSettings &b)
+{
+    return a.min == b.min && a.mag == b.mag && a.mip == b.mip && a.u == b.u && a.v == b.v && a.compare == b.compare && a.anisotropy == b.anisotropy;
+};
+struct SamplerEntry { SamplerSettings settings; VkSampler sampler; };
+
+struct Bindings
+{
+    VkPipelineLayout layout;           // every pipeline's
+    VkDescriptorPool pool;
+    VkDescriptorSetLayout textureLayout;
+    VkDescriptorSetLayout uniformLayout;
+    VkDescriptorSet textureSet;
+    VkDescriptorSet uniformSet;
+
+    mutex access;                      // of these, as textures can be loaded on any thread
+    array<i32> freeTextures;
+    array<i32> freeImagesRGB8;
+    array<i32> freeImagesR16;
+    array<SamplerEntry> samplers;
+    GpuTexture white;                  // a white pixel: texture 0, and what's read where there's no texture
+
+    VkCommandBuffer commands;          // the frame's
+    GpuBuffer uniforms;                // 4 MB for each of the two frames, then 16 KB of zeros
+    i32 used;                          // where the next block of uniforms goes
+    i32 end;                           // of the frame's part
+    array<u32, 4> offsets;             // of the block in each slot
+    bool changed;
+
+    bool Start()                       // gFrames calls it
+    {
+        VkShaderStageFlags stages = VkShaderStageFlags.VK_SHADER_STAGE_VERTEX_BIT | VkShaderStageFlags.VK_SHADER_STAGE_FRAGMENT_BIT |
+            VkShaderStageFlags.VK_SHADER_STAGE_COMPUTE_BIT;
+        array<VkDescriptorSetLayoutBinding, 4> arrays;
+        arrays[0] = { 0, VkDescriptorType.VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1024, stages };
+        arrays[1] = { 1, VkDescriptorType.VK_DESCRIPTOR_TYPE_SAMPLER, 32, stages };
+        arrays[2] = { 2, VkDescriptorType.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 512, VkShaderStageFlags.VK_SHADER_STAGE_COMPUTE_BIT };
+        arrays[3] = { 3, VkDescriptorType.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 512, VkShaderStageFlags.VK_SHADER_STAGE_COMPUTE_BIT };
+        // items can be empty, and change while the GPU is using others
+        VkDescriptorBindingFlags loose = VkDescriptorBindingFlags.VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT |
+            VkDescriptorBindingFlags.VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT | VkDescriptorBindingFlags.VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT;
+        array<VkDescriptorBindingFlags, 4> flags = { loose, loose, loose, loose };
+        VkDescriptorSetLayoutBindingFlagsCreateInfo flagsInfo;
+        flagsInfo.bindingCount = 4;
+        flagsInfo.pBindingFlags := flags[0];
+        VkDescriptorSetLayoutCreateInfo layoutInfo;
+        layoutInfo.pNext := flagsInfo;
+        layoutInfo.flags = VkDescriptorSetLayoutCreateFlags.VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT;
+        layoutInfo.bindingCount = 4;
+        layoutInfo.pBindings := arrays[0];
+        if (!VkOk(vkCreateDescriptorSetLayout(gGpu.device, layoutInfo, nullptr, textureLayout), "vkCreateDescriptorSetLayout")) { return false; };
+
+        array<VkDescriptorSetLayoutBinding, 4> blocks;
+        iterate<i, b&> blocks { b = { cast<u32>(i), VkDescriptorType.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1, stages }; };
+        VkDescriptorSetLayoutCreateInfo uniformInfo;
+        uniformInfo.bindingCount = 4;
+        uniformInfo.pBindings := blocks[0];
+        if (!VkOk(vkCreateDescriptorSetLayout(gGpu.device, uniformInfo, nullptr, uniformLayout), "vkCreateDescriptorSetLayout")) { return false; };
+
+        array<VkDescriptorSetLayout, 2> layouts = { textureLayout, uniformLayout };
+        VkPipelineLayoutCreateInfo pipelineInfo;
+        pipelineInfo.setLayoutCount = 2;
+        pipelineInfo.pSetLayouts := layouts[0];
+        if (!VkOk(vkCreatePipelineLayout(gGpu.device, pipelineInfo, nullptr, layout), "vkCreatePipelineLayout")) { return false; };
+
+        array<VkDescriptorPoolSize, 4> sizes;
+        sizes[0] = { VkDescriptorType.VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1024 };
+        sizes[1] = { VkDescriptorType.VK_DESCRIPTOR_TYPE_SAMPLER, 32 };
+        sizes[2] = { VkDescriptorType.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1024 };
+        sizes[3] = { VkDescriptorType.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 4 };
+        VkDescriptorPoolCreateInfo poolInfo;
+        poolInfo.flags = VkDescriptorPoolCreateFlags.VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;
+        poolInfo.maxSets = 2;
+        poolInfo.poolSizeCount = 4;
+        poolInfo.pPoolSizes := sizes[0];
+        if (!VkOk(vkCreateDescriptorPool(gGpu.device, poolInfo, nullptr, pool), "vkCreateDescriptorPool")) { return false; };
+        array<VkDescriptorSet, 2> sets;
+        VkDescriptorSetAllocateInfo setInfo;
+        setInfo.descriptorPool = pool;
+        setInfo.descriptorSetCount = 2;
+        setInfo.pSetLayouts := layouts[0];
+        if (!VkOk(vkAllocateDescriptorSets(gGpu.device, setInfo, sets[0]), "vkAllocateDescriptorSets")) { return false; };
+        textureSet = sets[0];
+        uniformSet = sets[1];
+        return MakeUniforms() && MakeWhite() && MakeSamplers();
+    };
+
+    void Stop()
+    {
+        textureSet = cast<VkDescriptorSet>(0);                                  // so RemoveTexture leaves it alone
+        white.Free();
+        iterate<i, s&> samplers { vkDestroySampler(gGpu.device, s.sampler, nullptr); };
+        samplers.free();
+        freeTextures.free();
+        freeImagesRGB8.free();
+        freeImagesR16.free();
+        gGpu.DestroyBuffer(uniforms);
+        vkDestroyPipelineLayout(gGpu.device, layout, nullptr);
+        vkDestroyDescriptorPool(gGpu.device, pool, nullptr);
+        vkDestroyDescriptorSetLayout(gGpu.device, textureLayout, nullptr);
+        vkDestroyDescriptorSetLayout(gGpu.device, uniformLayout, nullptr);
+    };
+
+    // ------------------------------------------------------------------ uniforms, on the drawing thread
+
+    void BeginFrame(VkCommandBuffer frameCommands, i32 frameIndex)
+    {
+        commands = frameCommands;
+        used = frameIndex * 4194304;
+        end = used + 4194304;
+        offsets = { 8388608, 8388608, 8388608, 8388608 };                       // the zeros
+        changed = true;
+        vkCmdBindDescriptorSets(commands, VkPipelineBindPoint.VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, textureSet, 0, nullptr);
+        vkCmdBindDescriptorSets(commands, VkPipelineBindPoint.VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, textureSet, 0, nullptr);
+    };
+
+    // Copies a struct for what's drawn from now on in this frame: pointer p := model; gBindings.SetUniforms(UniformSlot.Model, p);
+    void SetUniforms(UniformSlot slot, pointer data)
+    {
+        i32 size = cast<i32>(data.type.size);
+        if (size > 16384) { Error(string.format("{} is too big for uniforms, which can be 16 KB", data.type.name)); return; };
+        i32 step = cast<i32>(gGpu.properties.limits.minUniformBufferOffsetAlignment);
+        i32 rounded = (size + step - 1) / step * step;
+        if (used + rounded > end)
+        {
+            Error("a frame's uniforms don't fit in 4 MB");
+            used = end - 4194304;                                               // so the frame looks wrong, but nothing else does
+        };
+        memcpy(cast<rawptr>(cast<i64>(uniforms.mapped) + cast<i64>(used)), cast<rawptr>(PointerAddress(data)), cast<u64>(size));
+        offsets[cast<i32>(slot)] = cast<u32>(used);
+        used += rounded;
+        changed = true;
+    };
+
+    void BindUniforms()                // gFrames does, before drawing
+    {
+        if (!changed) { return; };
+        vkCmdBindDescriptorSets(commands, VkPipelineBindPoint.VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 1, 1, uniformSet, 4, offsets[0]);
+        vkCmdBindDescriptorSets(commands, VkPipelineBindPoint.VK_PIPELINE_BIND_POINT_COMPUTE, layout, 1, 1, uniformSet, 4, offsets[0]);
+        changed = false;
+    };
+
+    // ------------------------------------------------------------------ textures and samplers, on any thread
+
+    // The sampler's number, for shaders. The same settings give the same one. These are always there: 0 is linear and
+    // repeats, 1 is nearest and repeats, 2 is linear and clamps, and 3 is nearest and clamps.
+    i32 FindSampler(SamplerSettings &settings)
+    {
+        lock (access)
+        {
+            iterate<i, s&> samplers { if (s.settings == settings) { return i; }; };
+            if (samplers.size() == 32) { Error("there are already 32 kinds of sampler"); return 0; };
+            array<VkFilter, 2> filters = { VkFilter.VK_FILTER_NEAREST, VkFilter.VK_FILTER_LINEAR };
+            array<VkSamplerMipmapMode, 2> mips = { VkSamplerMipmapMode.VK_SAMPLER_MIPMAP_MODE_NEAREST, VkSamplerMipmapMode.VK_SAMPLER_MIPMAP_MODE_LINEAR };
+            array<VkSamplerAddressMode, 4> wraps = { VkSamplerAddressMode.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VkSamplerAddressMode.VK_SAMPLER_ADDRESS_MODE_REPEAT,
+                VkSamplerAddressMode.VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT, VkSamplerAddressMode.VK_SAMPLER_ADDRESS_MODE_MIRROR_CLAMP_TO_EDGE };
+            array<VkCompareOp, 4> compares = { VkCompareOp.VK_COMPARE_OP_NEVER, VkCompareOp.VK_COMPARE_OP_GREATER_OR_EQUAL,
+                VkCompareOp.VK_COMPARE_OP_LESS_OR_EQUAL, VkCompareOp.VK_COMPARE_OP_EQUAL };
+            VkSamplerCreateInfo info;
+            info.minFilter = filters[cast<i32>(settings.min)];
+            info.magFilter = filters[cast<i32>(settings.mag)];
+            info.mipmapMode = mips[cast<i32>(settings.mip)];
+            info.addressModeU = wraps[cast<i32>(settings.u)];
+            info.addressModeV = wraps[cast<i32>(settings.v)];
+            info.addressModeW = info.addressModeU;
+            info.maxLod = VK_LOD_CLAMP_NONE;
+            info.compareOp = compares[cast<i32>(settings.compare)];
+            if (settings.compare != SamplerCompare.None) { info.compareEnable = VK_TRUE; };
+            if (settings.anisotropy) { info.anisotropyEnable = VK_TRUE; info.maxAnisotropy = gGpu.properties.limits.maxSamplerAnisotropy; };
+            SamplerEntry entry;
+            entry.settings = settings;
+            if (!VkOk(vkCreateSampler(gGpu.device, info, nullptr, entry.sampler), "vkCreateSampler")) { return 0; };
+            VkDescriptorImageInfo item;
+            item.sampler = entry.sampler;
+            WriteItem(1, samplers.size(), VkDescriptorType.VK_DESCRIPTOR_TYPE_SAMPLER, item);
+            samplers.append(entry);
+            return samplers.size() - 1;
+        };
+    };
+
+    i32 AddTexture(VkImageView view)   // GpuTexture calls these
+    {
+        lock (access)
+        {
+            i32 index = TakeLast(freeTextures);
+            if (index >= 0) { WriteTexture(index, view); };
+            return index;
+        };
+    };
+    void RemoveTexture(i32 index)
+    {
+        lock (access)
+        {
+            if (textureSet == cast<VkDescriptorSet>(0)) { return; };
+            WriteTexture(index, white.view);
+            freeTextures.append(index);
+        };
+    };
+    i32 AddImage(VkImageView view, PixelFormat format)
+    {
+        lock (access)
+        {
+            i32 index = -1;
+            u32 binding = 2;
+            if (format == PixelFormat.R8G8B8A8_UNORM) { index = TakeLast(freeImagesRGB8); } else { index = TakeLast(freeImagesR16); binding = 3; };
+            if (index < 0) { return index; };
+            VkDescriptorImageInfo item;
+            item.imageView = view;
+            item.imageLayout = VkImageLayout.VK_IMAGE_LAYOUT_GENERAL;
+            WriteItem(binding, index, VkDescriptorType.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, item);
+            return index;
+        };
+    };
+    void RemoveImage(i32 index, PixelFormat format)
+    {
+        lock (access)
+        {
+            if (textureSet == cast<VkDescriptorSet>(0)) { return; };
+            if (format == PixelFormat.R8G8B8A8_UNORM) { freeImagesRGB8.append(index); } else { freeImagesR16.append(index); };
+        };
+    };
+
+    // ------------------------------------------------------------------ the rest is for the functions above
+
+    i32 TakeLast(array<i32> &from)
+    {
+        if (from.size() == 0) { Error("there are too many textures"); return -1; };
+        i32 index = from[from.size() - 1];
+        from.remove(from.size() - 1);
+        return index;
+    };
+
+    void WriteTexture(i32 index, VkImageView view)
+    {
+        VkDescriptorImageInfo item;
+        item.imageView = view;
+        item.imageLayout = VkImageLayout.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        WriteItem(0, index, VkDescriptorType.VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, item);
+    };
+
+    void WriteItem(u32 binding, i32 index, VkDescriptorType type, VkDescriptorImageInfo &item)
+    {
+        VkWriteDescriptorSet write;
+        write.dstSet = textureSet;
+        write.dstBinding = binding;
+        write.dstArrayElement = cast<u32>(index);
+        write.descriptorCount = 1;
+        write.descriptorType = type;
+        write.pImageInfo := item;
+        vkUpdateDescriptorSets(gGpu.device, 1, write, 0, nullptr);
+    };
+
+    bool MakeUniforms()
+    {
+        if (!gGpu.MakeBuffer(8404992, VkBufferUsageFlags.VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, true, uniforms)) { return false; };
+        array<u8> zeros;
+        zeros.set_size(16384);
+        rawptr from := zeros[0];
+        memcpy(cast<rawptr>(cast<i64>(uniforms.mapped) + 8388608), from, 16384);
+        VkDescriptorBufferInfo block = { uniforms.buffer, 0, 16384 };
+        countup<i> 0..3
+        {
+            VkWriteDescriptorSet write;
+            write.dstSet = uniformSet;
+            write.dstBinding = cast<u32>(i);
+            write.descriptorCount = 1;
+            write.descriptorType = VkDescriptorType.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+            write.pBufferInfo := block;
+            vkUpdateDescriptorSets(gGpu.device, 1, write, 0, nullptr);
+        };
+        return true;
+    };
+
+    bool MakeWhite()
+    {
+        countdown<i> 1023..0 { freeTextures.append(i); };                       // so the first taken is 0
+        countdown<i> 511..0 { freeImagesRGB8.append(i); freeImagesR16.append(i); };
+        array<u8> pixel = { 255, 255, 255, 255 };
+        if (!white.Make("white", 1, 1, PixelFormat.R8G8B8A8_UNORM, pixel, false)) { return false; };
+        countup<i> 1..1023 { WriteTexture(i, white.view); };
+        return true;
+    };
+
+    bool MakeSamplers()
+    {
+        SamplerSettings s;
+        countup<i> 0..3
+        {
+            SamplerFilter filter = SamplerFilter.Linear;
+            if (i % 2 == 1) { filter = SamplerFilter.Nearest; };
+            s.min = filter;
+            s.mag = filter;
+            s.mip = filter;
+            if (i >= 2) { s.u = SamplerWrap.Clamp; s.v = SamplerWrap.Clamp; };
+            if (FindSampler(s) != i) { return false; };
+        };
+        return true;
+    };
+};
+
+Bindings gBindings;

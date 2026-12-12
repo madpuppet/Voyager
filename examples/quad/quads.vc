@@ -1,0 +1,98 @@
+// Draws textured rectangles, for main.vc and tests\run\quad.vc.
+import "gfx/frames.vc";
+import "../load_shader.vc";
+
+struct Quads
+{
+    Pipeline pipeline;
+    Geometry geometry;                 // a square from -0.5 to 0.5
+
+    bool Make(PipelineSettings settings)
+    {
+        array<u8> vertexCode;
+        array<u8> fragmentCode;
+        if (!LoadShader("quad.vert", vertexCode) || !LoadShader("quad.frag", fragmentCode)) { return false; };
+        settings.vertex := Vertex_p3f_t2f_c4b.reflect;
+        if (!pipeline.Make("quad", vertexCode, fragmentCode, settings)) { return false; };
+        array<Vertex_p3f_t2f_c4b> vertices = { { { -0.5, 0.5, 0.0 }, { 0.0, 0.0 } }, { { 0.5, 0.5, 0.0 }, { 1.0, 0.0 } },
+            { { 0.5, -0.5, 0.0 }, { 1.0, 1.0 } }, { { -0.5, -0.5, 0.0 }, { 0.0, 1.0 } } };
+        array<u32> indices = { 0, 1, 2, 0, 2, 3 };
+        rawptr first := vertices[0];
+        return geometry.Make(first, vertices.size() * cast<i32>(Vertex_p3f_t2f_c4b.reflect.size), indices);
+    };
+
+    void Destroy() { pipeline.Destroy(); geometry.Destroy(); };
+
+    // Before drawing: units are pixels, from the bottom left.
+    void Begin(i32 width, i32 height)
+    {
+        UBO_View view;
+        view.ortho = OrthoProj({ 0.0, 0.0, cast<f32>(width), cast<f32>(height) }, 0.0, 1.0);
+        pointer p := view;
+        gBindings.SetUniforms(UniformSlot.View, p);
+        gFrames.BindPipeline(pipeline);
+        gFrames.BindGeometry(geometry);
+    };
+
+    // `middle` has the depth in z. `turn` is in radians.
+    void Draw(vec3 middle, vec2 size, f32 turn, i32 texture, i32 sampler, vec4 color)
+    {
+        UBO_Model model;
+        model.model.rows[0] = { cosf(turn) * size.x, sinf(turn) * size.x, 0.0, 0.0 };
+        model.model.rows[1] = { -sinf(turn) * size.y, cosf(turn) * size.y, 0.0, 0.0 };
+        model.model.rows[2].z = 1.0;
+        model.model.rows[3] = { middle.x, middle.y, middle.z, 1.0 };
+        pointer p := model;
+        gBindings.SetUniforms(UniformSlot.Model, p);
+        UBO_Material material;
+        material.blendColor = color;
+        material.tex[0].x = texture;
+        material.smp[0].x = sampler;
+        p := material;
+        gBindings.SetUniforms(UniformSlot.Material, p);
+        gFrames.DrawIndexed(0, geometry.indexCount);
+    };
+};
+
+// An image that a compute shader fills.
+struct Rings
+{
+    Pipeline pipeline;
+    GpuTexture image;
+
+    bool Make(i32 size)
+    {
+        array<u8> code;
+        return LoadShader("rings.comp", code) && pipeline.MakeCompute("rings", code) && image.MakeTarget("rings", size, size, PixelFormat.R8G8B8A8_UNORM);
+    };
+
+    void Destroy() { pipeline.Destroy(); image.Destroy(); };
+
+    void Fill(vec4 color)              // before a pass. It moves with UBO_Global's time
+    {
+        image.Use(gFrames.commands, ImageUse.Storage);
+        UBO_Compute settings;
+        settings.fdata = color;
+        settings.idata = { image.width, image.height, 0, 0 };
+        settings.img.x = image.imageIndex;
+        pointer p := settings;
+        gBindings.SetUniforms(UniformSlot.Material, p);
+        gFrames.BindPipeline(pipeline);
+        gFrames.Dispatch((image.width + 7) / 8, (image.height + 7) / 8, 1);
+        image.Use(gFrames.commands, ImageUse.ShaderRead);
+    };
+};
+
+// Squares of two colours, `cells` each way.
+array<u8> CheckerPixels(i32 size, i32 cells, u32 first, u32 second)
+{
+    array<u8> pixels;
+    pixels.set_size(size * size * 4);
+    countup<i> 0..size * size - 1
+    {
+        u32 color = first;
+        if ((i % size * cells / size + i / size * cells / size) % 2 == 1) { color = second; };
+        countup<c> 0..3 { pixels[i * 4 + c] = cast<u8>(color >> cast<u8>(c * 8)); };
+    };
+    return pixels;
+};

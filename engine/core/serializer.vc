@@ -283,13 +283,5 @@ void SerializeClear(i64 address, reflect_type &type)
     };
 };
 
-// VIZC's own layouts of a dynamic array and a pointer (see its README).
+// VIZC's own layout of a dynamic array (see its README).
 struct ArrayParts { i32 size; i32 capacity; i64 data; };
-struct PointerParts { i64 address; i64 type; };
-
-i64 PointerAddress(pointer p)
-{
-    rawptr raw := p;
-    PointerParts &parts := raw;
-    return parts.address;
-};

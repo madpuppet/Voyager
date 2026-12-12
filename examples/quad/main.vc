@@ -1,0 +1,72 @@
+// Draws two turning squares until the window is closed: one with a picture, one with an image a compute shader makes.
+//   powershell -ExecutionPolicy Bypass -File examples\run.ps1 quad [vsync=0] [validation=1]
+import "quads.vc";
+import "core/time.vc";
+
+i32 main(array<string> &args)
+{
+    pointer p := gVSync; CmdLineAdd("vsync", "wait for the display", p);
+    p := gValidation; CmdLineAdd("validation", "check Vulkan calls", p);
+    CmdLineParse(args);
+    PlatformMakeFolder("build/local");
+    gFileManager.MountFolder("local", "build/local", 2);
+    gSettings.Load();
+    if (!gWindow.Open("Voyager quad", false) || !gGpu.Start() || !gFrames.Start()) { return 1; };
+    Quads quads;
+    Rings rings;
+    GpuTexture checker;
+    PipelineSettings settings;
+    settings.color = gFrames.format;
+    array<u8> pixels = CheckerPixels(256, 8, 0xFF3080FF, 0xFF502818);
+    if (!quads.Make(settings) || !rings.Make(512) || !checker.Make("checker", 256, 256, PixelFormat.R8G8B8A8_SRGB, pixels, true)) { return 1; };
+    SamplerSettings smooth;
+    smooth.anisotropy = true;
+    smooth.u = SamplerWrap.Clamp;
+    smooth.v = SamplerWrap.Clamp;
+    i32 sampler = gBindings.FindSampler(smooth);
+
+    i64 started = timer_now();
+    i64 since = started;
+    i32 frames = 0;
+    while (!gWindow.PollEvents())
+    {
+        if (!gFrames.Begin()) { sleep_ms(10); continue; };
+        UBO_Global global;
+        global.time = cast<f32>(SecondsSince(started));
+        p := global;
+        gBindings.SetUniforms(UniformSlot.Global, p);
+        gGpuTimers.Begin("rings");
+        rings.Fill({ 0.2, 0.9, 0.6, 1.0 });
+        gGpuTimers.End();
+
+        gGpuTimers.Begin("squares");
+        gFrames.BeginPass({ 0.01, 0.02, 0.04, 1.0 });
+        f32 width = cast<f32>(gFrames.extent.width);
+        f32 height = cast<f32>(gFrames.extent.height);
+        f32 side = MinF32(width * 0.5, height) * 0.6;
+        quads.Begin(cast<i32>(gFrames.extent.width), cast<i32>(gFrames.extent.height));
+        quads.Draw({ width * 0.27, height * 0.5, 0.0 }, { side, side }, global.time * 0.3, checker.index, sampler, { 1.0, 1.0, 1.0, 1.0 });
+        quads.Draw({ width * 0.73, height * 0.5, 0.0 }, { side, side }, global.time * -0.3, rings.image.index, sampler, { 1.0, 1.0, 1.0, 1.0 });
+        gFrames.EndPass();
+        gGpuTimers.End();
+        gFrames.End();
+        frames += 1;
+        if (SecondsSince(since) >= 1.0)
+        {
+            string line = string.format("{} frames a second. GPU:", frames);
+            iterate<i, t&> gGpuTimers.times { line += string.format(" {} {:.3f} ms", t.name, t.ms); };
+            Log("Gfx", line);
+            frames = 0;
+            since = timer_now();
+        };
+    };
+
+    quads.Destroy();
+    rings.Destroy();
+    checker.Destroy();
+    gFrames.Stop();
+    gGpu.Stop();
+    gWindow.Close();
+    gFileManager.UnmountAll();
+    return 0;
+};

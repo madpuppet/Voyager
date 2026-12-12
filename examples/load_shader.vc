@@ -1,0 +1,14 @@
+// Reads a shader that tools\shaders.ps1 compiled, for the examples and tests.
+import "core/log.vc";
+
+bool LoadShader(string &name, array<u8> &code)
+{
+    string path = "build/shaders/" + name + ".spv";
+    file f;
+    if (file_open(path, file_open_mode.Read, f) != file_error_code.Success) { Error("no " + path + ": run it from the repository's folder"); return false; };
+    i64 size;
+    file_size(f, size);
+    file_read(f, size, code, size);
+    file_close(f);
+    return true;
+};

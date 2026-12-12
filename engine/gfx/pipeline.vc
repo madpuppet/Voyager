@@ -1,0 +1,193 @@
+// Shaders, and how to draw with them (the Vulkan half of Vahl's materials).
+import "gpu.vc";
+import "bindings.vc";
+
+enum BlendMode                         // Vahl's MaterialBlendMode
+{
+    Opaque,                            // replaces what's there
+    Alpha,                             // pre-multiplied alpha: (0.5, 0.5, 0.5, 0.5) is white at half strength
+    Blend,                             // ordinary alpha: (0.5, 0.5, 0.5, 0.5) is grey at half strength
+    Additive,
+    Subtractive
+};
+enum CullMode { None, Front, Back };   // which triangles aren't drawn. The front is clockwise
+
+struct PipelineSettings
+{
+    reflect_type &vertex;              // of the vertex struct, such as Vertex_p3f_t2f_c4b.reflect, or empty if the shader makes its own
+    VkFormat color;                    // what it draws on: gFrames.format for the window, PixelFormatFind(...).format, or 0 for nothing
+    VkFormat depth;
+    BlendMode blend;
+    CullMode cull;
+    bool depthRead;
+    bool depthWrite;
+    bool lines;                        // for PrimType's lines, not its triangles
+};
+
+struct Pipeline
+{
+    VkPipeline handle;
+    VkPipelineBindPoint point;
+
+    bool Make(string &name, array<u8> &vertexCode, array<u8> &fragmentCode, PipelineSettings &settings)
+    {
+        string entry = "main";
+        array<VkPipelineShaderStageCreateInfo, 2> stages;
+        stages[0].stage = VkShaderStageFlags.VK_SHADER_STAGE_VERTEX_BIT;
+        stages[0].module = gGpu.MakeShader(vertexCode);
+        stages[0].pName = entry.cstr();
+        stages[1].stage = VkShaderStageFlags.VK_SHADER_STAGE_FRAGMENT_BIT;
+        stages[1].module = gGpu.MakeShader(fragmentCode);
+        stages[1].pName = entry.cstr();
+
+        VkPipelineVertexInputStateCreateInfo vertices;
+        VkVertexInputBindingDescription source;
+        array<VkVertexInputAttributeDescription> fields;
+        bool made = true;
+        if (settings.vertex.valid)
+        {
+            made = FindVertexFields(settings.vertex, fields);
+            source.stride = cast<u32>(settings.vertex.size);
+            vertices.vertexBindingDescriptionCount = 1;
+            vertices.pVertexBindingDescriptions := source;
+            vertices.vertexAttributeDescriptionCount = cast<u32>(fields.size());
+            if (fields.size() > 0) { vertices.pVertexAttributeDescriptions := fields[0]; };
+        };
+        VkPipelineInputAssemblyStateCreateInfo assembly;
+        assembly.topology = VkPrimitiveTopology.VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+        if (settings.lines) { assembly.topology = VkPrimitiveTopology.VK_PRIMITIVE_TOPOLOGY_LINE_LIST; };
+        VkPipelineViewportStateCreateInfo viewport;
+        viewport.viewportCount = 1;
+        viewport.scissorCount = 1;
+        VkPipelineRasterizationStateCreateInfo raster;
+        array<VkCullModeFlags, 3> culls = { VkCullModeFlags.VK_CULL_MODE_NONE, VkCullModeFlags.VK_CULL_MODE_FRONT_BIT, VkCullModeFlags.VK_CULL_MODE_BACK_BIT };
+        raster.cullMode = culls[cast<i32>(settings.cull)];
+        raster.frontFace = VkFrontFace.VK_FRONT_FACE_CLOCKWISE;
+        raster.lineWidth = 1.0;
+        VkPipelineMultisampleStateCreateInfo samples;
+        samples.rasterizationSamples = VkSampleCountFlags.VK_SAMPLE_COUNT_1_BIT;
+        VkPipelineDepthStencilStateCreateInfo depth;
+        depth.depthCompareOp = VkCompareOp.VK_COMPARE_OP_ALWAYS;
+        if (settings.depthRead) { depth.depthCompareOp = VkCompareOp.VK_COMPARE_OP_LESS_OR_EQUAL; };
+        if (settings.depthRead || settings.depthWrite) { depth.depthTestEnable = VK_TRUE; };     // nothing is written without it
+        if (settings.depthWrite) { depth.depthWriteEnable = VK_TRUE; };
+        VkPipelineColorBlendAttachmentState target = FindBlend(settings.blend);
+        VkPipelineColorBlendStateCreateInfo blend;
+        array<VkDynamicState, 3> changes = { VkDynamicState.VK_DYNAMIC_STATE_VIEWPORT, VkDynamicState.VK_DYNAMIC_STATE_SCISSOR,
+            VkDynamicState.VK_DYNAMIC_STATE_PRIMITIVE_TOPOLOGY };
+        VkPipelineDynamicStateCreateInfo dynamic;
+        dynamic.dynamicStateCount = 3;
+        dynamic.pDynamicStates := changes[0];
+        VkPipelineRenderingCreateInfo rendering;
+        if (settings.color != VkFormat.VK_FORMAT_UNDEFINED)
+        {
+            blend.attachmentCount = 1;
+            blend.pAttachments := target;
+            rendering.colorAttachmentCount = 1;
+            rendering.pColorAttachmentFormats := settings.color;
+        };
+        rendering.depthAttachmentFormat = settings.depth;
+
+        VkGraphicsPipelineCreateInfo info;
+        info.pNext := rendering;
+        info.stageCount = 2;
+        info.pStages := stages[0];
+        info.pVertexInputState := vertices;
+        info.pInputAssemblyState := assembly;
+        info.pViewportState := viewport;
+        info.pRasterizationState := raster;
+        info.pMultisampleState := samples;
+        info.pDepthStencilState := depth;
+        info.pColorBlendState := blend;
+        info.pDynamicState := dynamic;
+        info.layout = gBindings.layout;
+        VkShaderModule none;
+        made = made && stages[0].module != none && stages[1].module != none &&
+            VkOk(vkCreateGraphicsPipelines(gGpu.device, cast<VkPipelineCache>(0), 1, info, nullptr, handle), "vkCreateGraphicsPipelines");
+        vkDestroyShaderModule(gGpu.device, stages[0].module, nullptr);
+        vkDestroyShaderModule(gGpu.device, stages[1].module, nullptr);
+        return Made(name, made, VkPipelineBindPoint.VK_PIPELINE_BIND_POINT_GRAPHICS);
+    };
+
+    bool MakeCompute(string &name, array<u8> &code)
+    {
+        string entry = "main";
+        VkComputePipelineCreateInfo info;
+        info.stage.stage = VkShaderStageFlags.VK_SHADER_STAGE_COMPUTE_BIT;
+        info.stage.module = gGpu.MakeShader(code);
+        info.stage.pName = entry.cstr();
+        info.layout = gBindings.layout;
+        VkShaderModule none;
+        bool made = info.stage.module != none &&
+            VkOk(vkCreateComputePipelines(gGpu.device, cast<VkPipelineCache>(0), 1, info, nullptr, handle), "vkCreateComputePipelines");
+        vkDestroyShaderModule(gGpu.device, info.stage.module, nullptr);
+        return Made(name, made, VkPipelineBindPoint.VK_PIPELINE_BIND_POINT_COMPUTE);
+    };
+
+    void Destroy()                     // goes once the GPU has finished drawing with it
+    {
+        VkPipeline old = handle;
+        gGpu.Later([old] () { vkDestroyPipeline(gGpu.device, old, nullptr); });
+        handle = cast<VkPipeline>(0);
+    };
+
+    bool Made(string &name, bool ok, VkPipelineBindPoint newPoint)
+    {
+        point = newPoint;
+        if (ok) { gGpu.SetName(VkObjectType.VK_OBJECT_TYPE_PIPELINE, cast<u64>(handle), name); }
+        else { Error("couldn't make the pipeline " + name); };
+        return ok;
+    };
+};
+
+// A vertex shader's inputs are its vertex struct's fields, in order. A u32 is a colour, which the shader sees as a vec4.
+bool FindVertexFields(reflect_type &vertex, array<VkVertexInputAttributeDescription> &fields)
+{
+    iterate<i, m&> vertex.members
+    {
+        VkVertexInputAttributeDescription field;
+        field.location = cast<u32>(i);
+        field.offset = cast<u32>(m.offset);
+        string type = m.type.name;
+        switch (type)
+        {
+            case "f32": field.format = VkFormat.VK_FORMAT_R32_SFLOAT;
+            case "vec2": field.format = VkFormat.VK_FORMAT_R32G32_SFLOAT;
+            case "vec3": field.format = VkFormat.VK_FORMAT_R32G32B32_SFLOAT;
+            case "vec4": field.format = VkFormat.VK_FORMAT_R32G32B32A32_SFLOAT;
+            case "i32": field.format = VkFormat.VK_FORMAT_R32_SINT;
+            case "u32": field.format = VkFormat.VK_FORMAT_R8G8B8A8_UNORM;
+            default: Error(string.format("vertices can't have a {}, like {}.{}", type, vertex.name, m.name)); return false;
+        };
+        fields.append(field);
+    };
+    return true;
+};
+
+VkPipelineColorBlendAttachmentState FindBlend(BlendMode mode)
+{
+    VkPipelineColorBlendAttachmentState b;
+    b.colorWriteMask = VkColorComponentFlags.VK_COLOR_COMPONENT_R_BIT | VkColorComponentFlags.VK_COLOR_COMPONENT_G_BIT |
+        VkColorComponentFlags.VK_COLOR_COMPONENT_B_BIT | VkColorComponentFlags.VK_COLOR_COMPONENT_A_BIT;
+    if (mode == BlendMode.Opaque) { return b; };
+    b.blendEnable = VK_TRUE;
+    b.srcColorBlendFactor = VkBlendFactor.VK_BLEND_FACTOR_ONE;
+    b.dstColorBlendFactor = VkBlendFactor.VK_BLEND_FACTOR_ONE;
+    b.colorBlendOp = VkBlendOp.VK_BLEND_OP_ADD;
+    b.srcAlphaBlendFactor = VkBlendFactor.VK_BLEND_FACTOR_ONE;
+    b.dstAlphaBlendFactor = VkBlendFactor.VK_BLEND_FACTOR_ONE;
+    b.alphaBlendOp = VkBlendOp.VK_BLEND_OP_ADD;
+    switch (mode)
+    {
+        case BlendMode.Alpha:
+            b.dstColorBlendFactor = VkBlendFactor.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+            b.dstAlphaBlendFactor = VkBlendFactor.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        case BlendMode.Blend:
+            b.srcColorBlendFactor = VkBlendFactor.VK_BLEND_FACTOR_SRC_ALPHA;
+            b.dstColorBlendFactor = VkBlendFactor.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+            b.dstAlphaBlendFactor = VkBlendFactor.VK_BLEND_FACTOR_ZERO;
+        case BlendMode.Subtractive: b.colorBlendOp = VkBlendOp.VK_BLEND_OP_REVERSE_SUBTRACT;
+        default: break;
+    };
+    return b;
+};

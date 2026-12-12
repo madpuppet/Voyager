@@ -1,0 +1,15 @@
+// Fills an image with rings that move outwards.
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#define COMPUTE
+#define USE_UBO_COMPUTE
+#include "bindings.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+void main()
+{
+    ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    vec2 middle = vec2(Material.idata.xy) * 0.5;
+    float far = length(vec2(at) + 0.5 - middle) / middle.x;
+    float wave = 0.5 + 0.5 * cos(far * 20.0 - Global.time * 3.0);
+    imageStore(globalImagesRGB8[Material.img.x], at, vec4(Material.fdata.rgb * wave, 1.0));
+}

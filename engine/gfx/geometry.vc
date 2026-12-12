@@ -1,0 +1,55 @@
+// Vertices and triangles on the GPU (Vahl's VahlGeometryBuffer).
+import "gpu.vc";
+import "maths/vmath.vc";
+
+enum PrimType { PointList, LineList, LineStrip, TriangleList, TriangleStrip, TriangleFan };
+
+// `color` is ColorToU32's. The name is the one Vahl's shaders ask for.
+struct Vertex_p3f_t2f_c4b { vec3 pos; vec2 texCoord; u32 color = 0xFFFFFFFF; };
+u32 ColorToU32(vec4 c)
+{
+    return cast<u32>(c.x * 255.0) + (cast<u32>(c.y * 255.0) << 8) + (cast<u32>(c.z * 255.0) << 16) + (cast<u32>(c.w * 255.0) << 24);
+};
+
+struct Geometry
+{
+    GpuBuffer vertices;
+    GpuBuffer indices;                 // u32s, or empty
+    i32 indexCount;
+
+    // Geometry that doesn't change. `firstVertex` is the first in an array: rawptr p := vertices[0];
+    bool Make(rawptr firstVertex, i32 vertexBytes, array<u32> &newIndices)
+    {
+        bool made = gGpu.MakeFilledBuffer(firstVertex, cast<u64>(vertexBytes), VkBufferUsageFlags.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, vertices);
+        indexCount = newIndices.size();
+        if (made && indexCount > 0)
+        {
+            rawptr first := newIndices[0];
+            made = gGpu.MakeFilledBuffer(first, cast<u64>(indexCount) * 4, VkBufferUsageFlags.VK_BUFFER_USAGE_INDEX_BUFFER_BIT, indices);
+        };
+        if (!made) { Free(); };
+        return made;
+    };
+
+    // Geometry the program writes itself, to vertices.mapped and indices.mapped. The GPU reads it while it draws, so it takes
+    // one for each of the two frames: gFrames.index says which.
+    bool MakeDynamic(i32 vertexBytes, i32 maxIndices)
+    {
+        bool made = gGpu.MakeBuffer(cast<u64>(vertexBytes), VkBufferUsageFlags.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, true, vertices);
+        indexCount = maxIndices;
+        if (made && maxIndices > 0) { made = gGpu.MakeBuffer(cast<u64>(maxIndices) * 4, VkBufferUsageFlags.VK_BUFFER_USAGE_INDEX_BUFFER_BIT, true, indices); };
+        if (!made) { Free(); };
+        return made;
+    };
+
+    void Destroy()                     // goes once the GPU has finished drawing with it
+    {
+        Geometry old = this;
+        gGpu.Later([old] () { old.Free(); });
+        Geometry &self := this;
+        Geometry none;
+        self = none;
+    };
+
+    void Free() { gGpu.DestroyBuffer(vertices); gGpu.DestroyBuffer(indices); indexCount = 0; };
+};

@@ -1,0 +1,11 @@
+// The blocks of numbers shaders read (Vahl's UBO.h). shaders/bindings.glsl has the same structs, and a change has to be made
+// in both. Stick to mat4x4, vec4 and ivec4, and arrays of them, which are laid out alike in VIZC and GLSL.
+import "maths/vmath.vc";
+
+struct UBO_Global { f32 time; };                                 // set once a frame
+struct UBO_View { mat4x4 view; mat4x4 proj; mat4x4 ortho; };     // for each pass
+struct UBO_Model { mat4x4 model; ivec4 data; };                  // for each thing drawn
+
+// For each material. These two are for general use: a shader can have its own, of up to 16 KB.
+struct UBO_Material { vec4 blendColor; array<ivec4, 4> tex; array<ivec4, 4> smp; };
+struct UBO_Compute { vec4 fdata; ivec4 idata; ivec4 tex; ivec4 img; };

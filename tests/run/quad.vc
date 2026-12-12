@@ -1,0 +1,258 @@
+// Textures, samplers, uniforms, geometry, blending, depth, compute, drawing on textures and GPU timers: draws with each in a
+// hidden window and checks the pixels. The Vulkan validation layer has to have nothing to say, if it's installed.
+import "../../examples/quad/quads.vc";
+
+i32 gFailed;
+void check(string &what, bool ok) { if (!ok) { print("FAILED: {}\n", what); gFailed += 1; }; };
+
+Screenshot gShot;
+
+// The window's pixels are sRGB, and shaders' colours are linear.
+i32 srgb(f32 v)
+{
+    if (v <= 0.0031308) { return RoundF32(v * 12.92 * 255.0); };
+    return RoundF32((1.055 * powf(v, 1.0 / 2.4) - 0.055) * 255.0);
+};
+
+// Whether a pixel, counted from the bottom left as Quads does, is about this linear colour.
+bool at(i32 x, i32 y, f32 r, f32 g, f32 b)
+{
+    i32 start = ((gShot.height - 1 - y) * gShot.width + x) * 4;
+    array<f32, 3> wanted = { r, g, b };
+    iterate<i, w> wanted { if (AbsI32(cast<i32>(gShot.pixels[start + i]) - srgb(w)) > 3) { return false; }; };
+    return true;
+};
+void checkAt(string &what, i32 x, i32 y, f32 r, f32 g, f32 b)
+{
+    if (at(x, y, r, g, b)) { return; };
+    i32 start = ((gShot.height - 1 - y) * gShot.width + x) * 4;
+    check(string.format("{}: got {} {} {}, not {} {} {}", what, gShot.pixels[start], gShot.pixels[start + 1], gShot.pixels[start + 2], srgb(r), srgb(g), srgb(b)), false);
+};
+
+vec4 gWhite = { 1.0, 1.0, 1.0, 1.0 };
+
+void testTextures(Quads &quads)
+{
+    GpuTexture checker;                                          // red and green at the top, green and red below
+    check("checker", checker.Make("checker", 2, 2, PixelFormat.R8G8B8A8_SRGB, CheckerPixels(2, 2, 0xFF0000FF, 0xFF00FF00), false));
+    GpuTexture fine;
+    check("fine", fine.Make("fine", 256, 256, PixelFormat.R8G8B8A8_SRGB, CheckerPixels(256, 256, 0xFF000000, 0xFFFFFFFF), true));
+    check("mips", fine.mips == 9 && checker.mips == 1);
+    GpuTexture block;
+    array<u8> red = { 0, 0xF8, 0, 0, 0, 0, 0, 0 };
+    check("block", block.Make("block", 4, 4, PixelFormat.BC1_RGB_UNORM, red, true));
+    GpuTexture narrow;
+    array<u8> level = { 64 };
+    check("narrow", narrow.Make("narrow", 1, 1, PixelFormat.R8_UNORM, level, false));
+    GpuTexture wrong;
+    check("wrong size", !wrong.Make("wrong", 2, 2, PixelFormat.R8G8B8A8_SRGB, level, false) && wrong.index == -1);
+    check("indexes", checker.index > 0 && fine.index > 0 && checker.index != fine.index && gBindings.white.index == 0);
+    Rings rings;
+    check("rings", rings.Make(64) && rings.image.imageIndex >= 0);
+    GpuTexture sixteen;
+    check("R16 target", sixteen.MakeTarget("sixteen", 8, 8, PixelFormat.R16_UNORM) && sixteen.imageIndex >= 0);
+
+    if (!gFrames.Begin()) { check("begin", false); return; };
+    rings.Fill({ 1.0, 0.2, 0.0, 1.0 });
+    gFrames.BeginPass({ 0.0, 0.0, 0.5, 1.0 });
+    quads.Begin(400, 300);
+    f32 quarter = 1.5707963;
+    quads.Draw({ 50.0, 250.0, 0.0 }, { 80.0, 80.0 }, 0.0, checker.index, 3, gWhite);
+    quads.Draw({ 150.0, 250.0, 0.0 }, { 80.0, 80.0 }, quarter, checker.index, 3, gWhite);
+    quads.Draw({ 250.0, 250.0, 0.0 }, { 80.0, 80.0 }, 0.0, rings.image.index, 2, gWhite);
+    quads.Draw({ 350.0, 250.0, 0.0 }, { 80.0, 40.0 }, 0.0, 0, 0, { 0.0, 0.3, 0.6, 1.0 });
+    quads.Draw({ 50.0, 150.0, 0.0 }, { 16.0, 16.0 }, 0.0, fine.index, 0, gWhite);
+    quads.Draw({ 150.0, 150.0, 0.0 }, { 80.0, 80.0 }, 0.0, block.index, 0, gWhite);
+    quads.Draw({ 250.0, 150.0, 0.0 }, { 80.0, 80.0 }, 0.0, narrow.index, 0, gWhite);
+    quads.Draw({ 350.0, 150.0, 0.0 }, { 80.0, 80.0 }, 0.0, 1000, 0, gWhite);
+    quads.Draw({ 50.0, 50.0, 0.0 }, { 80.0, 80.0 }, 0.0, sixteen.index, 0, gWhite);
+    gFrames.EndPass();
+    check("capture", gFrames.EndAndCapture(gShot));
+    checkAt("background", 5, 5, 0.0, 0.0, 0.5);
+    checkAt("checker top left", 30, 270, 1.0, 0.0, 0.0);
+    checkAt("checker top right", 70, 270, 0.0, 1.0, 0.0);
+    checkAt("checker bottom left", 30, 230, 0.0, 1.0, 0.0);
+    checkAt("checker edge", 11, 288, 1.0, 0.0, 0.0);
+    checkAt("beside the checker", 8, 250, 0.0, 0.0, 0.5);
+    checkAt("turned top left", 130, 270, 0.0, 1.0, 0.0);
+    checkAt("turned top right", 170, 270, 1.0, 0.0, 0.0);
+    checkAt("rings middle", 250, 250, 0.952, 0.19, 0.0);          // cos(20 * 0.022), as the nearest pixels are that far out
+    checkAt("rings trough", 256, 250, 0.023, 0.0045, 0.0);       // the blend of the pixels either side of the darkest
+    checkAt("plain colour", 350, 250, 0.0, 0.3, 0.6);
+    checkAt("above the plain colour", 350, 275, 0.0, 0.0, 0.5);
+    checkAt("mips", 50, 150, 0.5, 0.5, 0.5);
+    checkAt("compressed", 150, 150, 1.0, 0.0, 0.0);
+    checkAt("one channel", 250, 150, 0.251, 0.0, 0.0);
+    checkAt("no texture", 350, 150, 1.0, 1.0, 1.0);
+    checkAt("a new target", 50, 50, 0.0, 0.0, 0.0);
+    checker.Destroy();                                           // while the GPU could still be drawing
+    fine.Destroy();
+    block.Destroy();
+    narrow.Destroy();
+    rings.Destroy();
+    sixteen.Destroy();
+};
+
+void testTargets(Quads &quads)
+{
+    GpuTexture color;
+    GpuTexture depth;
+    check("targets", color.MakeTarget("color", 100, 100, PixelFormat.R8G8B8A8_UNORM) && depth.MakeTarget("depth", 100, 100, PixelFormat.D32_SFLOAT));
+    Quads deep;
+    PipelineSettings settings;
+    settings.color = PixelFormatFind(color.format).format;
+    settings.depth = PixelFormatFind(depth.format).format;
+    settings.depthRead = true;
+    settings.depthWrite = true;
+    check("deep", deep.Make(settings));
+    PipelineSettings flat;
+    flat.color = gFrames.format;
+    array<Quads, 4> blends;
+    array<BlendMode, 4> modes = { BlendMode.Alpha, BlendMode.Blend, BlendMode.Additive, BlendMode.Subtractive };
+    iterate<i, b&> blends { flat.blend = modes[i]; check("blend", b.Make(flat)); };
+    Quads lines;
+    flat.blend = BlendMode.Opaque;
+    flat.lines = true;
+    check("lines", lines.Make(flat));
+
+    countup<i> 1..4                                              // so the timers have been read, and both frames used
+    {
+        if (!gFrames.Begin()) { check("begin", false); return; };
+        gGpuTimers.Begin("all");
+        gGpuTimers.Begin("target");
+        gFrames.BeginTexturePass(color, depth, { 0.0, 0.0, 0.3, 1.0 });
+        deep.Begin(100, 100);
+        deep.Draw({ 50.0, 50.0, 0.2 }, { 40.0, 40.0 }, 0.0, 0, 0, { 0.0, 1.0, 0.0, 1.0 });       // near, so what's after is behind
+        deep.Draw({ 50.0, 50.0, 0.7 }, { 80.0, 80.0 }, 0.0, 0, 0, { 1.0, 0.0, 0.0, 1.0 });
+        gFrames.EndPass();
+        gGpuTimers.End();
+        gFrames.BeginPass({ 0.2, 0.2, 0.2, 1.0 });
+        quads.Begin(400, 300);
+        quads.Draw({ 60.0, 240.0, 0.0 }, { 100.0, 100.0 }, 0.0, color.index, 3, gWhite);
+        quads.Draw({ 180.0, 240.0, 0.0 }, { 100.0, 100.0 }, 0.0, depth.index, 3, gWhite);
+        iterate<b, blend&> blends
+        {
+            blend.Begin(400, 300);
+            vec4 half = { 0.5, 0.0, 0.0, 0.5 };
+            if (modes[b] == BlendMode.Subtractive) { half.x = 0.1; };
+            blend.Draw({ 50.0 + cast<f32>(b) * 100.0, 100.0, 0.0 }, { 80.0, 80.0 }, 0.0, 0, 0, half);
+        };
+        lines.Begin(400, 300);
+        gFrames.SetPrimType(PrimType.LineList);
+        lines.Draw({ 320.5, 240.5, 0.0 }, { 80.0, 80.0 }, 0.0, 0, 0, { 1.0, 1.0, 0.0, 1.0 });
+        gFrames.SetPrimType(PrimType.TriangleList);
+        gFrames.EndPass();
+        gGpuTimers.End();
+        if (i < 4) { gFrames.End(); } else { check("capture", gFrames.EndAndCapture(gShot)); };
+    };
+    checkAt("near", 60, 240, 0.0, 1.0, 0.0);
+    checkAt("far", 60, 205, 1.0, 0.0, 0.0);
+    checkAt("target's background", 14, 240, 0.0, 0.0, 0.3);
+    checkAt("near depth", 180, 240, 0.2, 0.0, 0.0);
+    checkAt("far depth", 180, 205, 0.7, 0.0, 0.0);
+    checkAt("furthest depth", 134, 240, 1.0, 0.0, 0.0);
+    checkAt("alpha", 50, 100, 0.6, 0.1, 0.1);
+    checkAt("blend", 150, 100, 0.35, 0.1, 0.1);
+    checkAt("additive", 250, 100, 0.7, 0.2, 0.2);
+    checkAt("subtractive", 350, 100, 0.1, 0.2, 0.2);
+    bool top = false;
+    countup<y> 277..283 { top = top || at(320, y, 1.0, 1.0, 0.0); };
+    check("lines", top && at(310, 260, 0.2, 0.2, 0.2) && !at(340, 250, 1.0, 1.0, 0.0));
+
+    array<GpuTime> &times := gGpuTimers.times;
+    check("timers", times.size() == 2 && StringSame(times[0].name, "all") && StringSame(times[1].name, "target"));
+    if (times.size() == 2) { check("times", times[0].depth == 0 && times[1].depth == 1 && times[1].ms > 0.0 && times[0].ms >= times[1].ms && times[0].ms < 1000.0); };
+    color.Destroy();
+    depth.Destroy();
+    deep.Destroy();
+    lines.Destroy();
+    iterate<i, b&> blends { b.Destroy(); };
+};
+
+// Loads textures on another thread while this one draws, as the resource thread will.
+struct Loader
+{
+    array<i32, 40> made;
+    atomic<i32> failed;
+    void Run()
+    {
+        countup<i> 0..39
+        {
+            GpuTexture t;
+            if (!t.Make("loaded", 64, 64, PixelFormat.R8G8B8A8_SRGB, CheckerPixels(64, 4, 0xFF0000FF, 0xFF00FF00), true)) { failed.add(1); };
+            made[i] = t.index;
+            t.Destroy();
+        };
+    };
+};
+
+void testLoading(Quads &quads)
+{
+    Loader loader;
+    thread t;
+    t.start(loader.Run, "loader");
+    i32 drawn = 0;
+    while (t.running() || drawn < 10)
+    {
+        if (!gFrames.Begin()) { check("begin", false); break; };
+        gFrames.BeginPass(gWhite);
+        quads.Begin(400, 300);
+        countup<i> 1..200 { quads.Draw({ cast<f32>(i), 100.0, 0.0 }, { 10.0, 10.0 }, 0.0, 0, 0, gWhite); };
+        Quads brief;
+        PipelineSettings settings;
+        settings.color = gFrames.format;
+        check("brief", brief.Make(settings));
+        brief.Begin(400, 300);
+        brief.Draw({ 200.0, 200.0, 0.0 }, { 50.0, 50.0 }, 0.0, 0, 0, gWhite);
+        gFrames.EndPass();
+        gFrames.End();
+        brief.Destroy();                                         // while the GPU is drawing it
+        drawn += 1;
+    };
+    t.join();
+    check("loading", loader.failed.load() == 0);
+    SamplerSettings mirror;
+    mirror.u = SamplerWrap.MirrorClamp;
+    i32 found = gBindings.FindSampler(mirror);
+    check("samplers", found == 4 && gBindings.FindSampler(mirror) == 4);
+    SamplerSettings plain;
+    check("default sampler", gBindings.FindSampler(plain) == 0);
+};
+
+void test()
+{
+    gValidation = true;
+    gVSync = false;
+    gLogFilters = { "nothing" };                                 // the device's name differs
+    gSettings.SetInt("windowWidth", 400);
+    gSettings.SetInt("windowHeight", 300);
+    check("window", gWindow.Open("quad test", true));
+    check("gpu", gGpu.Start());
+    check("frames", gFrames.Start());
+    Quads quads;
+    PipelineSettings settings;
+    settings.color = gFrames.format;
+    settings.cull = CullMode.Back;
+    check("quads", quads.Make(settings));
+    testTextures(quads);
+    testTargets(quads);
+    testLoading(quads);
+    countup<i> 1..3 { if (gFrames.Begin()) { gFrames.Use(ImageUse.ColorAttachment); gFrames.End(); }; };    // so what was destroyed goes
+    print("{} textures, {} and {} images free\n", gBindings.freeTextures.size(), gBindings.freeImagesRGB8.size(), gBindings.freeImagesR16.size());
+    quads.Destroy();
+    gFrames.Stop();
+    gGpu.Stop();
+    gWindow.Close();
+    gSettings.settings.free();
+    gShot.pixels.free();
+    gLogFilters.free();
+    gLogger.early.free();
+};
+
+i32 main()
+{
+    i32 before = heapAllocations();
+    test();
+    print("{} validation problems, {} failed, {} leaked\n", gGpu.problems.load(), gFailed, heapAllocations() - before);
+    return gFailed;
+};
