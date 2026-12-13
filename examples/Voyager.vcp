@@ -1,0 +1,60 @@
+// Voyager's examples, TrainDefense2 among them. From the repository's folder:
+//   vizcomp examples\Voyager.vcp run_release                    build TrainDefense2 if something has changed, and run it
+//   vizcomp examples\Voyager.vcp run_triangle -- vsync=0        arguments after -- go to the program
+//   vizcomp examples\Voyager.vcp run_scene --debug              options are added to the target's own
+//   vizcomp examples\Voyager.vcp --targets                      what else there is
+// The syntax is in VizC's README, under "Project files". $(VIZC) is the VizC folder that vizcomp is in.
+
+default = run_release;
+
+// The folder with SDL3.lib and SDL3.dll. The environment variable SDL3_DIR wins, if it's set.
+SDL3_DIR ?= "$(VIZC)\third_party\SDL3\lib\x64";
+
+// The C code the engine uses.
+target native
+{
+    sources = "..\native\*.c", "..\native\zlib\*.c", "$(VIZC)\lib\vulkan_ext.c";
+    flags = -DNO_GZIP, -D_CRT_SECURE_NO_WARNINGS;
+    output = "..\build\native\voyager_native.lib";
+};
+
+// Each example's shaders.
+target shaders
+{
+    sources = "*\*.vert", "*\*.frag", "*\*.comp";
+    inputs = "..\engine\gfx\shaders\*";
+    command = "$(VULKAN_SDK)\Bin\glslc.exe" --target-env=vulkan1.3 "-I..\engine\gfx\shaders" "$(source)" -o "$(output)";
+    output = "..\build\shaders\$(name).spv";
+};
+
+// What every program has in common.
+target program
+{
+    depends = native, shaders;
+    imports = "..\engine", "..\engine\platform\windows", "$(VIZC)\lib";
+    libs = "$(SDL3_DIR)\SDL3.lib", "$(VULKAN_SDK)\Lib\vulkan-1.lib",
+           ucrt;                            // the C library's maths functions (sqrtf, sinf, ...)
+    copy = "$(SDL3_DIR)\SDL3.dll";
+    run_in = "..";                          // they find build\shaders, and TrainDefense2's folder, from there
+};
+
+// TrainDefense2, the game itself.
+target release : program { sources = "traindefense2\main.vc"; output = "..\build\examples\traindefense2.exe"; };
+target debug   : release { flags = --debug; output = "..\build\examples\traindefense2_debug.exe"; };
+target inspect : release { flags = --inspect, --profile, --heatmap; output = "..\build\examples\traindefense2_inspect.exe"; };
+target run_release : release { flags = --run; };
+target run_debug   : debug   { flags = --run; };
+target run_inspect : inspect { flags = --run; };    // then run_inspector of $(VIZC)\examples\examples.vcp, in another console
+
+target triangle : program { sources = "triangle\main.vc"; output = "..\build\examples\triangle.exe"; };
+target quad     : program { sources = "quad\main.vc";     output = "..\build\examples\quad.exe"; };
+target model    : program { sources = "model\main.vc";    output = "..\build\examples\model.exe"; };
+target scene    : program { sources = "scene\main.vc";    output = "..\build\examples\scene.exe"; };
+target ui       : program { sources = "ui\main.vc";       output = "..\build\examples\ui.exe"; };
+target run_triangle : triangle { flags = --run; };
+target run_quad     : quad     { flags = --run; };
+target run_model    : model    { flags = --run; };
+target run_scene    : scene    { flags = --run; };
+target run_ui       : ui       { flags = --run; };
+
+target all { depends = release, triangle, quad, model, scene, ui; };

@@ -1,5 +1,5 @@
 // Draws a triangle in a window until it's closed.
-//   powershell -ExecutionPolicy Bypass -File examples\run.ps1 triangle [vsync=0] [validation=1]
+//   vizcomp examples\Voyager.vcp run_triangle -- [vsync=0] [validation=1]
 import "triangle_pipeline.vc";
 import "core/time.vc";
 

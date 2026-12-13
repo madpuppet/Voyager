@@ -1,6 +1,6 @@
 // Draws a TrainDefense2 model with its own material, shaders and textures, and the tonemap pass. Save one of those files while
 // it's running to see it change. Click for the next model.
-//   powershell -ExecutionPolicy Bypass -File examples\run.ps1 model [assets=../TrainDefense2/assets] [models=viking_room,male_body] [validation=1]
+//   vizcomp examples\Voyager.vcp run_model -- [assets=../TrainDefense2/assets] [models=viking_room,male_body] [validation=1]
 import "assets/assets.vc";
 import "core/cmdline.vc";
 import "core/settings.vc";
