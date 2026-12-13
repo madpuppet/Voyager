@@ -1,7 +1,7 @@
 // TrainDefense2 itself (its Application class), on Voyager: flying over 16 km of land. It uses TrainDefense2's own files, which
 // it only reads.
 //   powershell -ExecutionPolicy Bypass -File examples\run.ps1 traindefense2 [game=../TrainDefense2] [terrain.debug=1]
-//       [show.water=0] [show.extras=1] [validation=1]
+//       [show.water=0] [show.extras=1] [vsync=1] [validation=1]
 //
 // W, A, S and D move, E and Q go up and down, and Shift is faster. Hold the left button and drag to look around. A joystick works
 // as it did: sticks to move and turn, and triggers for speed. 1 to 6 do what its buttons did, with the UI, the train's volume and
@@ -312,6 +312,7 @@ void AddTasks()
 
 i32 main(array<string> &args)
 {
+    gVSync = false;                                              // as in the C++ game
     pointer p := gVSync; CmdLineAdd("vsync", "wait for the display", p);
     p := gValidation; CmdLineAdd("validation", "check Vulkan calls", p);
     p := gGameFolder; CmdLineAdd("game", "TrainDefense2's folder", p);
