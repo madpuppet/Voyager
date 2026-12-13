@@ -18,6 +18,9 @@ powershell -ExecutionPolicy Bypass -File examples\run.ps1 triangle
 powershell -ExecutionPolicy Bypass -File tests\run_tests.ps1
 ```
 
+`examples\run.ps1` only compiles when a source, an option or VizC itself has changed since the last build; `-Force` always compiles.
+With `tools\vizc.ps1`, that's `--dependancy`.
+
 To watch an example in VizC's live inspector, build it with `-Inspect` and start the inspector in another console:
 
 ```
