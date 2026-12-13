@@ -1,8 +1,8 @@
 // Voyager's examples, TrainDefense2 among them. From the repository's folder:
-//   vizcomp examples\Voyager.vcp run_release                    build TrainDefense2 if something has changed, and run it
-//   vizcomp examples\Voyager.vcp run_triangle -- vsync=0        arguments after -- go to the program
-//   vizcomp examples\Voyager.vcp run_scene --debug              options are added to the target's own
-//   vizcomp examples\Voyager.vcp --targets                      what else there is
+//   vizcomp examples\Voyager.vzp run_release                    build TrainDefense2 if something has changed, and run it
+//   vizcomp examples\Voyager.vzp run_triangle -- vsync=0        arguments after -- go to the program
+//   vizcomp examples\Voyager.vzp run_scene --debug              options are added to the target's own
+//   vizcomp examples\Voyager.vzp --targets                      what else there is
 // The syntax is in VizC's README, under "Project files". $(VIZC) is the VizC folder that vizcomp is in.
 
 default = run_release;
@@ -44,7 +44,7 @@ target debug   : release { flags = --debug; output = "..\build\examples\traindef
 target inspect : release { flags = --inspect, --profile, --heatmap; output = "..\build\examples\traindefense2_inspect.exe"; };
 target run_release : release { flags = --run; };
 target run_debug   : debug   { flags = --run; };
-target run_inspect : inspect { flags = --run; };    // then run_inspector of $(VIZC)\examples\examples.vcp, in another console
+target run_inspect : inspect { flags = --run; };    // then run_inspector of $(VIZC)\examples\examples.vzp, in another console
 
 target triangle : program { sources = "triangle\main.vc"; output = "..\build\examples\triangle.exe"; };
 target quad     : program { sources = "quad\main.vc";     output = "..\build\examples\quad.exe"; };

@@ -1,5 +1,5 @@
 // TrainDefense2's test UI and its sounds. The logo at the bottom can be clicked, and the list of sounds too.
-//   vizcomp examples\Voyager.vcp run_ui -- [game=../TrainDefense2] [play=train] [validation=1]
+//   vizcomp examples\Voyager.vzp run_ui -- [game=../TrainDefense2] [play=train] [validation=1]
 //
 // 1, 2 and 3 play the UI's animations, R changes the reverb, T starts and stops the train, and the arrows change its volume and
 // pitch. G shows one of an animation's graphs.

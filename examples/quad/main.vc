@@ -1,5 +1,5 @@
 // Draws two turning squares until the window is closed: one with a picture, one with an image a compute shader makes.
-//   vizcomp examples\Voyager.vcp run_quad -- [vsync=0] [validation=1]
+//   vizcomp examples\Voyager.vzp run_quad -- [vsync=0] [validation=1]
 import "quads.vc";
 import "core/time.vc";
 

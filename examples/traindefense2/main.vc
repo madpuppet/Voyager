@@ -1,6 +1,6 @@
 // TrainDefense2 itself (its Application class), on Voyager: flying over 16 km of land. It uses TrainDefense2's own files, which
 // it only reads.
-//   vizcomp examples\Voyager.vcp run_release -- [game=../TrainDefense2] [terrain.debug=1]
+//   vizcomp examples\Voyager.vzp run_release -- [game=../TrainDefense2] [terrain.debug=1]
 //       [show.water=0] [show.extras=1] [vsync=1] [validation=1]
 //
 // W, A, S and D move, E and Q go up and down, and Shift is faster. Hold the left button and drag to look around. A joystick works

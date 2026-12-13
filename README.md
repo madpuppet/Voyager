@@ -4,25 +4,25 @@ A Vulkan game engine written in [VizC](https://github.com/madpuppet/VizC), porte
 
 * Windows comes first, but the engine stays portable: the window, input, audio and Vulkan surface go through SDL3, and
   operating system calls live in one folder per platform.
-* TrainDefense2 runs on it: `vizcomp examples\Voyager.vcp run_release`.
+* TrainDefense2 runs on it: `vizcomp examples\Voyager.vzp run_release`.
 
 ## Building
 
-`examples\Voyager.vcp` is a project file for VizC's compiler, `vizcomp`. Each of its targets builds the engine's C code, the shaders
+`examples\Voyager.vzp` is a project file for VizC's compiler, `vizcomp`. Each of its targets builds the engine's C code, the shaders
 and a program, where something has changed, and the `run_` ones run it. The Vulkan SDK has to be installed, and SDL3 is taken from
 VizC's `third_party\SDL3\lib\x64` or the folder in `SDL3_DIR`.
 
 ```
-vizcomp examples\Voyager.vcp run_release                # TrainDefense2; run_debug is the debug build
-vizcomp examples\Voyager.vcp run_triangle -- vsync=0    # arguments after -- go to the program
-vizcomp examples\Voyager.vcp --targets                  # what else there is
+vizcomp examples\Voyager.vzp run_release                # TrainDefense2; run_debug is the debug build
+vizcomp examples\Voyager.vzp run_triangle -- vsync=0    # arguments after -- go to the program
+vizcomp examples\Voyager.vzp --targets                  # what else there is
 ```
 
 To watch TrainDefense2 in VizC's live inspector, build it with `--inspect` and start the inspector in another console:
 
 ```
-vizcomp examples\Voyager.vcp run_inspect
-vizcomp ..\VizC\examples\examples.vcp run_inspector
+vizcomp examples\Voyager.vzp run_inspect
+vizcomp ..\VizC\examples\examples.vzp run_inspector
 ```
 
 The tests are `powershell -ExecutionPolicy Bypass -File tests\run_tests.ps1`. They compile with `tools\vizc.ps1`, which uses the VizC
@@ -45,7 +45,7 @@ pixels, so they need a graphics card with Vulkan 1.3.
 | `engine/render` | what's in a frame: render scenes, views and drawing shapes |
 | `engine/sound` | playing and mixing sounds |
 | `engine/debug` | the console and the profiler |
-| `examples` | small programs, built by `Voyager.vcp`: `run_triangle`, `run_quad`, `run_model`, which draws a TrainDefense2 model, `run_scene`, which draws its render scene, `run_ui`, which shows its UI and plays its sounds, or `run_release`, the game itself |
+| `examples` | small programs, built by `Voyager.vzp`: `run_triangle`, `run_quad`, `run_model`, which draws a TrainDefense2 model, `run_scene`, which draws its render scene, `run_ui`, which shows its UI and plays its sounds, or `run_release`, the game itself |
 | `native` | C code, built into a library when it changes: zlib 1.3.1 (its licence is in `zlib.h`) and stb_image 2.29 (public domain) |
 
 ## What's ported
@@ -185,7 +185,7 @@ gProfiler.End();
 * The GPU's bars are for the same frame as the threads'. The frame rate and the times in the table are averages over half a second,
   so they can be read.
 * `show.functions` is new: the 25 slowest functions, with no `Begin` or `End` to write. The program has to be built with VIZC's
-  `--profile`, such as by `vizcomp examples\Voyager.vcp run_scene --profile -- show.functions=1`. It times every call, so the program runs slower.
+  `--profile`, such as by `vizcomp examples\Voyager.vzp run_scene --profile -- show.functions=1`. It times every call, so the program runs slower.
 
 ### Coming from Vahl's UI
 

@@ -1,9 +1,9 @@
 // TrainDefense2's render scene, with what its Application.cpp draws in it: particles in a texture, the viking room and a swarm
 // of bees wearing that texture, the tonemap pass, then text and shapes over the top. Hold the left button and drag to look around.
-//   vizcomp examples\Voyager.vcp run_scene -- [game=../TrainDefense2] [bees=1000] [show.font=1] [validation=1]
+//   vizcomp examples\Voyager.vzp run_scene -- [game=../TrainDefense2] [bees=1000] [show.font=1] [validation=1]
 //
 // The key under Escape opens the console: try ?, then show.profile, show.text, bees=5000 and show.profile=0. To see show.functions,
-// build it with --profile: vizcomp examples\Voyager.vcp run_scene --profile -- show.functions=1
+// build it with --profile: vizcomp examples\Voyager.vzp run_scene --profile -- show.functions=1
 import "assets/assets.vc";
 import "core/cmdline.vc";
 import "core/settings.vc";

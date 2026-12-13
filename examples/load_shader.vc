@@ -1,4 +1,4 @@
-// Reads a shader that Voyager.vcp (or tools\shaders.ps1) compiled, for the examples and tests.
+// Reads a shader that Voyager.vzp (or tools\shaders.ps1) compiled, for the examples and tests.
 import "core/log.vc";
 
 bool LoadShader(string &name, array<u8> &code)

@@ -1,5 +1,5 @@
 // Draws a triangle in a window until it's closed.
-//   vizcomp examples\Voyager.vcp run_triangle -- [vsync=0] [validation=1]
+//   vizcomp examples\Voyager.vzp run_triangle -- [vsync=0] [validation=1]
 import "triangle_pipeline.vc";
 import "core/time.vc";
 
