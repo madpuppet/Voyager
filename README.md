@@ -18,6 +18,13 @@ powershell -ExecutionPolicy Bypass -File examples\run.ps1 triangle
 powershell -ExecutionPolicy Bypass -File tests\run_tests.ps1
 ```
 
+To watch an example in VizC's live inspector, build it with `-Inspect` and start the inspector in another console:
+
+```
+powershell -ExecutionPolicy Bypass -File examples\run.ps1 traindefense2 -Inspect
+powershell -ExecutionPolicy Bypass -File ..\VizC\examples\inspector\build.ps1 -Run
+```
+
 The tests build and run each `tests\run\*.vc` optimised and with `--debug`. The `_vahl` tests compare with the output of
 Vahl's and TrainDefense2's own C++ code (the maths and the land bit for bit); `tests\vahl\make_reference.ps1` remakes that
 output. The `triangle`, `quad`, `assets`, `render_scene`, `render_thread`, `ui` and `terrain` tests draw in a hidden window and check the
