@@ -71,11 +71,11 @@ struct Application
 
     void Start()
     {
-        view.fov = DegToRad(70.0);
+        view.fov = deg_to_rad(70.0);
         view.nearPlane = 1.0;
         view.farPlane = 40000.0;
         targetView = view;
-        targetView.fov = DegToRad(130.0);
+        targetView.fov = deg_to_rad(130.0);
         targetView.camera.rows[3].z = -3.0;
 
         room := GetMesh("viking_room");
@@ -113,7 +113,7 @@ struct Application
 
     void Update()
     {
-        step = MinF32(cast<f32>(gFrameTimer.delta), 0.1);
+        step = min_f32(cast<f32>(gFrameTimer.delta), 0.1);
         time += step;
         PressButtons();
         MoveCamera();
@@ -133,10 +133,10 @@ struct Application
             switch (i)
             {
                 case 0: if (pressed) { gSounds.Play("passenger_fling"); hud.StopAllAnims(true); hud.PlayAnim("on"); };
-                case 1: if (pressed) { hud.StopAllAnims(true); hud.PlayAnim("idle"); }; trainVolume = MinF32(trainVolume + step, 2.0);
-                case 2: trainVolume = MaxF32(trainVolume - step, 0.0);
-                case 3: trainPitch = MinF32(trainPitch + step, 2.0);
-                case 4: trainPitch = MaxF32(trainPitch - step, 0.25);
+                case 1: if (pressed) { hud.StopAllAnims(true); hud.PlayAnim("idle"); }; trainVolume = min_f32(trainVolume + step, 2.0);
+                case 2: trainVolume = max_f32(trainVolume - step, 0.0);
+                case 3: trainPitch = min_f32(trainPitch + step, 2.0);
+                case 4: trainPitch = max_f32(trainPitch - step, 0.25);
                 default: if (pressed) { NextReverb(); };
             };
         };
@@ -161,7 +161,7 @@ struct Application
     {
         f32 fast;
         if (gWindow.joystick.valid) { fast = (gWindow.JoystickAxis(4) * 0.5 + 0.5) * 0.1 + (gWindow.JoystickAxis(5) * 0.5 + 0.5) * 0.9; };
-        f32 speed = LerpF32(10.0, 1000.0, fast) * step;
+        f32 speed = lerp_f32(10.0, 1000.0, fast) * step;
         vec3 move = { gWindow.JoystickAxis(0) * speed, 0.0, -gWindow.JoystickAxis(1) * speed };
         cameraTurn.y += gWindow.JoystickAxis(2) * step;
         cameraTurn.x += gWindow.JoystickAxis(3) * step;
@@ -177,7 +177,7 @@ struct Application
         if ((gWindow.buttons & MouseButton.Left) != MouseButton.None)
         {
             cameraTurn.y += (gWindow.mouse.x - mouse.x) * 0.004;
-            cameraTurn.x = ClampF32(cameraTurn.x - (gWindow.mouse.y - mouse.y) * 0.004, -1.5, 1.5);
+            cameraTurn.x = clamp_f32(cameraTurn.x - (gWindow.mouse.y - mouse.y) * 0.004, -1.5, 1.5);
         };
         mouse = gWindow.mouse;
 

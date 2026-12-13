@@ -25,7 +25,7 @@ import "assets/shad_files.vc";
 import "assets/sounds.vc";
 import "core/threads.vc";
 import "core/time.vc";
-import "maths/math_utils.vc";
+import "std/math.vc";
 import "maths/random.vc";
 import "platform/sdl3.vc";
 
@@ -100,7 +100,7 @@ struct SoundPlayer
             stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, spec, nullptr, nullptr);
             if (stream.valid) { SDL_ResumeAudioStreamDevice(stream); };
         };
-        if (!stream.valid) { Log("Sound", "there's no sound: " + StringFromC(SDL_GetError())); };
+        if (!stream.valid) { Log("Sound", "there's no sound: " + string_from_c(SDL_GetError())); };
         running.store(1);
         worker := new SoundThread;
         StartThread(worker.t, cast<i32>(ThreadGUID.SoundMixer), "sound", [] () { gSounds.Run(); });
@@ -186,7 +186,7 @@ struct SoundPlayer
 
     bool SetMixerVolume(string &mixer, f32 volume)
     {
-        lock (gSoundAccess) { iterate<i, m&> mixers { if (StringSame(m.name, mixer)) { m.volume = volume; return true; }; }; };
+        lock (gSoundAccess) { iterate<i, m&> mixers { if (m.name == mixer) { m.volume = volume; return true; }; }; };
         Error("there's no mixer called " + mixer);
         return false;
     };
@@ -195,15 +195,15 @@ struct SoundPlayer
         lock (gSoundAccess)
         {
             i32 found = -1;
-            iterate<i, r&> reverbs { if (StringSame(r.name, reverb)) { found = i; }; };
-            iterate<i, m&> mixers { if (found >= 0 && StringSame(m.name, mixer)) { UseReverb(m, found); return true; }; };
+            iterate<i, r&> reverbs { if (r.name == reverb) { found = i; }; };
+            iterate<i, m&> mixers { if (found >= 0 && m.name == mixer) { UseReverb(m, found); return true; }; };
         };
         Error(string.format("there's no mixer called {} or no reverb called {}", mixer, reverb));
         return false;
     };
     void ClearMixerReverb(string &mixer)                         // its echoes stop too
     {
-        lock (gSoundAccess) { iterate<i, m&> mixers { if (StringSame(m.name, mixer)) { UseReverb(m, -1); }; }; };
+        lock (gSoundAccess) { iterate<i, m&> mixers { if (m.name == mixer) { UseReverb(m, -1); }; }; };
     };
 
     // What's playing, as a table going down from the top of `area`.
@@ -237,7 +237,7 @@ struct SoundPlayer
             line.y -= 32.0;
             if (line.y < area.y) { return; };
             array<string, 5> columns = { p.sound.info.name, names[i * 2], string.format("pitch {:.2f}", p.basePitch * p.settings.pitch),
-                string.format("volume {:.2f}", MaxF32(p.gain, 0.0)), names[i * 2 + 1] };
+                string.format("volume {:.2f}", max_f32(p.gain, 0.0)), names[i * 2 + 1] };
             array<f32, 5> across = { 0.0, 0.4, 0.55, 0.7, 0.87 };
             iterate<c, text&> columns
             {
@@ -266,9 +266,9 @@ struct SoundPlayer
                 if (stream.valid) { rawptr from := out[0]; SDL_PutAudioStreamData(stream, from, out.size() * 4); };
                 queued += cast<i64>(gSoundBlock);
                 made += cast<i64>(gSoundBlock);
-                lock (gSoundAccess) { mixTime = LerpF32(mixTime, cast<f32>(SecondsSince(before)) * 1000.0, 0.125); };
+                lock (gSoundAccess) { mixTime = lerp_f32(mixTime, cast<f32>(SecondsSince(before)) * 1000.0, 0.125); };
             };
-            lock (gSoundAccess) { queuedTime = LerpF32(queuedTime, cast<f32>(queued) / cast<f32>(gSoundFrequency) * 1000.0, 0.125); };
+            lock (gSoundAccess) { queuedTime = lerp_f32(queuedTime, cast<f32>(queued) / cast<f32>(gSoundFrequency) * 1000.0, 0.125); };
             sleep_ms(5);
         };
     };
@@ -286,7 +286,7 @@ struct SoundPlayer
             };
             countdown<i> playing.size() - 1..0 { if (playing[i].finished) { playing.remove(i); }; };
             iterate<i, m&> mixers { if (m.reverb >= 0) { MixEchoes(m, reverbs[m.reverb]); }; };
-            iterate<i, v&> out { v = ClampF32(v, -1.0, 1.0); };
+            iterate<i, v&> out { v = clamp_f32(v, -1.0, 1.0); };
         };
     };
 
@@ -314,9 +314,9 @@ struct SoundPlayer
 
         array<i16> &samples := p.sound.samples;
         i32 channels = p.sound.channels;
-        i32 right = MinI32(channels - 1, 1);                     // one channel is heard on both sides
+        i32 right = min_i32(channels - 1, 1);                     // one channel is heard on both sides
         i32 length = p.sound.Length();
-        f64 step = cast<f64>(MaxF32(p.basePitch * p.settings.pitch, 0.0)) * cast<f64>(p.sound.frequency) / cast<f64>(gSoundFrequency);
+        f64 step = cast<f64>(max_f32(p.basePitch * p.settings.pitch, 0.0)) * cast<f64>(p.sound.frequency) / cast<f64>(gSoundFrequency);
         countup<i> 0..gSoundBlock - 1
         {
             if (p.at >= cast<f64>(length))
@@ -380,7 +380,7 @@ struct SoundPlayer
         m.echoes.free();
         m.mix.free();
         if (reverb < 0) { return; };
-        m.echoes.set_size(MaxI32(cast<i32>(reverbs[reverb].duration * cast<f32>(gSoundFrequency)), gSoundBlock) * 2);
+        m.echoes.set_size(max_i32(cast<i32>(reverbs[reverb].duration * cast<f32>(gSoundFrequency)), gSoundBlock) * 2);
         iterate<i, v&> m.echoes { v = 0.0; };
     };
 

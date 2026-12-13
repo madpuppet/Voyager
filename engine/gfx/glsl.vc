@@ -10,7 +10,7 @@ reflect_type &FindStruct(string &name)
     iterate<i, t&> reflect_types()
     {
         string its = t.name;
-        if (t.type == ReflectionType.struct && StringSame(its, name)) { return t; };
+        if (t.type == ReflectionType.struct && its == name) { return t; };
     };
     return none;
 };
@@ -72,7 +72,7 @@ string GlslVertexInputs(reflect_type &vertex)
     iterate<i, m&> vertex.members
     {
         GlslType info = GlslFindType(m.type);
-        if (StringSame(info.name, "uint")) { info.name = "vec4"; };             // a colour
+        if (info.name == "uint") { info.name = "vec4"; };             // a colour
         text += string.format("layout(location = {}) in {} {};\n", i, info.name, m.name);
     };
     return text;

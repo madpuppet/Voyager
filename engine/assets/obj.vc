@@ -3,7 +3,7 @@ import "core/strings.vc";
 import "core/log.vc";
 import "core/serializer.vc";
 import "gfx/geometry.vc";
-import "maths/math_utils.vc";
+import "std/math.vc";
 
 struct ObjModel
 {
@@ -33,7 +33,7 @@ struct ObjReader
         SkipSpaces();
         i32 start = at;
         while (!AtSpace()) { at += 1; };
-        return StringPart(text, start, at);
+        return text.substring(start, at);
     };
 
     bool Read(string &name)
@@ -49,7 +49,7 @@ struct ObjReader
                 case "vt": vec2 t; t.x = Number(); t.y = Number(); texCoords.append(t);
                 case "vn": normals.append(Vec3());
                 case "f": ok = Face();
-                case "mtllib": string library = Word(); model.material = StringGetFilenameNoExt(library);
+                case "mtllib": string library = Word(); model.material = path_name(library);
                 default: break;
             };
             if (!ok) { Error(string.format("{}:{}: this face isn't right", name, line)); return false; };
@@ -83,7 +83,7 @@ struct ObjReader
         };
         if (Peek() == 'e' || Peek() == 'E') { at += 1; places += Whole(); };
         f64 scale = 1.0;
-        countup<i> 1..MinI32(AbsI32(places), 400) { scale *= 10.0; };
+        countup<i> 1..min_i32(abs_i32(places), 400) { scale *= 10.0; };
         if (places < 0) { value /= scale; } else { value *= scale; };
         if (minus) { value = -value; };
         return cast<f32>(value);

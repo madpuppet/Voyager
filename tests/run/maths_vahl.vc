@@ -1,6 +1,8 @@
 // The maths has to match Vahl's C++ bit for bit: the .expected file is printed by Vahl's own code (tests\vahl).
+import "maths/math_utils.vc";
 import "maths/envelope.vc";
 import "maths/random.vc";
+import "std/matrix.vc";
 
 u32 seed = 12345;
 f32 R() { return RandomF32(seed, -10.0, 10.0); };
@@ -51,7 +53,7 @@ void matrices()
     countup<i> 0..7
     {
         mat4x4 a = RM(); mat4x4 b = RM(); vec4 v = R4();
-        PM("mat * mat", a * b); P4("vec4 * mat", v * a); PM("inverse", inverse(a)); P("mat [][]", a[1][2]);
+        PM("mat * mat", a * b); P4("vec4 * mat", v * a); PM("inverse", mat_inverse(a)); P("mat [][]", a[1][2]);
         vec3 axis = R3(); vec3 angles = R3(); vec3 pos = R3();
         PM("mat_rotate", mat_rotate(axis, angles.x)); PM("mat_euler", mat_euler(angles.x, angles.y, angles.z));
         PM("mat_translate", mat_translate(pos)); PM("mat_scale", mat_scale(pos));
@@ -59,11 +61,11 @@ void matrices()
         PM("mat_transform", mat_transform(pivot, scale, angles.x, move));
         f32 fov = RandomF32(seed, 0.2, 2.5); f32 aspect = RandomF32(seed, 0.5, 2.0); f32 farPlane = RandomF32(seed, 10.0, 1000.0);
         PM("mat_perspective", mat_perspective(fov, aspect, 0.5, farPlane));
-        PM("OrthoProj", OrthoProj({ pos.x, pos.y, 20.0, 10.0 }, 0.25, farPlane));
+        PM("OrthoProj", mat_ortho({ pos.x, pos.y, 20.0, 10.0 }, 0.25, farPlane));
         vec3 eye = R3(); vec3 target = R3(); vec3 up = R3();
-        mat4x4 look = LookAt(eye, target, up);
+        mat4x4 look = mat_look_at(eye, target, up);
         PM("LookAt", look);
-        PM("view", inverse(look));
+        PM("view", mat_inverse(look));
     };
 };
 
@@ -72,10 +74,10 @@ void shapes()
     countup<i> 0..39
     {
         vec4 r = R4(); vec4 o = R4(); vec2 p = R2();
-        rect a = { r.x, r.y, AbsF32(r.z), AbsF32(r.w) }; rect b = { o.x, o.y, AbsF32(o.z), AbsF32(o.w) };
+        rect a = { r.x, r.y, abs_f32(r.z), abs_f32(r.w) }; rect b = { o.x, o.y, abs_f32(o.z), abs_f32(o.w) };
         PB("rect contains", a.contains(p)); PB("rect overlaps", a.overlaps(b));
-        P2("rect x2 y2", { a.x2(), a.y2() }); P2("rect centre", a.centrePos()); P2("rect max", a.maxPos());
-        P2("rectFromMinMax", rectFromMinMax(a.minPos(), b.maxPos()).size());
+        P2("rect x2 y2", { a.x2(), a.y2() }); P2("rect centre", a.centre_pos()); P2("rect max", a.max_pos());
+        P2("rectFromMinMax", rect_from_min_max(a.min_pos(), b.max_pos()).size());
         vec3 at = R3(); vec3 size = R3(); vec3 q = R3();
         volume v = { at, size.max({ 0.0, 0.0, 0.0 }) };
         PB("volume contains", v.contains(q));
@@ -87,15 +89,15 @@ void numbers()
     countup<i> 0..19
     {
         f32 a = R(); f32 b = R(); f32 c = R(); f32 t = RandomF32(seed, 0.0, 1.0);
-        P("Abs", AbsF32(a)); P("Clamp", ClampF32(a, -2.0, 3.0)); P("DegToRad", DegToRad(a)); P("RadToDeg", RadToDeg(a));
-        P("Interp", LerpF32(a, b, t)); P("Lerp", LerpF32(a, b, t)); P("InvLerp", InvLerpF32(a, b, c));
-        print("Lerp int {}\n", LerpI32(-50, 70, c)); P("InvLerp int", InvLerpI32(-5, 7, cast<i32>(c)));
-        P("NormaliseRange", NormaliseRange(c, -4.0, 5.0)); P("RemapRange", RemapRange(c, -4.0, 5.0, a, b));
-        P("SmoothDS", SmoothDS(a, b, c, t)); P("InterpRadian", InterpRadian(a / 4.0, b / 4.0, t));
-        P("NormaliseRadian", NormaliseRadian(a * 25.0)); P("GetRadianDelta", GetRadianDelta(a, b / 2.0));
-        P("MoveToRadian", MoveToRadian(a / 4.0, b / 4.0, t)); P("SmoothToRadian", SmoothToRadian(a / 4.0, b / 4.0, t, 0.5));
+        P("Abs", abs_f32(a)); P("Clamp", clamp_f32(a, -2.0, 3.0)); P("DegToRad", deg_to_rad(a)); P("RadToDeg", rad_to_deg(a));
+        P("Interp", lerp_f32(a, b, t)); P("Lerp", lerp_f32(a, b, t)); P("InvLerp", inv_lerp_f32(a, b, c));
+        print("Lerp int {}\n", lerp_i32(-50, 70, c)); P("InvLerp int", InvLerpI32(-5, 7, cast<i32>(c)));
+        P("NormaliseRange", normalise_range(c, -4.0, 5.0)); P("RemapRange", remap_range(c, -4.0, 5.0, a, b));
+        P("SmoothDS", smooth_towards(a, b, c, t)); P("InterpRadian", lerp_angle(a / 4.0, b / 4.0, t));
+        P("NormaliseRadian", NormaliseRadian(a * 25.0)); P("GetRadianDelta", angle_delta(a, b / 2.0));
+        P("MoveToRadian", move_to_angle(a / 4.0, b / 4.0, t)); P("SmoothToRadian", SmoothToRadian(a / 4.0, b / 4.0, t, 0.5));
         i32 shift = 9; i32 power = 1 << cast<u8>(i);
-        PB("PowerOfTwo", PowerOfTwo(i)); PB("GetShiftEquivalent", GetShiftEquivalent(power, shift)); print("shift {}\n", shift);
+        PB("PowerOfTwo", is_power_of_two(i)); PB("GetShiftEquivalent", GetShiftEquivalent(power, shift)); print("shift {}\n", shift);
         u32 u = RandomU32(seed, 10, 5000);
         print("random {} {}\n", u, RandomI32(seed, 0, 99));
     };

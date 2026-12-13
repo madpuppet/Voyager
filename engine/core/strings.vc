@@ -1,72 +1,16 @@
-// String helpers (Vahl's StringUtils). Strings are UTF-8 and these work on bytes, except where they say otherwise.
+// String helpers (Vahl's StringUtils) that strings don't have as methods and that aren't in VizC's std/text.vc. Strings are
+// UTF-8 and these work on bytes.
+import "std/text.vc";
 
-extern f64 atof(rawptr s);      // standard C, as for the maths functions
-extern i32 atoi(rawptr s);
+extern rawptr memcpy(rawptr dest, rawptr source, u64 size);                             // the C library's
 
 u8 ToLower(u8 c) { if (c >= 'A' && c <= 'Z') { return c + 32; }; return c; };       // ASCII letters only
 
-// Ignores the case of ASCII letters.
-bool StringEqual(string &a, string &b)
-{
-    if (a.size() != b.size()) { return false; };
-    iterate<i, c> a { if (ToLower(c) != ToLower(b[i])) { return false; }; };
-    return true;
-};
-
-bool StringSame(string &a, string &b)              // the exact bytes
-{
-    if (a.size() != b.size()) { return false; };
-    iterate<i, c> a { if (c != b[i]) { return false; }; };
-    return true;
-};
-
-// The index of the first c at or after `from`, or -1.
-i32 StringFind(string &str, u8 c, i32 from)
-{
-    i32 i = from;
-    while (i < str.size())
-    {
-        if (str[i] == c) { return i; };
-        i += 1;
-    };
-    return -1;
-};
-
 bool StringContainsAny(string &str, string &chars)
 {
-    iterate<i, c> chars { if (StringFind(str, c, 0) >= 0) { return true; }; };
+    iterate<i, c> chars { if (str.contains(c)) { return true; }; };
     return false;
 };
-
-// Bytes start to end - 1, as much of them as there is.
-string StringPart(string &str, i32 start, i32 end)
-{
-    string part;
-    if (start < 0) { start = 0; };
-    if (end > str.size()) { end = str.size(); };
-    if (start >= end) { return part; };
-    part.set_size(end - start);
-    iterate<i, c&> part { c = str[start + i]; };
-    return part;
-};
-
-string StringReplace(string &str, u8 oldChar, u8 newChar)
-{
-    string result = str;
-    iterate<i, c&> result { if (c == oldChar) { c = newChar; }; };
-    return result;
-};
-
-// Without the spaces, tabs and line ends around it.
-string StringTrim(string &str)
-{
-    i32 start = 0;
-    i32 end = str.size();
-    while (start < end && IsTrimmed(str[start])) { start += 1; };
-    while (end > start && IsTrimmed(str[end - 1])) { end -= 1; };
-    return StringPart(str, start, end);
-};
-bool IsTrimmed(u8 c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; };
 
 // Ignores the case of ASCII letters. An i64, as hashtable keys are, with the same bits as Vahl's u64.
 // (s.hash() is VIZC's own, exact-case hash.)
@@ -90,15 +34,15 @@ i64 StringHash64(string &str)
 // Around the first delimiter. Without one, left is all of it, right is empty and the result is false.
 bool StringSplitAt(string &str, string &left, string &right, u8 delimiter)
 {
-    i32 at = StringFind(str, delimiter, 0);
+    i32 at = str.find(delimiter);
     if (at < 0)
     {
         left = str;
         right.clear();
         return false;
     };
-    string before = StringPart(str, 0, at);        // left or right may be str itself
-    string after = StringPart(str, at + 1, str.size());
+    string before = str.substring(0, at);        // left or right may be str itself
+    string after = str.substring(at + 1);
     left = before;
     right = after;
     return true;
@@ -111,10 +55,10 @@ array<string> StringSplit(string &str, u8 delimiter)
     i32 start = 0;
     while (start < str.size())
     {
-        i32 end = StringFind(str, delimiter, start);
+        i32 end = str.find(delimiter, start);
         if (end < 0) { end = str.size(); };
-        string part = StringPart(str, start, end);
-        parts.append(StringTrim(part));
+        string part = str.substring(start, end);
+        parts.append(part.trim());
         start = end + 1;
     };
     return parts;
@@ -153,47 +97,11 @@ StringCharKind CharKind(u8 c)
 
 i32 StringFindInList(string &str, array<string> &list)       // -1 if it isn't there; ignores case
 {
-    iterate<i, item&> list { if (StringEqual(str, item)) { return i; }; };
+    iterate<i, item&> list { if (str.equals_ignore_case(item)) { return i; }; };
     return -1;
 };
 
 //========== Paths ==============================================
-
-// "data:ui/fonts/main.font" is filesys "data", directory "ui/fonts", filename "main" and ext ".font". Either slash works.
-struct FileParts
-{
-    string filesys;
-    string directory;
-    string filename;
-    string ext;
-};
-
-FileParts StringSplitIntoFileParts(string &path)
-{
-    i32 colon = -1;
-    i32 slash = -1;
-    i32 dot = -1;
-    iterate<i, c> path
-    {
-        if (c == ':' && colon < 0) { colon = i; dot = -1; }
-        elif (c == '/' || c == '\\') { slash = i; dot = -1; }
-        elif (c == '.') { dot = i; };
-    };
-    if (dot < 0) { dot = path.size(); };
-    i32 name = MaxIndex(slash, colon) + 1;
-
-    FileParts parts;
-    parts.filesys = StringPart(path, 0, colon);
-    parts.directory = StringPart(path, colon + 1, slash);
-    parts.filename = StringPart(path, name, dot);
-    parts.ext = StringPart(path, dot, path.size());
-    return parts;
-};
-i32 MaxIndex(i32 a, i32 b) { if (a > b) { return a; }; return b; };
-
-string StringGetFilename(string &path) { FileParts parts = StringSplitIntoFileParts(path); return parts.filename + parts.ext; };
-string StringGetFilenameNoExt(string &path) { return StringSplitIntoFileParts(path).filename; };
-string StringGetExtension(string &path) { return StringSplitIntoFileParts(path).ext; };
 
 // "data:ui/main.font" to "data" and "ui/main.font". Without a ':', fs is empty.
 void StringSplitIntoFSAndPath(string &str, string &fs, string &path)
@@ -212,22 +120,9 @@ void StringSplitIntoFSAndPath(string &str, string &fs, string &path)
     };
 };
 
-// Joins them with a '/', unless base is empty or already ends in a slash. (Vahl used '\'.)
-string StringAddPath(string &base, string &path)
-{
-    if (base.size() == 0) { return path; };
-    u8 last = base[base.size() - 1];
-    if (last == '/' || last == '\\') { return base + path; };
-    return base + "/" + path;
-};
-
 //========== Numbers ============================================
 
-bool StringToBool(string &str) { return StringEqual(str, "true") || StringSame(str, "1"); };
-
-// The number at the start of the string, after any spaces, or 0 if there isn't one.
-f32 StringToF32(string &str) { string s = str; return cast<f32>(atof(s.cstr())); };
-i32 StringToI32(string &str) { string s = str; return atoi(s.cstr()); };
+bool StringToBool(string &str) { return str.equals_ignore_case("true") || str == "1"; };
 
 // Characters that aren't hex digits count as 0.
 u64 StringToHex64(string &str)
@@ -248,54 +143,6 @@ u8 HexDigit(u8 c)
 
 u8 StringGetHexNibbleAt(string &str, i32 i) { return HexDigit(str[i]); };
 u8 StringGetHexByteAt(string &str, i32 i) { return (HexDigit(str[i]) << 4) | HexDigit(str[i + 1]); };
-
-// The string's characters as Unicode code points. If it isn't valid UTF-8, each byte is its own character.
-array<u32> StringToUnicode(string &str)
-{
-    array<u32> codes;
-    i32 i = 0;
-    while (i < str.size())
-    {
-        u8 lead = str[i];
-        i32 more = 0;                              // how many bytes follow the first
-        u32 code = cast<u32>(lead);
-        if ((lead & 0x80) == 0) { }
-        elif ((lead & 0xe0) == 0xc0) { more = 1; code = code & 0x1f; }
-        elif ((lead & 0xf0) == 0xe0) { more = 2; code = code & 0x0f; }
-        elif ((lead & 0xf8) == 0xf0) { more = 3; code = code & 0x07; }
-        else { return StringBytes(str); };
-        if (i + more >= str.size()) { return StringBytes(str); };      // cut off in the middle
-        countup<k> 1..more
-        {
-            u8 next = str[i + k];
-            if ((next & 0xc0) != 0x80) { return StringBytes(str); };
-            code = (code << 6) | cast<u32>(next & 0x3f);
-        };
-        codes.append(code);
-        i += more + 1;
-    };
-    return codes;
-};
-
-array<u32> StringBytes(string &str)
-{
-    array<u32> codes;
-    iterate<i, c> str { codes.append(cast<u32>(c)); };
-    return codes;
-};
-
-// The text of a C string, which ends with a 0.
-extern u64 strlen(rawptr text);
-extern rawptr memcpy(rawptr dest, rawptr source, u64 size);                             // the C library's
-string StringFromC(rawptr text)
-{
-    string out;
-    if (!text.valid) { return out; };
-    u64 size = strlen(text);
-    out.set_size(cast<i32>(size));
-    if (size > 0) { rawptr to := out[0]; memcpy(to, text, size); };
-    return out;
-};
 
 // What a pointer points at. (rawptr r := p; gives where p itself is.)
 struct PointerParts { i64 address; i64 type; };                  // VIZC's own layout of one (see its README)

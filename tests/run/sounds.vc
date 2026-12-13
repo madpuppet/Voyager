@@ -5,7 +5,7 @@ import "sound/sound_player.vc";
 
 i32 gFailed;
 void check(string &what, bool ok) { if (!ok) { print("FAILED: {}\n", what); gFailed += 1; }; };
-void Near(string &what, f32 got, f32 wanted) { check(string.format("{}: got {:.4f}, not {:.4f}", what, got, wanted), AbsF32(got - wanted) < 0.0005); };
+void Near(string &what, f32 got, f32 wanted) { check(string.format("{}: got {:.4f}, not {:.4f}", what, got, wanted), abs_f32(got - wanted) < 0.0005); };
 
 void Put(string &name, string &text) { check("write " + name, gFileManager.SaveFile("src:" + name, text)); };
 
@@ -169,7 +169,7 @@ void testPlaying()
         check("picked", p.baseVolume >= 0.5 && p.baseVolume <= 1.0 && p.basePitch >= 1.0 && p.basePitch <= 1.5);
         gSounds.Mix();
         if (i == 1) { first = gSounds.out[0]; };
-        if (AbsF32(first - gSounds.out[0]) > 0.001) { different += 1; };
+        if (abs_f32(first - gSounds.out[0]) > 0.001) { different += 1; };
         gSounds.StopAllSounds();
         gSounds.Mix();
     };

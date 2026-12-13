@@ -19,6 +19,6 @@ i32 AddRenderPass(string &name, VkFormat color, VkFormat depth)
 
 i32 FindRenderPass(string &name)       // -1 if there isn't one
 {
-    iterate<i, pass&> gRenderPasses { if (StringEqual(pass.name, name)) { return i; }; };
+    iterate<i, pass&> gRenderPasses { if (pass.name.equals_ignore_case(name)) { return i; }; };
     return -1;
 };

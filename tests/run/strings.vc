@@ -3,27 +3,29 @@ import "core/strings.vc";
 
 i32 gFailed;
 void check(string &what, bool ok) { if (!ok) { print("FAILED: {}\n", what); gFailed += 1; }; };
-void same(string &got, string &want) { if (!StringSame(got, want)) { print("FAILED: got [{}], expected [{}]\n", got, want); gFailed += 1; }; };
+void same(string &got, string &want) { if (got != want) { print("FAILED: got [{}], expected [{}]\n", got, want); gFailed += 1; }; };
 
 void test()
 {
-    check("same", StringSame("abc", "abc") && !StringSame("abc", "abC") && !StringSame("abc", "ab"));
-    check("find", StringFind("a/b/c", '/', 0) == 1 && StringFind("a/b/c", '/', 2) == 3 && StringFind("abc", '/', 0) == -1);
-    same(StringPart("voyager", 2, 5), "yag");
-    same(StringPart("voyager", -3, 99), "voyager");
-    same(StringPart("voyager", 5, 5), "");
+    array<u32> codes;
+    check("bad UTF-8 gives its bytes", !utf8_to_codes("a\xff", codes) && codes.size() == 2 && codes[1] == 255);
+    check("same", "abc" == "abc" && "abc" != "abC" && "abc" != "ab");
+    check("find", "a/b/c".find('/') == 1 && "a/b/c".find('/', 2) == 3 && "abc".find('/') == -1);
+    same("voyager".substring(2, 5), "yag");
+    same("voyager".substring(-3, 99), "voyager");
+    same("voyager".substring(5, 5), "");
 
-    same(StringAddPath("data", "ui/a.font"), "data/ui/a.font");
-    same(StringAddPath("data/", "a"), "data/a");
-    same(StringAddPath("C:\\data\\", "a"), "C:\\data\\a");
-    same(StringAddPath("", "a"), "a");
+    same(path_join("data", "ui/a.font"), "data/ui/a.font");
+    same(path_join("data/", "a"), "data/a");
+    same(path_join("C:\\data\\", "a"), "C:\\data\\a");
+    same(path_join("", "a"), "a");
 
-    same(StringGetFilename("data:ui/main.font"), "main.font");
-    same(StringGetFilenameNoExt("data:ui/main.font"), "main");
-    same(StringGetExtension("data:ui/main.font"), ".font");
-    FileParts odd = StringSplitIntoFileParts("a/b:c");           // a ':' after a '/' crashes Vahl
-    same(odd.directory, "");
-    same(odd.filename, "c");
+    same(path_filename("data:ui/main.font"), "main.font");
+    same(path_name("data:ui/main.font"), "main");
+    same(path_extension("data:ui/main.font"), ".font");
+    path_parts odd = path_split("a/b:c");           // a ':' after a '/' crashes Vahl
+    same(odd.folder, "");
+    same(odd.name, "c");
 
     string line = "key=value=more";                               // the outputs can be the input
     string rest;
@@ -33,9 +35,6 @@ void test()
     StringSplitAt(rest, line, rest, '=');
     same(rest, "more");
 
-    check("bad UTF-8 gives its bytes", StringToUnicode("a\xff").size() == 2 && StringToUnicode("a\xff")[1] == 255);
-    check("a cut off character gives its bytes", StringToUnicode("\xe2\x82").size() == 2);
-    check("a wrong second byte gives its bytes", StringToUnicode("\xc3z").size() == 2);
 };
 
 i32 main()

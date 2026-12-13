@@ -38,7 +38,7 @@ struct Shader : Asset
     bool Build(array<SourceFile> &files)
     {
         ShaderParser parser;
-        parser.name = StringGetFilename(files[0].path);
+        parser.name = path_filename(files[0].path);
         string &text := files[0].data;
         if (!parser.Parse(text)) { return false; };
         data.compute = parser.code[cast<i32>(ShaderPart.Compute)].size() > 0;
@@ -62,7 +62,7 @@ struct Shader : Asset
     {
         Shader &other := newer;
         bool had = data.first.size() > 0;                        // not if it never loaded
-        if (had && (data.compute != other.data.compute || !StringSame(data.uniforms, other.data.uniforms)))
+        if (had && (data.compute != other.data.compute || data.uniforms != other.data.uniforms))
         {
             Error("restart to use the new " + info.name + ".shader: it has other uniforms");
             return false;
@@ -184,9 +184,9 @@ struct ShaderParser
         StartPart(part, 1);
         while (start < text.size())
         {
-            i32 end = StringFind(text, '\n', start);
+            i32 end = text.find('\n', start);
             if (end < 0) { end = text.size(); };
-            string line = StringPart(text, start, end);
+            string line = text.substring(start, end);
             start = end + 1;
             number += 1;
             array<string> words = StringSplitIntoTokens(line);
@@ -223,7 +223,7 @@ struct ShaderParser
                     if (words.size() != 4) { return Fail(number, "this needs three numbers: THREADS 16 16 1"); };
                     threads = string.format("layout(local_size_x = {}, local_size_y = {}, local_size_z = {}) in;\n", words[1], words[2], words[3]);
                 default:
-                    if (part == 0 && first.size() > 4 && StringSame(StringPart(first, 0, 4), "UBO_"))
+                    if (part == 0 && first.size() > 4 && first.substring(0, 4) == "UBO_")
                     {
                         reflect_type &block := FindStruct(first);
                         if (!block.valid) { return Fail(number, "the program has no struct called " + first); };
@@ -250,8 +250,8 @@ struct ShaderParser
 
     string GlslVariableType(string &type)
     {
-        if (StringSame(type, "f32")) { return "float"; };
-        if (StringSame(type, "i32")) { return "int"; };
+        if (type == "f32") { return "float"; };
+        if (type == "i32") { return "int"; };
         return type;
     };
 
@@ -282,7 +282,7 @@ struct ShaderParser
         string said;
         ReadWholeFile(errors, said);
         bool ok = result == 0 && ReadWholeFile(made, spirv);
-        if (!ok) { Error(string.format("couldn't build {}'s {} shader:\n{}", name, stage, StringTrim(said))); };
+        if (!ok) { Error(string.format("couldn't build {}'s {} shader:\n{}", name, stage, said.trim())); };
         file_erase(source);
         file_erase(made);
         file_erase(errors);

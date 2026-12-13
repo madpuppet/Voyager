@@ -56,7 +56,7 @@ i32 main(array<string> &args)
         vec3 middle = model.bounds.min + model.bounds.size * 0.5;
         UBO_Model place;
         place.model = mat_identity();
-        if (StringEqual(model.info.name, "viking_room"))         // it was made with z up
+        if (model.info.name.equals_ignore_case("viking_room"))         // it was made with z up
         {
             place.model = mat_euler(-1.5707963, 0.0, 0.0);
             middle = { middle.x, middle.z, -middle.y };
@@ -64,7 +64,7 @@ i32 main(array<string> &args)
         f32 far = model.bounds.size.length() * 0.9 + 0.01;
         vec3 eye = { middle.x + sinf(turn) * far, middle.y + far * 0.6, middle.z + cosf(turn) * far };
         UBO_View view;
-        view.view = inverse(LookAt(eye, middle, { 0.0, 1.0, 0.0 }));
+        view.view = mat_inverse(mat_look_at(eye, middle, { 0.0, 1.0, 0.0 }));
         view.proj = mat_perspective(0.9, cast<f32>(width) / cast<f32>(height), far * 0.05, far * 4.0);
         p := view;
         gBindings.SetUniforms(UniformSlot.View, p);

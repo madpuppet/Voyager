@@ -15,7 +15,7 @@ void save(string &path, string &text)
 bool holds(string &name, string &want)
 {
     string text;
-    return gFileManager.LoadFile(name, text) && StringSame(text, want);
+    return gFileManager.LoadFile(name, text) && text == want;
 };
 
 void test()
@@ -53,17 +53,17 @@ void test()
     check("no such system", !gFileManager.Exists("what:one.txt"));
 
     string path;
-    check("absolute path", gFileManager.GetAbsolutePath("two.txt", path) && StringSame(path, root + "/data/sub/two.txt"));
+    check("absolute path", gFileManager.GetAbsolutePath("two.txt", path) && path == root + "/data/sub/two.txt");
 
     // Reading in parts.
     FileHandle h;
-    check("open", gFileManager.OpenFile("src:one.txt", false, h) && h.size == 10 && StringSame(h.name, "one.txt"));
+    check("open", gFileManager.OpenFile("src:one.txt", false, h) && h.size == 10 && h.name == "one.txt");
     i64 age = timestampNow() - h.timestamp;
     check("a new file's time is now", age >= -2 && age < 60);
     check("same time without opening it", gFileManager.GetTimestamp("src:one.txt") == h.timestamp);
     string part;
-    check("first part", gFileManager.Read(h, part, 6) && StringSame(part, "source"));
-    check("more than there is", !gFileManager.Read(h, part, 6) && StringSame(part, " one"));
+    check("first part", gFileManager.Read(h, part, 6) && part == "source");
+    check("more than there is", !gFileManager.Read(h, part, 6) && part == " one");
     gFileManager.CloseFile(h);
     check("closed", !h.native.is_open());
     check("the time of a missing file", gFileManager.GetTimestamp("missing.txt") == 0);
@@ -85,7 +85,7 @@ void test()
     gFileManager.Rescan();
     check("seen after a rescan", holds("late.txt", "late"));
 
-    FilenameFilter ones = [] (string &name) { return StringSame(StringGetFilenameNoExt(name), "one"); };
+    FilenameFilter ones = [] (string &name) { return path_name(name) == "one"; };
     hashtable<string> found = gFileManager.ListFiles(ones);
     check("list", found.size() == 1 && found.contains(StringHash64("one.txt")));
     FilenameFilter all = [] (string &name) { return true; };
@@ -100,7 +100,7 @@ void test()
     i64 size;
     dir_entry_type type;
     file_exists(mine, exists, size, type);
-    check("local folder", exists && type == dir_entry_type.Folder && StringFind(mine, '\\', 0) < 0);
+    check("local folder", exists && type == dir_entry_type.Folder && mine.find('\\') < 0);
 };
 
 i64 timestampNow()                     // the time of a file written now

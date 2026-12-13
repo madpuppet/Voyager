@@ -26,8 +26,8 @@ struct CmdLineVar
             case ReflectionType.bool:
                 bool &b := value;
                 b = text.size() == 0 || StringToBool(first);       // just "show.fps" turns it on
-            case ReflectionType.i32: i32 &i := value; i = StringToI32(first);
-            case ReflectionType.f32: f32 &f := value; f = StringToF32(first);
+            case ReflectionType.i32: i32 &i := value; i = first.to_i32();
+            case ReflectionType.f32: f32 &f := value; f = first.to_f32();
             case ReflectionType.string: string &s := value; s = text;
             default: array<string> &list := value; list = parts;
         };
@@ -68,7 +68,7 @@ void CmdLineAdd(string &name, string &desc, pointer value)
         return;
     };
     gCmdLineVars.append({ name, desc, value, false });
-    iterate<i, arg&> gCmdLineArgs { if (StringEqual(arg.name, name)) { arg.used = true; CmdLineFind(name).Set(arg.value); }; };
+    iterate<i, arg&> gCmdLineArgs { if (arg.name.equals_ignore_case(name)) { arg.used = true; CmdLineFind(name).Set(arg.value); }; };
 };
 
 // Takes main's arguments. The first is the program's name.
@@ -77,9 +77,9 @@ void CmdLineParse(array<string> &args)
     countup<i> 1..args.size() - 1
     {
         CmdLineArg arg;
-        i32 at = StringFind(args[i], '=', 0);
+        i32 at = args[i].find('=');
         if (at < 0) { arg.name = args[i]; }
-        else { arg.name = StringPart(args[i], 0, at); arg.value = StringPart(args[i], at + 1, args[i].size()); };
+        else { arg.name = args[i].substring(0, at); arg.value = args[i].substring(at + 1, args[i].size()); };
         CmdLineVar &v := CmdLineFind(arg.name);
         if (v.valid) { arg.used = true; v.Set(arg.value); };
         gCmdLineArgs.append(arg);
@@ -89,7 +89,7 @@ void CmdLineParse(array<string> &args)
 CmdLineVar &CmdLineFind(string &name)  // empty (.valid is false) if there's no such variable
 {
     CmdLineVar &none;
-    iterate<i, v&> gCmdLineVars { if (StringEqual(v.name, name)) { return v; }; };
+    iterate<i, v&> gCmdLineVars { if (v.name.equals_ignore_case(name)) { return v; }; };
     return none;
 };
 bool CmdLineExists(string &name) { CmdLineVar &v := CmdLineFind(name); return v.valid && v.exists; };

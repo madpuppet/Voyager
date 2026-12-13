@@ -68,7 +68,7 @@ void test()
     LogCloseFile();
     gFileManager.LoadFile("local:test.txt", text);
     i32 whole = 0;
-    iterate<i, line&> StringSplit(text, '\n') { if (StringSame(line, "Any: a whole line")) { whole += 1; }; };
+    iterate<i, line&> StringSplit(text, '\n') { if (line == "Any: a whole line") { whole += 1; }; };
     print("{} whole lines\n", whole);
     gFileManager.UnmountAll();
     gLogFilters.free();

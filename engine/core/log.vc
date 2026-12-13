@@ -56,7 +56,7 @@ void LogListenStop() { lock (gLogger.access) { gLogger.hearers.free(); }; };
 bool LogShows(string &filter)
 {
     if (!gLogEnabled) { return false; };
-    if (gLogFilters.size() == 0 || filter.size() == 0 || StringEqual(filter, "Any")) { return true; };
+    if (gLogFilters.size() == 0 || filter.size() == 0 || filter.equals_ignore_case("Any")) { return true; };
     return StringFindInList(filter, gLogFilters) >= 0;
 };
 

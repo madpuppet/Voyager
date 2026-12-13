@@ -27,7 +27,7 @@ struct Quads
     void Begin(i32 width, i32 height)
     {
         UBO_View view;
-        view.ortho = OrthoProj({ 0.0, 0.0, cast<f32>(width), cast<f32>(height) }, 0.0, 1.0);
+        view.ortho = mat_ortho({ 0.0, 0.0, cast<f32>(width), cast<f32>(height) }, 0.0, 1.0);
         pointer p := view;
         gBindings.SetUniforms(UniformSlot.View, p);
         gFrames.BindPipeline(pipeline);

@@ -150,7 +150,7 @@ struct Material : Asset
                 case "copy":
                     string name = pass.pass;
                     found = -1;
-                    iterate<p, other&> data.passes { if (StringEqual(other.pass, value)) { pass = other; found = p; break; }; };
+                    iterate<p, other&> data.passes { if (other.pass.equals_ignore_case(value)) { pass = other; found = p; break; }; };
                     pass.pass = name;
                 case "shader": pass.shader = value;
                 case "blend":
@@ -193,13 +193,13 @@ struct Material : Asset
             string field;                                        // "tex" or "tex[1]"
             string index;
             StringSplitAt(line.field, field, index, '[');
-            i32 item = StringToI32(index);
+            i32 item = index.to_i32();
             bool found = false;
             bool ok = false;
             iterate<n, m&> type.members
             {
                 string member = m.name;
-                if (!StringEqual(member, field)) { continue; };
+                if (!member.equals_ignore_case(field)) { continue; };
                 reflect_type &of := m.type;
                 i32 count = 1;
                 if (m.type.type == ReflectionType.array) { of := m.type.itemType; count = m.type.count; };
@@ -216,7 +216,7 @@ struct Material : Asset
     bool ReadValue(ShadNode &line, MaterialPassData &pass, reflect_type &type, i32 offset, i64 start)
     {
         rawptr at = cast<rawptr>(start + cast<i64>(offset));
-        i32 names = MinI32(line.values.size(), 4);
+        i32 names = min_i32(line.values.size(), 4);
         string name = type.name;
         switch (name)
         {
@@ -306,7 +306,7 @@ struct Material : Asset
                 Error(string.format("the material {} has '{}' in the wrong place: compute shaders go in 'compute', and others in a renderpass", info.name, from.shader));
                 return false;
             };
-            if (!StringSame(pass.shader.data.uniforms, from.uniforms))
+            if (pass.shader.data.uniforms != from.uniforms)
             {
                 Error(string.format("the material {} has '{}' for its shader {}, which has '{}'", info.name, from.uniforms, from.shader, pass.shader.data.uniforms));
                 return false;
@@ -356,12 +356,12 @@ void PutNumber(array<u8> &values, i32 offset, i32 number)
 bool ReadSampler(string &text, SamplerSettings &settings)
 {
     if (text.size() != 6) { return false; };
-    i32 min = StringFind("nl", text[0], 0);
-    i32 mag = StringFind("nl", text[1], 0);
-    i32 mip = StringFind("nl", text[2], 0);
-    i32 u = StringFind("crmb", text[3], 0);
-    i32 v = StringFind("crmb", text[4], 0);
-    i32 compare = StringFind("ngle", text[5], 0);
+    i32 min = "nl".find(text[0]);
+    i32 mag = "nl".find(text[1]);
+    i32 mip = "nl".find(text[2]);
+    i32 u = "crmb".find(text[3]);
+    i32 v = "crmb".find(text[4]);
+    i32 compare = "ngle".find(text[5]);
     if (min < 0 || mag < 0 || mip < 0 || u < 0 || v < 0 || compare < 0) { return false; };
     settings.min = cast<SamplerFilter>(min);
     settings.mag = cast<SamplerFilter>(mag);

@@ -34,9 +34,9 @@ struct Settings
                 i32 start = 0;                     // not StringSplit, which trims them
                 while (start < s.value.size())
                 {
-                    i32 end = StringFind(s.value, ',', start);
+                    i32 end = s.value.find(',', start);
                     if (end < 0) { end = s.value.size(); };
-                    node.values.append(StringPart(s.value, start, end));
+                    node.values.append(s.value.substring(start, end));
                     start = end + 1;
                 };
                 roots.append(node);
@@ -48,14 +48,14 @@ struct Settings
 
     string Get(string &name, string &defaultValue)
     {
-        lock (access) { iterate<i, s&> settings { if (StringSame(s.name, name)) { return s.value; }; }; };
+        lock (access) { iterate<i, s&> settings { if (s.name == name) { return s.value; }; }; };
         return defaultValue;
     };
     void Set(string &name, string &value)
     {
         lock (access)
         {
-            iterate<i, s&> settings { if (StringSame(s.name, name)) { s.value = value; return; }; };
+            iterate<i, s&> settings { if (s.name == name) { s.value = value; return; }; };
             settings.append({ name, value });
         };
     };
@@ -64,13 +64,13 @@ struct Settings
     {
         string value = Get(name, "");
         if (value.size() == 0) { return defaultValue; };
-        return StringSame(value, "1") || StringSame(value, "true");
+        return value == "1" || value == "true";
     };
     i32 GetInt(string &name, i32 defaultValue)
     {
         string value = Get(name, "");
         if (value.size() == 0) { return defaultValue; };
-        return StringToI32(value);
+        return value.to_i32();
     };
     void SetBool(string &name, bool value) { if (value) { Set(name, "1"); } else { Set(name, "0"); }; };
     void SetInt(string &name, i32 value) { Set(name, string.format("{}", value)); };

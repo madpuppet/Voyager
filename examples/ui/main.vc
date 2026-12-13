@@ -78,12 +78,12 @@ bool KeyPressed(Key key)
         case Key.Up, Key.Down:
             f32 by = 0.1;
             if (key == Key.Down) { by = -0.1; };
-            gShow.trainVolume = ClampF32(gShow.trainVolume + by, 0.0, 1.0);
+            gShow.trainVolume = clamp_f32(gShow.trainVolume + by, 0.0, 1.0);
             gSounds.SetVolume(gShow.train, gShow.trainVolume);
         case Key.Right, Key.Left:
             f32 by = 0.1;
             if (key == Key.Left) { by = -0.1; };
-            gShow.trainPitch = ClampF32(gShow.trainPitch + by, 0.3, 3.0);
+            gShow.trainPitch = clamp_f32(gShow.trainPitch + by, 0.3, 3.0);
             gSounds.SetPitch(gShow.train, gShow.trainPitch);
         default: return false;
     };
@@ -93,7 +93,7 @@ bool KeyPressed(Key key)
 void PickSound()                       // with the mouse
 {
     rect all = gShow.listView.orthoRect;
-    vec2 at = { gWindow.mouse.x / cast<f32>(MaxI32(gWindow.PixelWidth(), 1)) * all.w, gWindow.mouse.y / cast<f32>(MaxI32(gWindow.PixelHeight(), 1)) * all.h };
+    vec2 at = { gWindow.mouse.x / cast<f32>(max_i32(gWindow.PixelWidth(), 1)) * all.w, gWindow.mouse.y / cast<f32>(max_i32(gWindow.PixelHeight(), 1)) * all.h };
     gShow.over = -1;
     countup<i> 0..gSounds.events.size() - 1 { rect place = SoundPlace(i); if (place.contains(at)) { gShow.over = i; }; };
     if (gShow.over >= 0 && (gWindow.pressed & MouseButton.Left) != MouseButton.None) { gSounds.Play(gSounds.events[gShow.over].name); };
@@ -144,7 +144,7 @@ i32 main(array<string> &args)
         if (SecondsSince(checked) >= 1.0) { gAssets.Refresh(); checked = timer_now(); };
         gAssets.Update();
         gShow.view.orthoRect = gShow.hud.Area();
-        gShow.listView.orthoRect = { 0.0, 0.0, 1080.0 * cast<f32>(gWindow.PixelWidth()) / cast<f32>(MaxI32(gWindow.PixelHeight(), 1)), 1080.0 };
+        gShow.listView.orthoRect = { 0.0, 0.0, 1080.0 * cast<f32>(gWindow.PixelWidth()) / cast<f32>(max_i32(gWindow.PixelHeight(), 1)), 1080.0 };
         PickSound();
         gShow.hud.Update(cast<f32>(gFrameTimer.delta));
         if (!gFrames.Begin()) { sleep_ms(10); continue; };

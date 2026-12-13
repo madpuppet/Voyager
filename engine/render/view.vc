@@ -4,7 +4,7 @@ import "gfx/uniforms.vc";
 
 struct View
 {
-    mat4x4 camera = { { { 1.0, 0.0, 0.0, 0.0 }, { 0.0, 1.0, 0.0, 0.0 }, { 0.0, 0.0, 1.0, 0.0 }, { 0.0, 0.0, 0.0, 1.0 } } };    // where it is, as LookAt gives
+    mat4x4 camera = { { { 1.0, 0.0, 0.0, 0.0 }, { 0.0, 1.0, 0.0, 0.0 }, { 0.0, 0.0, 1.0, 0.0 }, { 0.0, 0.0, 0.0, 1.0 } } };    // where it is, as mat_look_at gives
     f32 fov = 1.5707963;               // from top to bottom, in radians
     f32 nearPlane = 0.5;
     f32 farPlane = 20.0;
@@ -15,9 +15,9 @@ struct View
     UBO_View Uniforms(f32 aspectRatio)
     {
         UBO_View u;
-        u.view = inverse(camera);
+        u.view = mat_inverse(camera);
         u.proj = mat_perspective(fov, aspectRatio, nearPlane, farPlane);
-        u.ortho = OrthoProj(orthoRect, orthoNear, orthoFar);
+        u.ortho = mat_ortho(orthoRect, orthoNear, orthoFar);
         return u;
     };
 };

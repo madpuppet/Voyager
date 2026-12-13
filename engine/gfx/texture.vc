@@ -96,7 +96,7 @@ struct GpuTexture
         VkFormatFeatureFlags needed = VkFormatFeatureFlags.VK_FORMAT_FEATURE_BLIT_SRC_BIT | VkFormatFeatureFlags.VK_FORMAT_FEATURE_BLIT_DST_BIT |
             VkFormatFeatureFlags.VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
         i32 newMips = 1;
-        if (wantMips && FormatCan(newFormat, needed)) { while (MaxI32(newWidth, newHeight) >> cast<u8>(newMips) > 0) { newMips += 1; }; };
+        if (wantMips && FormatCan(newFormat, needed)) { while (max_i32(newWidth, newHeight) >> cast<u8>(newMips) > 0) { newMips += 1; }; };
         VkImageUsageFlags usage = VkImageUsageFlags.VK_IMAGE_USAGE_SAMPLED_BIT | VkImageUsageFlags.VK_IMAGE_USAGE_TRANSFER_DST_BIT;
         if (newMips > 1) { usage |= VkImageUsageFlags.VK_IMAGE_USAGE_TRANSFER_SRC_BIT; };
         if (!MakeImage(name, newWidth, newHeight, newFormat, newMips, usage)) { return false; };
@@ -252,8 +252,8 @@ void FillImage(VkCommandBuffer commands, VkBuffer from, VkImage image, i32 width
         VkImageBlit blit;
         blit.srcSubresource = { color, mip - 1, 0, 1 };
         blit.srcOffsets[1] = { width, height, 1 };
-        width = MaxI32(width / 2, 1);
-        height = MaxI32(height / 2, 1);
+        width = max_i32(width / 2, 1);
+        height = max_i32(height / 2, 1);
         blit.dstSubresource = { color, mip, 0, 1 };
         blit.dstOffsets[1] = { width, height, 1 };
         vkCmdBlitImage(commands, image, VkImageLayout.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, image, VkImageLayout.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,

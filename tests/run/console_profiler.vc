@@ -7,7 +7,7 @@ import "render/render_scene.vc";
 
 i32 gFailed;
 void check(string &what, bool ok) { if (!ok) { print("FAILED: {}\n", what); gFailed += 1; }; };
-void Same(string &what, string &got, string &wanted) { check(string.format("{}: got '{}', not '{}'", what, got, wanted), StringSame(got, wanted)); };
+void Same(string &what, string &got, string &wanted) { check(string.format("{}: got '{}', not '{}'", what, got, wanted), got == wanted); };
 
 Screenshot gShot;
 View gView;
@@ -28,7 +28,7 @@ void Seen(string &what, i32 x, i32 y, i32 r, i32 g, i32 b)       // from the bot
 {
     rawptr pixel := gShot.pixels[((gShot.height - 1 - y) * gShot.width + x) * 4];
     array<u8, 4> &got := pixel;
-    bool same = AbsI32(cast<i32>(got[0]) - r) <= 2 && AbsI32(cast<i32>(got[1]) - g) <= 2 && AbsI32(cast<i32>(got[2]) - b) <= 2;
+    bool same = abs_i32(cast<i32>(got[0]) - r) <= 2 && abs_i32(cast<i32>(got[1]) - g) <= 2 && abs_i32(cast<i32>(got[2]) - b) <= 2;
     check(string.format("{} at {} {}: got {} {} {}, not {} {} {}", what, x, y, got[0], got[1], got[2], r, g, b), same);
 };
 
@@ -138,7 +138,7 @@ void testRunning()
     Enter("?assets");
     check("assets", gConsole.lines.size() == before + 1 + 2 + gConsole.commands.size() + gCmdLineVars.size() + 1 + gAssets.kinds.size());
     bool fonts = false;
-    iterate<i, line&> gConsole.lines { if (StringSame(line.text, "Font                          1")) { fonts = true; }; };
+    iterate<i, line&> gConsole.lines { if (line.text == "Font                          1") { fonts = true; }; };
     check("counts fonts", fonts);
 };
 
@@ -171,13 +171,13 @@ void testLog()
 ProfileThread &Thread(string &name)
 {
     ProfileThread &none;
-    iterate<i, t&> gProfiler.threads { if (StringSame(t.name, name)) { return t; }; };
+    iterate<i, t&> gProfiler.threads { if (t.name == name) { return t; }; };
     return none;
 };
 ProfileTotal Total(string &thread, string &label)
 {
     ProfileTotal none;
-    iterate<i, t&> gProfiler.totals { if (StringSame(t.thread, thread) && StringSame(t.label, label)) { return t; }; };
+    iterate<i, t&> gProfiler.totals { if (t.thread == thread && t.label == label) { return t; }; };
     return none;
 };
 
@@ -207,10 +207,10 @@ void testTimes()
     thread_function work = [] () { Work(); };
     other.start(work, "other");
     other.join();
-    check("threads", gProfiler.threads.size() == 2 && Thread("main").valid && Thread("other").valid && StringSame(gProfiler.threads[0].name, "main"));
+    check("threads", gProfiler.threads.size() == 2 && Thread("main").valid && Thread("other").valid && gProfiler.threads[0].name == "main");
     array<ProfilePoint> &points := Thread("other").frames[gProfiler.now].points;
     check("points", points.size() == 3 && Thread("main").frames[gProfiler.now].points.size() == 3);
-    check("order", StringSame(points[0].label, "inside") && points[0].depth == 1 && StringSame(points[2].label, "outside") && points[2].depth == 0);
+    check("order", points[0].label == "inside" && points[0].depth == 1 && points[2].label == "outside" && points[2].depth == 0);
     check("nested", points[2].start <= points[0].start && points[0].end <= points[1].start && points[1].end <= points[2].end);
     f64 inside = gProfiler.Ms(points[0].end - points[0].start);
     check(string.format("inside took {}", inside), inside >= 4.0 && inside < 200.0);
@@ -255,7 +255,7 @@ void testDrawing()                     // 10 pixels of theirs are 1 of the windo
         gProfiler.End();
         Frame();
     };
-    check("GPU", gGpuTimers.times.size() == 2 && StringSame(gGpuTimers.times[0].name, "ui") && gGpuTimers.times[0].start == 0.0);
+    check("GPU", gGpuTimers.times.size() == 2 && gGpuTimers.times[0].name == "ui" && gGpuTimers.times[0].start == 0.0);
     check("GPU in order", gGpuTimers.times[1].start >= gGpuTimers.times[0].ms);
     check("CPU too", Thread("main").frames[gProfiler.now].points.size() == 2);
     Seen("above the bars", 32, 12, 255, 255, 255);

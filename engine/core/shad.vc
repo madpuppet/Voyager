@@ -2,7 +2,7 @@
 // lines indented under another as its children. # starts a comment, and "quotes" keep , : # and spaces in a value.
 import "strings.vc";
 import "serializer.vc";
-import "maths/vmath.vc";
+import "std/matrix.vc";
 
 // Its fields are in the order Vahl saves them, so Write and Read make a compiled .shad the same as Vahl's.
 struct ShadNode
@@ -12,13 +12,13 @@ struct ShadNode
     array<string> values;
     array<ShadNode> children;
 
-    bool IsName(string &name) { return StringEqual(field, name); };
+    bool IsName(string &name) { return field.equals_ignore_case(name); };
 
     // Values are by position. One that isn't there is empty, 0 or false.
     string Text(i32 i) { string none; if (i >= values.size()) { return none; }; return values[i]; };
     bool Bool(i32 i) { return StringToBool(Text(i)); };
-    i32 I32(i32 i) { return StringToI32(Text(i)); };
-    f32 F32(i32 i) { return StringToF32(Text(i)); };
+    i32 I32(i32 i) { return Text(i).to_i32(); };
+    f32 F32(i32 i) { return Text(i).to_f32(); };
     u64 Hex64(i32 i) { return StringToHex64(Text(i)); };
     i32 Find(i32 i, array<string> &names) { return StringFindInList(Text(i), names); };      // an enum: use from_string
     vec2 Vec2(i32 i) { vec2 v; v.x = F32(i); v.y = F32(i + 1); return v; };

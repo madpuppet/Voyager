@@ -25,16 +25,16 @@ i32 main()
     check("a bool by name alone", gText && CmdLineExists("show.text"));
     check("a bool off", !gOff);
     check("f32", gLod == 0.75);
-    check("a list", gFilters.size() == 2 && StringSame(gFilters[1], "Asset"));
+    check("a list", gFilters.size() == 2 && gFilters[1] == "Asset");
     check("no such variable", !CmdLineFind("what").valid && !CmdLineExists("what"));
     check("untaken yet", gCount == 5 && CmdLineUnknown().size() == 3);
 
     p := gCount; CmdLineAdd("count", "how many", p);            // added after the command line was read
     p := gPath; CmdLineAdd("path", "a path", p);
     check("i32, late", gCount == -12);
-    check("a string keeps = and ,", StringSame(gPath, "raw:C:/a=b,c.txt"));
+    check("a string keeps = and ,", gPath == "raw:C:/a=b,c.txt");
     array<string> unknown = CmdLineUnknown();
-    check("unknown", unknown.size() == 1 && StringSame(unknown[0], "what"));
+    check("unknown", unknown.size() == 1 && unknown[0] == "what");
 
     CmdLineFind("show.fps").Set("false");                       // as the console does
     check("set later", !gFps);

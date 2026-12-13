@@ -10,7 +10,7 @@ bool is(Screenshot &shot, f32 x, f32 y, i32 r, i32 g, i32 b)
 {
     i32 at = (cast<i32>(y * cast<f32>(shot.height)) * shot.width + cast<i32>(x * cast<f32>(shot.width))) * 4;
     array<i32, 3> wanted = { r, g, b };
-    iterate<i, w> wanted { if (AbsI32(cast<i32>(shot.pixels[at + i]) - w) > 12) { return false; }; };
+    iterate<i, w> wanted { if (abs_i32(cast<i32>(shot.pixels[at + i]) - w) > 12) { return false; }; };
     return true;
 };
 

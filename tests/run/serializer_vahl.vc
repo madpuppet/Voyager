@@ -1,7 +1,7 @@
 // The serializer and compression have to make the bytes Vahl's do: the .expected file is printed by Vahl's own code
 // (tests\vahl\serializer_reference.cpp, which has the same steps).
 import "core/serializer.vc";
-import "maths/vmath.vc";
+import "std/matrix.vc";
 
 struct Vectors { vec2 a; vec3 b; vec4 c; vec4 d; rect e; ivec2 f; ivec3 g; ivec4 h; };
 struct Font { i32 pageCount; ivec2 pageSize; i32 fontSize; i32 lineHeight; bool cropSDF; array<Glyph> chars; };

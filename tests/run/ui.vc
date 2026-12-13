@@ -6,7 +6,7 @@ import "render/render_scene.vc";
 
 i32 gFailed;
 void check(string &what, bool ok) { if (!ok) { print("FAILED: {}\n", what); gFailed += 1; }; };
-void Near(string &what, f32 got, f32 wanted) { check(string.format("{}: got {:.3f}, not {:.3f}", what, got, wanted), AbsF32(got - wanted) < 0.01); };
+void Near(string &what, f32 got, f32 wanted) { check(string.format("{}: got {:.3f}, not {:.3f}", what, got, wanted), abs_f32(got - wanted) < 0.01); };
 
 struct UBO_Flat { vec4 color; };
 Screenshot gShot;
@@ -29,7 +29,7 @@ void Seen(string &what, i32 x, i32 y, i32 r, i32 g, i32 b)       // from the bot
 {
     rawptr pixel := gShot.pixels[((gShot.height - 1 - y) * gShot.width + x) * 4];
     array<u8, 4> &got := pixel;
-    bool same = AbsI32(cast<i32>(got[0]) - r) <= 2 && AbsI32(cast<i32>(got[1]) - g) <= 2 && AbsI32(cast<i32>(got[2]) - b) <= 2;
+    bool same = abs_i32(cast<i32>(got[0]) - r) <= 2 && abs_i32(cast<i32>(got[1]) - g) <= 2 && abs_i32(cast<i32>(got[2]) - b) <= 2;
     check(string.format("{} at {} {}: got {} {} {}, not {} {} {}", what, x, y, got[0], got[1], got[2], r, g, b), same);
 };
 
@@ -228,7 +228,7 @@ void testAnimations()
 void Mouse(f32 x, f32 y, UIMouse events) { gHud.SendMouse({ x, y }, events, KeyMod.None); };
 void Called(string &what, string &wanted)
 {
-    check(string.format("{}: got '{}', not '{}'", what, gCalls, wanted), StringSame(gCalls, wanted));
+    check(string.format("{}: got '{}', not '{}'", what, gCalls, wanted), gCalls == wanted);
     gCalls.free();
 };
 void testMouse()

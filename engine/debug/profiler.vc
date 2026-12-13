@@ -200,8 +200,8 @@ struct Profiler
         i32 at = totals.size();
         iterate<i, t&> totals
         {
-            if (!StringSame(t.thread, thread)) { continue; };
-            if (StringSame(t.label, label)) { t.ms += ms; t.calls += 1; return; };
+            if (t.thread != thread) { continue; };
+            if (t.label == label) { t.ms += ms; t.calls += 1; return; };
             at = i + 1;                                          // the same thread's go together
         };
         ProfileTotal total;
@@ -221,7 +221,7 @@ struct Profiler
             {
                 if (type.type != ReflectionType.struct) { continue; };
                 string owner = type.name + ".";
-                if (StringSame(owner, "globals.")) { owner = ""; };
+                if (owner == "globals.") { owner = ""; };
                 iterate<i, m&> type.methods { ProfileFunction f; f.name = owner + m.name; f.id = m.id; functions.append(f); };
             };
         };
@@ -266,7 +266,7 @@ struct Profiler
         if (start == 0) { return area.y; };
         f64 took = Ms(next - start);
         array<GpuTime> gpu = gGpuTimers.Times();
-        iterate<i, t&> gpu { if (t.last >= 0) { took = cast<f64>(MaxF32(cast<f32>(took), cast<f32>(t.start + t.ms))); }; };
+        iterate<i, t&> gpu { if (t.last >= 0) { took = cast<f64>(max_f32(cast<f32>(took), cast<f32>(t.start + t.ms))); }; };
         f32 range = 1000.0 / 60.0;                               // how many ms go across: twice as many until they fit
         while (cast<f32>(took) > range * 1.05 && range < 500.0) { range *= 2.0; };
         f32 perMs = area.w / range;
@@ -279,7 +279,7 @@ struct Profiler
         {
             f32 y = area.y + cast<f32>(i + 1) * high;
             i32 deepest = 0;
-            iterate<p, point&> t.frames[shown].points { deepest = MaxI32(deepest, point.depth); };
+            iterate<p, point&> t.frames[shown].points { deepest = max_i32(deepest, point.depth); };
             countup<depth> 0..deepest                            // those inside others go over them
             {
                 iterate<p, point&> t.frames[shown].points
@@ -316,12 +316,12 @@ struct Profiler
 
     void DrawBar(DrawList &list, rect area, f32 y, string &label, f32 x, f32 width, i32 depth)
     {
-        f32 left = ClampF32(x, 0.0, area.w);                     // it could have begun in the frame before
-        f32 right = ClampF32(x + width, 0.0, area.w);
+        f32 left = clamp_f32(x, 0.0, area.w);                     // it could have begun in the frame before
+        f32 right = clamp_f32(x + width, 0.0, area.w);
         if (x + width < 0.0 || x >= area.w) { return; };
-        f32 inset = MinF32(3.0 + cast<f32>(depth) * 4.0, 11.0);
+        f32 inset = min_f32(3.0 + cast<f32>(depth) * 4.0, 11.0);
         list.UseMaterial(white);
-        list.AddQuad({ area.x + left, y + inset, MaxF32(right - left, 1.0), 30.0 - inset * 2.0 }, 0.0, gProfileColors[cast<i32>(StringHash64(label) & 15)]);
+        list.AddQuad({ area.x + left, y + inset, max_f32(right - left, 1.0), 30.0 - inset * 2.0 }, 0.0, gProfileColors[cast<i32>(StringHash64(label) & 15)]);
         if (depth > 1 || right - left < 20.0 || font.CalcWidth(label, 16.0) > right - left - 8.0) { return; };
         vec4 color = { 1.0, 1.0, 1.0, 1.0 };
         font.DrawText(list, label, { area.x + left + 4.0, y, right - left, 30.0 }, 0.0, Alignment.CenterLeft, 16.0, color, 1.0, TextFlags.PixelPerfect);
@@ -347,7 +347,7 @@ struct Profiler
         iterate<i, t&> totals
         {
             vec4 color = { 0.5, 1.0, 1.0, 1.0 };
-            if (StringSame(t.thread, "GPU")) { color = { 1.0, 0.5, 1.0, 1.0 }; };
+            if (t.thread == "GPU") { color = { 1.0, 0.5, 1.0, 1.0 }; };
             if (t.shownCalls > 0.0) { DrawRow(list, row, t.thread + " | " + t.label, t.shownMs, t.shownCalls, color); };
         };
     };

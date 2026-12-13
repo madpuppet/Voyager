@@ -1,7 +1,6 @@
 // Vertices and triangles on the GPU (Vahl's VahlGeometryBuffer).
 import "gpu.vc";
-import "maths/vmath.vc";
-import "maths/math_utils.vc";
+import "std/matrix.vc";
 
 enum PrimType { PointList, LineList, LineStrip, TriangleList, TriangleStrip, TriangleFan };
 
@@ -75,7 +74,7 @@ struct VertexMemory
         GpuBuffer &b := buffers[index];
         if (cast<u64>(used) + cast<u64>(bytes) > b.size)
         {
-            i32 size = MaxI32(1048576, MaxI32(cast<i32>(b.size) * 2, bytes));
+            i32 size = max_i32(1048576, max_i32(cast<i32>(b.size) * 2, bytes));
             if (b.size > 0)                                                     // the frame has already drawn from it
             {
                 GpuBuffer old = b;

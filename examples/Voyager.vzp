@@ -31,9 +31,8 @@ target shaders
 target program
 {
     depends = native, shaders;
-    imports = "..\engine", "..\engine\platform\windows", "$(VIZC)\lib";
-    libs = "$(SDL3_DIR)\SDL3.lib", "$(VULKAN_SDK)\Lib\vulkan-1.lib",
-           ucrt;                            // the C library's maths functions (sqrtf, sinf, ...)
+    imports = "..\engine", "..\engine\platform\windows";
+    libs = "$(SDL3_DIR)\SDL3.lib", "$(VULKAN_SDK)\Lib\vulkan-1.lib";
     copy = "$(SDL3_DIR)\SDL3.dll";
     run_in = "..";                          // they find build\shaders, and TrainDefense2's folder, from there
 };

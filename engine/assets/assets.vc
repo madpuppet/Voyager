@@ -90,7 +90,7 @@ struct Assets
     {
         stopping = false;
         farm := new WorkerFarm;
-        farm.Start(ThreadGUID.AssetManager, "assets", ClampI32(cpu_count() - 2, 2, 8));
+        farm.Start(ThreadGUID.AssetManager, "assets", clamp_i32(cpu_count() - 2, 2, 8));
         kinds = { TextureKind(), ShaderKind(), MaterialKind(), MeshKind(), FontKind(), SoundKind(), ShadFileKind(), UIAssetKind() };
     };
 
@@ -141,7 +141,7 @@ struct Assets
                 c.kind = kind.name;
                 iterate<i, asset> assets
                 {
-                    if (!StringSame(asset.Info().kind, kind.name)) { continue; };
+                    if (asset.Info().kind != kind.name) { continue; };
                     if (asset.Info().IsLoaded()) { c.loaded += 1; } elif (asset.Info().HasFailed()) { c.failed += 1; } else { c.loading += 1; };
                 };
                 counts.append(c);
@@ -255,7 +255,7 @@ struct Assets
     };
     AssetKind &FindKind(string &name)
     {
-        iterate<i, k&> kinds { if (StringSame(k.name, name)) { return k; }; };
+        iterate<i, k&> kinds { if (k.name == name) { return k; }; };
         Error("there's no kind of asset called " + name);
         return kinds[0];
     };
@@ -322,14 +322,14 @@ struct Assets
         {
             SourceFile file1;
             bool optional = choices[choices.size() - 1] == '?';
-            array<string> extensions = StringSplit(StringReplace(choices, '?', ' '), ',');
+            array<string> extensions = StringSplit(choices.replace('?', ' '), ',');
             iterate<e, ext&> extensions
             {
                 string path = "src:" + name + ext;
                 i64 time = gFileManager.GetTimestamp(path);
                 if (time == 0) { continue; };
                 file1.path = path;
-                newest = MaxI64(newest, time);
+                newest = max_i64(newest, time);
                 break;
             };
             if (file1.path.size() == 0 && !optional) { all = false; };

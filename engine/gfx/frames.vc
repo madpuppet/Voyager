@@ -266,10 +266,10 @@ struct Frames
         VkViewport viewport = { v.x * w, v.y * h, v.w * w, v.h * h, settings.minDepth, settings.maxDepth };
         vkCmdSetViewport(commands, 0, 1, viewport);
         rect s = settings.scissor;                                              // to whole pixels, so that neighbours share an edge
-        i32 left = ClampI32(RoundF32(s.x * w), 0, cast<i32>(size.width));
-        i32 top = ClampI32(RoundF32(s.y * h), 0, cast<i32>(size.height));
-        i32 right = ClampI32(RoundF32(s.x2() * w), left, cast<i32>(size.width));
-        i32 bottom = ClampI32(RoundF32(s.y2() * h), top, cast<i32>(size.height));
+        i32 left = clamp_i32(round_to_i32(s.x * w), 0, cast<i32>(size.width));
+        i32 top = clamp_i32(round_to_i32(s.y * h), 0, cast<i32>(size.height));
+        i32 right = clamp_i32(round_to_i32(s.x2() * w), left, cast<i32>(size.width));
+        i32 bottom = clamp_i32(round_to_i32(s.y2() * h), top, cast<i32>(size.height));
         VkRect2D scissor = { { left, top }, { cast<u32>(right - left), cast<u32>(bottom - top) } };
         vkCmdSetScissor(commands, 0, 1, scissor);
     };
@@ -411,8 +411,8 @@ struct Frames
         VkExtent2D size = can.currentExtent;
         if (size.width == 4294967295)                                           // it's up to us
         {
-            size.width = cast<u32>(ClampI32(madeWidth, cast<i32>(can.minImageExtent.width), cast<i32>(can.maxImageExtent.width)));
-            size.height = cast<u32>(ClampI32(madeHeight, cast<i32>(can.minImageExtent.height), cast<i32>(can.maxImageExtent.height)));
+            size.width = cast<u32>(clamp_i32(madeWidth, cast<i32>(can.minImageExtent.width), cast<i32>(can.maxImageExtent.width)));
+            size.height = cast<u32>(clamp_i32(madeHeight, cast<i32>(can.minImageExtent.height), cast<i32>(can.maxImageExtent.height)));
         };
         if (size.width == 0 || size.height == 0) { return false; };             // minimised
 

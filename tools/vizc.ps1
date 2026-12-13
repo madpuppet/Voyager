@@ -4,7 +4,6 @@
 # vizcomp is the VizC repository's release build beside this one (..\VizC), or the file in VIZCOMP.
 $repo = Split-Path $PSScriptRoot
 $vizcomp = if ($env:VIZCOMP) { $env:VIZCOMP } else { "$repo\..\VizC\bin\x64\Release\vizcomp.exe" }
-$vizclib = "$(Split-Path $vizcomp)\..\..\..\lib"          # for vulkan.vc
 if (-not (Test-Path $vizcomp)) { Write-Host "vizcomp not found at $vizcomp; build VizC or set VIZCOMP"; exit 1 }
 & "$PSScriptRoot\native.ps1"                # the engine's C code, when it has changed
 if ($LASTEXITCODE -ne 0) { exit 1 }
@@ -19,7 +18,6 @@ if ($at -ge 0) {
     $dll = Get-Item "$folder\SDL3.dll" -ErrorAction SilentlyContinue
     if (-not $dll -or $dll.LastWriteTime -ne (Get-Item "$sdl\SDL3.dll").LastWriteTime) { Copy-Item "$sdl\SDL3.dll" $folder -Force }
 }
-$libraries = "$repo\build\native\voyager_native.lib", "-lucrt", "-L$sdl", "-lSDL3", "-L$env:VULKAN_SDK\Lib", "-lvulkan-1"
-# ucrt: the C library's maths functions (sqrtf, sinf, ...). Other platforms have the same functions in libm.
-& $vizcomp @args "-I$repo\engine" "-I$repo\engine\platform\windows" "-I$vizclib" @libraries
+$libraries = "$repo\build\native\voyager_native.lib", "-L$sdl", "-lSDL3", "-L$env:VULKAN_SDK\Lib", "-lvulkan-1"
+& $vizcomp @args "-I$repo\engine" "-I$repo\engine\platform\windows" @libraries
 exit $LASTEXITCODE

@@ -33,7 +33,7 @@ vec3 Eye() { return gView.camera.rows[3].xyz(); };
 
 void Frame(vec3 eye)                   // looking straight down, and keeps the picture
 {
-    gView.camera = LookAt(eye, { eye.x, 0.0, eye.z + 0.01 }, { 0.0, 0.0, 1.0 });
+    gView.camera = mat_look_at(eye, { eye.x, 0.0, eye.z + 0.01 }, { 0.0, 0.0, 1.0 });
     if (!gFrames.Begin()) { check("begin", false); return; };
     gRenderScenes.Draw();
     check("capture", gFrames.EndAndCapture(gShot));
@@ -46,7 +46,7 @@ i32 Count(i32 r, i32 g, i32 b)         // pixels of this colour
     {
         rawptr pixel := gShot.pixels[i * 4];
         array<u8, 4> &got := pixel;
-        if (AbsI32(cast<i32>(got[0]) - r) <= 2 && AbsI32(cast<i32>(got[1]) - g) <= 2 && AbsI32(cast<i32>(got[2]) - b) <= 2) { found += 1; };
+        if (abs_i32(cast<i32>(got[0]) - r) <= 2 && abs_i32(cast<i32>(got[1]) - g) <= 2 && abs_i32(cast<i32>(got[2]) - b) <= 2) { found += 1; };
     };
     return found;
 };
@@ -100,7 +100,7 @@ void testWater()
     vec3 at = { 8192.0, 60.0, 5000.0 };
     Frame(at);
     i32 sea = Count(0, 0, 255);
-    check(string.format("half sea: {} of {}", sea, All()), AbsI32(sea - All() / 2) <= 512 && sea + Count(0, 255, 0) == All());
+    check(string.format("half sea: {} of {}", sea, All()), abs_i32(sea - All() / 2) <= 512 && sea + Count(0, 255, 0) == All());
     gTerrain.showWater = false;
 };
 
@@ -130,7 +130,7 @@ void test()
     gAssets.Start();
     WriteFiles("0.0, 1.0, 0.0");
     check("scene", gRenderScenes.LoadText("pass: main\n\tcolorAttachment: swapChainColor\n\t\tclear: 1 0 1 1\n\tdepthAttachment: swapChainDepth\n\t\tclear: 1 0\nscene: land\n\tpass: main\n", "scene"));
-    gView.fov = DegToRad(70.0);
+    gView.fov = deg_to_rad(70.0);
     gView.nearPlane = 1.0;
     gView.farPlane = 40000.0;
     gTerrain.showWater = false;

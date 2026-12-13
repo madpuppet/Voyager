@@ -106,7 +106,7 @@ struct RenderScenes
 
     bool SetActiveScene(string &name)
     {
-        iterate<i, s&> scenes { if (StringEqual(s.name, name)) { active = i; return true; }; };
+        iterate<i, s&> scenes { if (s.name.equals_ignore_case(name)) { active = i; return true; }; };
         Error("there's no render scene called " + name);
         return false;
     };
@@ -209,8 +209,8 @@ struct RenderScenes
         };
     };
 
-    i32 FindPass(string &name) { iterate<i, p&> passes { if (StringEqual(p.name, name)) { return i; }; }; return -1; };
-    i32 FindTexture(string &name) { iterate<i, t&> textures { if (StringEqual(t.name, name)) { return i; }; }; return -1; };
+    i32 FindPass(string &name) { iterate<i, p&> passes { if (p.name.equals_ignore_case(name)) { return i; }; }; return -1; };
+    i32 FindTexture(string &name) { iterate<i, t&> textures { if (t.name.equals_ignore_case(name)) { return i; }; }; return -1; };
 
     bool Mistake(string &path, string &what) { Error(path + ": " + what); return false; };
 
@@ -221,7 +221,7 @@ struct RenderScenes
             if (!node.IsName("texture")) { continue; };
             SceneTexture t;
             t.name = node.Text(0);
-            if (t.name.size() == 0 || FindTexture(t.name) >= 0 || StringEqual(t.name, "swapChainDepth"))
+            if (t.name.size() == 0 || FindTexture(t.name) >= 0 || t.name.equals_ignore_case("swapChainDepth"))
             {
                 return Mistake(path, string.format("there can't be a texture called '{}', or there are two", t.name));
             };
@@ -258,7 +258,7 @@ struct RenderScenes
         };
         i32 width = t.width;
         i32 height = t.height;
-        if (width == 0) { width = MaxI32(gWindow.PixelWidth(), 1); height = MaxI32(gWindow.PixelHeight(), 1); };
+        if (width == 0) { width = max_i32(gWindow.PixelWidth(), 1); height = max_i32(gWindow.PixelHeight(), 1); };
         t.texture := MakeTargetTexture(t.name, width, height, t.format);
         if (!t.texture.valid) { return false; };
         textures.append(t);
@@ -310,7 +310,7 @@ struct RenderScenes
         {
             return Mistake(path, string.format("{} can only have one {}", pass.name, node.field));
         };
-        if (isDepth && StringEqual(name, "swapChainDepth") && FindTexture(name) < 0)            // it's only made if it's used
+        if (isDepth && name.equals_ignore_case("swapChainDepth") && FindTexture(name) < 0)            // it's only made if it's used
         {
             SceneTexture t;
             t.name = name;

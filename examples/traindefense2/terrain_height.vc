@@ -1,11 +1,10 @@
 // How high TrainDefense2's land is. It's the same sums as terrain_generate.shader, which makes what's drawn: change both.
-import "maths/math_utils.vc";
-import "maths/vmath.vc";
+import "std/matrix.vc";
 
 f32 Fract(f32 v) { return v - floorf(v); };
 f32 Mod289(f32 v) { return v - floorf(v * (1.0 / 289.0)) * 289.0; };
 f32 Permute(f32 v) { return Mod289((v * 34.0 + 1.0) * v); };
-f32 SmoothStep(f32 from, f32 to, f32 v) { f32 t = ClampF32((v - from) / (to - from), 0.0, 1.0); return t * t * (3.0 - 2.0 * t); };    // GLSL's
+f32 SmoothStep(f32 from, f32 to, f32 v) { f32 t = clamp_f32((v - from) / (to - from), 0.0, 1.0); return t * t * (3.0 - 2.0 * t); };    // GLSL's
 
 // Simplex noise, from about -1 to 1.
 f32 Noise(vec2 v)
@@ -30,11 +29,11 @@ f32 Noise(vec2 v)
 
 f32 NoiseCorner(vec2 from, f32 random)
 {
-    f32 m = MaxF32(0.5 - from.dot(from), 0.0);
+    f32 m = max_f32(0.5 - from.dot(from), 0.0);
     m = m * m;
     m = m * m;
     f32 x = 2.0 * Fract(random * 0.024390243902439) - 1.0;
-    f32 h = AbsF32(x) - 0.5;
+    f32 h = abs_f32(x) - 0.5;
     f32 slope = x - floorf(x + 0.5);
     m = m * ((slope * slope + h * h) * -0.85373472095314 + 1.79284291400159);
     return m * (slope * from.x + h * from.y);
@@ -52,9 +51,9 @@ f32 NoiseLayers(vec2 pos, i32 layers)                            // each half as
 f32 TerrainHeight(vec2 pos)            // the sea is at 0
 {
     vec2 at = { pos.x * 0.0002 + 1.123, pos.y * 0.0002 + 6.167 };
-    f32 edgeX = 8192.0 - AbsF32(pos.x - 8192.0);                 // how far in from the edge of the world
-    f32 edgeZ = 8192.0 - AbsF32(pos.y - 8192.0);
-    f32 sea = MaxF32(SmoothStep(200.0, 0.0, edgeX), SmoothStep(200.0, 0.0, edgeZ));
+    f32 edgeX = 8192.0 - abs_f32(pos.x - 8192.0);                 // how far in from the edge of the world
+    f32 edgeZ = 8192.0 - abs_f32(pos.y - 8192.0);
+    f32 sea = max_f32(SmoothStep(200.0, 0.0, edgeX), SmoothStep(200.0, 0.0, edgeZ));
 
     vec2 mountain = { (at.x + 2.3) * 0.8, (at.y + 1.1) * 0.8 };
     f32 much = SmoothStep(0.0, 0.3, Noise(mountain));
@@ -62,7 +61,7 @@ f32 TerrainHeight(vec2 pos)            // the sea is at 0
     if (much > 0.0) { mountains = NoiseLayers(mountain, 15) * 2048.0 * much; };
 
     vec2 hill = { at.x + 1.3, at.y + 1.7 };
-    much = ClampF32(Noise(hill) * 2.0, 0.0, 1.0);
+    much = clamp_f32(Noise(hill) * 2.0, 0.0, 1.0);
     f32 hills;
     if (much > 0.0) { hills = NoiseLayers(hill * 20.0, 4) * 32.0 * much; };
 
@@ -76,5 +75,5 @@ f32 TerrainHeight(vec2 pos)            // the sea is at 0
     much = SmoothStep(-0.5, 0.0, Noise(plain));
     f32 plains = (NoiseLayers(plain * 2.0, 1) * 128.0 + 32.0) * much;
 
-    return LerpF32(plains + hills + lakes + mountains + 10.0, -100.0, sea);
+    return lerp_f32(plains + hills + lakes + mountains + 10.0, -100.0, sea);
 };

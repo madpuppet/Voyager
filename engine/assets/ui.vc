@@ -28,7 +28,7 @@
 import "assets.vc";
 import "core/shad.vc";
 import "maths/envelope.vc";
-import "maths/math_utils.vc";
+import "std/math.vc";
 import "platform/window.vc";
 import "render/draw.vc";
 
@@ -71,16 +71,16 @@ struct UINode
 
     UIPlace Place(UIPlace &parent)
     {
-        vec2 from = parent.area.minPos();
-        vec2 to = parent.area.maxPos();
+        vec2 from = parent.area.min_pos();
+        vec2 to = parent.area.max_pos();
         vec2 a = from.lerp_each(to, anchorMin) + offsetMin * parent.scale;
         vec2 b = from.lerp_each(to, anchorMax) + offsetMax * parent.scale;
         vec2 low = a.min(b);
         vec2 high = a.max(b);
         UIPlace place;
-        place.area = rectFromMinMax(low, high);
+        place.area = rect_from_min_max(low, high);
         place.scale = parent.scale;
-        place.transform = mat_transform(low.lerp_each(high, transform.pivot), transform.scale, DegToRad(transform.rotate),
+        place.transform = mat_transform(low.lerp_each(high, transform.pivot), transform.scale, deg_to_rad(transform.rotate),
             transform.translate * parent.scale) * parent.transform;
         return place;
     };
@@ -162,7 +162,7 @@ struct UIText : UIPart
         pointer p := color;
         reader.Read(p);
         fontSize = reader.ReadF32();
-        align = cast<Alignment>(ClampI32(reader.ReadI32(), 0, Alignment.count - 1));
+        align = cast<Alignment>(clamp_i32(reader.ReadI32(), 0, Alignment.count - 1));
     };
     void AskFor(Asset ui) { font := GetFont(fontName); gAssets.WaitFor(ui, font); };
     void Draw(DrawList &list, UIPlace &place)
@@ -238,8 +238,8 @@ struct UI : Asset
         f32 ratio = window.x / window.y;
         if (aspect == UIAspect.Free) { return { 0.0, 0.0, window.x, window.y }; };
         if (aspect == UIAspect.LockWidth) { return { 0.0, 0.0, 1920.0, 1920.0 / ratio }; };
-        f32 width = MaxF32(1080.0 * ratio, 1920.0);              // a wide window has borders at the sides, others above and below
-        f32 height = MaxF32(1920.0 / ratio, 1080.0);
+        f32 width = max_f32(1080.0 * ratio, 1920.0);              // a wide window has borders at the sides, others above and below
+        f32 height = max_f32(1920.0 / ratio, 1080.0);
         return { (1920.0 - width) / 2.0, (1080.0 - height) / 2.0, width, height };
     };
 
@@ -285,7 +285,7 @@ struct UI : Asset
     };
     bool IsAnimPlaying(string &name)
     {
-        iterate<i, p&> playing { if (StringSame(p.name, name)) { return true; }; };
+        iterate<i, p&> playing { if (p.name == name) { return true; }; };
         return false;
     };
 
@@ -300,7 +300,7 @@ struct UI : Asset
             UIAnimation &anim := tree.animations[found];
             f32 time = playing[i].time + step * anim.speed;
             if (anim.looping) { time = fmodf(time, anim.duration); };
-            time = MinF32(time, anim.duration);
+            time = min_f32(time, anim.duration);
             playing[i].time = time;
             Apply(anim, time);
             if (time >= anim.duration) { playing.remove(i); } else { i += 1; };
@@ -320,10 +320,10 @@ struct UI : Asset
         countup<i> 1..128
         {
             f32 value = envelope.Evaluate(cast<f32>(i) / 128.0 * duration);
-            low = MinF32(low, value);
-            high = MaxF32(high, value);
+            low = min_f32(low, value);
+            high = max_f32(high, value);
         };
-        f32 space = MaxF32((high - low) * 0.25, 0.001);
+        f32 space = max_f32((high - low) * 0.25, 0.001);
         low -= space;
         high += space;
         f32 acrossOne = area.w / duration;
@@ -359,8 +359,8 @@ struct UI : Asset
             array<f32, 4> values = { piece.valueA, piece.controlA, piece.controlB, piece.valueB };
             iterate<v, value> values
             {
-                f32 time = LerpF32(piece.timeA, piece.timeB, cast<f32>(v) / 3.0);
-                f32 up = ClampF32((value - low) * upOne, 0.0, area.h);
+                f32 time = lerp_f32(piece.timeA, piece.timeB, cast<f32>(v) / 3.0);
+                f32 up = clamp_f32((value - low) * upOne, 0.0, area.h);
                 list.AddQuad({ area.x + time * acrossOne - 8.0, area.y + up - 8.0, 16.0, 16.0 }, 0.0, 0xFFFFFFFF);
             };
         };
@@ -398,7 +398,7 @@ struct UI : Asset
             UIPlace root = Root();
             if (!Find(tree.nodes, root, h.node, found)) { continue; };
             vec4 there = { pos.x, pos.y, 0.0, 1.0 };
-            there = there * inverse(found.place.transform);
+            there = there * mat_inverse(found.place.transform);
             bool inside = found.place.area.contains({ there.x, there.y });
             UIMouse happened = events;
             if (!inside) { happened = happened & ~presses; };
@@ -422,7 +422,7 @@ struct UI : Asset
 
     // ------------------------------------------------------------------ the rest is for the functions above
 
-    vec2 WindowSize() { return { cast<f32>(MaxI32(gWindow.PixelWidth(), 1)), cast<f32>(MaxI32(gWindow.PixelHeight(), 1)) }; };
+    vec2 WindowSize() { return { cast<f32>(max_i32(gWindow.PixelWidth(), 1)), cast<f32>(max_i32(gWindow.PixelHeight(), 1)) }; };
 
     UIPlace Root()
     {
@@ -451,14 +451,14 @@ struct UI : Asset
         iterate<i, node&> nodes
         {
             UIPlace place = node.Place(parent);
-            if (StringSame(node.name, name)) { found.node := node; found.place = place; return true; };
+            if (node.name == name) { found.node := node; found.place = place; return true; };
             if (Find(node.children, place, name, found)) { return true; };
         };
         return false;
     };
 
-    i32 FindAnim(string &name) { iterate<i, a&> tree.animations { if (StringSame(a.name, name)) { return i; }; }; return -1; };
-    void Forget(string &name) { iterate<i, p&> playing { if (StringSame(p.name, name)) { playing.remove(i); return; }; }; };
+    i32 FindAnim(string &name) { iterate<i, a&> tree.animations { if (a.name == name) { return i; }; }; return -1; };
+    void Forget(string &name) { iterate<i, p&> playing { if (p.name == name) { playing.remove(i); return; }; }; };
 
     void Apply(UIAnimation &anim, f32 time)
     {
@@ -547,7 +547,7 @@ struct UI : Asset
             case "UINode_Text": UIText &text := new UIText; node.part := text; return true;
             default: break;
         };
-        iterate<i, kind&> gUIKinds { if (StringSame(kind.name, node.type)) { node.part := kind.make(); return true; }; };
+        iterate<i, kind&> gUIKinds { if (kind.name == node.type) { node.part := kind.make(); return true; }; };
         return Mistake(string.format("there's no kind of node called '{}'", node.type));
     };
 
@@ -633,7 +633,7 @@ struct UI : Asset
             iterate<m, member&> type.members
             {
                 string name = member.name;
-                if (member.isRef || !StringEqual(name, track.path[i])) { continue; };
+                if (member.isRef || !name.equals_ignore_case(track.path[i])) { continue; };
                 address += cast<i64>(member.offset);
                 type := member.type;
                 found = true;
@@ -688,7 +688,7 @@ struct UI : Asset
     bool Read(BinaryReader &reader)
     {
         Reset();
-        tree.aspect = cast<UIAspect>(ClampI32(reader.ReadI32(), 0, UIAspect.count - 1));
+        tree.aspect = cast<UIAspect>(clamp_i32(reader.ReadI32(), 0, UIAspect.count - 1));
         tree.scale = reader.ReadF32();
         if (!ReadNodes(reader, tree.nodes)) { return false; };
         u32 count = reader.ReadU32();

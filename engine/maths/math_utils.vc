@@ -1,25 +1,11 @@
-// Number helpers (Vahl's MathUtils.h). VIZC has no templates or overloads, so the type is part of the name.
-import "vmath.vc";
-
-f32 AbsF32(f32 v) { if (v < 0.0) { return -v; }; return v; };
-i32 AbsI32(i32 v) { if (v < 0) { return -v; }; return v; };
-f32 ClampF32(f32 v, f32 low, f32 high) { return MaxF32(MinF32(v, high), low); };
-i32 ClampI32(i32 v, i32 low, i32 high) { return MaxI32(MinI32(v, high), low); };
-bool InRange(i32 v, i32 low, i32 high) { return v >= low && v <= high; };       // both ends included
-
-// The nearest whole number, with halves going away from zero.
-i32 RoundF32(f32 v) { if (v > 0.0) { return cast<i32>(v + 0.5); }; return -cast<i32>(0.5 - v); };
-
-f32 SignF32(f32 v) { if (v < 0.0) { return -1.0; }; return 1.0; };
-i32 SignI32(i32 v) { if (v < 0) { return -1; }; return 1; };
-
-bool PowerOfTwo(i32 n) { return (n & (n - 1)) == 0; };       // true for 0 too
+// The parts of Vahl's MathUtils.h that work in a way of its own. The rest is in VizC's std/math.vc.
+import "std/math.vc";
 
 // The shift that multiplies by n: false, and a shift of 0, unless n is a power of two.
 bool GetShiftEquivalent(i32 n, i32 &shifter)
 {
     shifter = 0;
-    if (!PowerOfTwo(n)) { return false; };
+    if (!is_power_of_two(n)) { return false; };
     while (n > 1)
     {
         n >>= 1;
@@ -28,38 +14,10 @@ bool GetShiftEquivalent(i32 n, i32 &shifter)
     return true;
 };
 
-f32 DegToRad(f32 degrees) { return degrees * (PI / 180.0); };
-f32 RadToDeg(f32 radians) { return radians * ((1.0 / PI) * 180.0); };
+// From 0 to 1, and clamped.
+f32 InvLerpI32(i32 from, i32 to, i32 v) { return clamp_f32(cast<f32>(v - from) / cast<f32>(to - from), 0.0, 1.0); };
 
-//========== Interpolation ======================================
-
-f32 LerpF32(f32 from, f32 to, f32 t) { return from + (to - from) * t; };                  // vectors have a lerp method
-i32 LerpI32(i32 from, i32 to, f32 t) { return ClampI32(from + cast<i32>(cast<f32>(to - from) * t), from, to); };
-f32 InvLerpF32(f32 from, f32 to, f32 v) { return (v - from) / (to - from); };             // not clamped
-f32 InvLerpI32(i32 from, i32 to, i32 v) { return ClampF32(cast<f32>(v - from) / cast<f32>(to - from), 0.0, 1.0); };
-
-// Where v is between low and high, from 0 to 1 and clamped.
-f32 NormaliseRange(f32 v, f32 low, f32 high) { return ClampF32((v - low) / (high - low), 0.0, 1.0); };
-f32 RemapRange(f32 v, f32 low, f32 high, f32 newLow, f32 newHigh) { return NormaliseRange(v, low, high) * (newHigh - newLow) + newLow; };
-
-// Moves towards a target by factor * dt, in two half steps.
-f32 SmoothDS(f32 from, f32 to, f32 factor, f32 dt)
-{
-    f32 t = MinF32(factor * dt * 0.5, 1.0);
-    f32 halfway = from + (to - from) * t;
-    return halfway + (to - halfway) * t;
-};
-
-//========== Angles (radians) ===================================
-
-f32 InterpRadian(f32 from, f32 to, f32 t)                    // the short way round
-{
-    if (to - from > PI) { to -= 2.0 * PI; }
-    elif (to - from < -PI) { to += 2.0 * PI; };
-    return LerpF32(from, to, t);
-};
-
-// Wraps an angle into 0 to 2 PI. One more than 32 turns out gives 0.
+// Wraps an angle into 0 to 2 PI. One more than 32 turns out gives 0, as in Vahl; std/math.vc's wrap_angle takes any.
 f32 NormaliseRadian(f32 a)
 {
     if (a > PI * 64.0 || a < -PI * 64.0) { a = 0.0; };
@@ -68,15 +26,11 @@ f32 NormaliseRadian(f32 a)
     return a;
 };
 
-f32 GetRadianDelta(f32 a, f32 b) { return fmodf((a - b) + 5.0 * PI, 2.0 * PI) - PI; };     // a - b, from -PI to PI
-
-f32 MoveToRadian(f32 from, f32 to, f32 maxChange) { return from + ClampF32(GetRadianDelta(to, from), -maxChange, maxChange); };
-
 // Note the order: `to` comes first, as in Vahl.
 f32 SmoothToRadian(f32 to, f32 from, f32 smooth, f32 maxSpeed)
 {
     f32 diff = to - from;
     if (diff > PI) { diff -= PI * 2.0; };
     if (diff < -PI) { diff += PI * 2.0; };
-    return from + ClampF32(diff * smooth, -maxSpeed, maxSpeed);
+    return from + clamp_f32(diff * smooth, -maxSpeed, maxSpeed);
 };

@@ -82,7 +82,7 @@ struct FolderFileSystem : FileSystem
         dir_entry_type type;
         while (dir_getnext(d, entry, type) == file_error_code.Success)
         {
-            string path = StringAddPath(folder, entry);
+            string path = path_join(folder, entry);
             if (type == dir_entry_type.Folder) { Scan(path); }
             else { files.insert(StringHash64(entry), { entry, path }); };
         };
@@ -105,7 +105,7 @@ struct FolderFileSystem : FileSystem
         if (!known)
         {
             if (!forWrite) { return false; };
-            path = StringAddPath(root, filename);
+            path = path_join(root, filename);
         };
         if (!OpenPath(path, forWrite, handle)) { return false; };
         handle.name = filename;
@@ -130,8 +130,8 @@ struct FolderFileSystem : FileSystem
     {
         string from;
         if (!GetAbsolutePath(oldName, from)) { return false; };
-        FileParts parts = StringSplitIntoFileParts(from);
-        string to = StringPart(from, 0, from.size() - parts.filename.size() - parts.ext.size()) + newName;
+        path_parts parts = path_split(from);
+        string to = from.substring(0, from.size() - parts.name.size() - parts.extension.size()) + newName;
         if (!PlatformRenameFile(from, to)) { return false; };
         files.remove(StringHash64(oldName));
         files.insert(StringHash64(newName), { newName, to });
@@ -215,7 +215,7 @@ struct FileManager
             countup<i> 0..systems.size() - 1
             {
                 string mounted = systems[i].Name();
-                if (StringSame(mounted, name))
+                if (mounted == name)
                 {
                     FileSystem system := systems[i];
                     systems.remove(i);
@@ -373,7 +373,7 @@ struct FileManager
     {
         if (fsName.size() == 0) { return true; };
         string name = system.Name();
-        return StringSame(name, fsName);
+        return name == fsName;
     };
 };
 

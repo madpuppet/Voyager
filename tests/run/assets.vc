@@ -44,7 +44,7 @@ void Seen(string &what, i32 x, i32 y, i32 r, i32 g, i32 b)
     check("capture", gFrames.EndAndCapture(shot));
     rawptr pixel := shot.pixels[(y * shot.width + x) * 4];
     array<u8, 4> &got := pixel;
-    bool same = AbsI32(cast<i32>(got[0]) - r) <= 2 && AbsI32(cast<i32>(got[1]) - g) <= 2 && AbsI32(cast<i32>(got[2]) - b) <= 2;
+    bool same = abs_i32(cast<i32>(got[0]) - r) <= 2 && abs_i32(cast<i32>(got[1]) - g) <= 2 && abs_i32(cast<i32>(got[2]) - b) <= 2;
     check(string.format("{}: got {} {} {}, not {} {} {}", what, got[0], got[1], got[2], r, g, b), same);
 };
 
@@ -281,7 +281,7 @@ void testMeshes()
 
     if (!gFrames.Begin()) { check("begin", false); return; };
     UBO_View view;
-    view.ortho = OrthoProj({ 0.0, 0.0, 64.0, 64.0 }, -10.0, 10.0);
+    view.ortho = mat_ortho({ 0.0, 0.0, 64.0, 64.0 }, -10.0, 10.0);
     pointer p := view;
     gBindings.SetUniforms(UniformSlot.View, p);
     array<UBO_Model> places;
@@ -388,7 +388,7 @@ void testReloading()
     Put("square.obj", "mtllib blue.mtl\nv -5 -5 0\nv 5 -5 0\nv 5 5 0\nf 1 2 3\n");
     Reload();
     Draws("a broken shader leaves the old one", flat, 3, 0, 0, 188);
-    check("new mesh", square.geometry.indexCount == 3 && StringSame(square.material.info.name, "blue"));
+    check("new mesh", square.geometry.indexCount == 3 && square.material.info.name == "blue");
     check("not late yet", late.info.HasFailed());
 
     sleep_ms(1100);

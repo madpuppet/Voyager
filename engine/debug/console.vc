@@ -85,8 +85,8 @@ struct Console
     {
         string name = line;
         string param;
-        i32 at = StringFind(line, '=', 0);
-        if (at >= 0) { name = StringPart(line, 0, at); param = StringPart(line, at + 1, line.size()); };
+        i32 at = line.find('=');
+        if (at >= 0) { name = line.substring(0, at); param = line.substring(at + 1, line.size()); };
         i32 found = FindCommand(name);
         if (found >= 0) { ConsoleCallback run = commands[found].run; run(param); return; };  // a copy, as it can change the commands
         CmdLineVar &v := CmdLineFind(name);
@@ -97,7 +97,7 @@ struct Console
 
     void Update(f32 step)
     {
-        if (open) { shown = MinF32(shown + step * 4.0, 1.0); } else { shown = MaxF32(shown - step * 4.0, 0.0); };
+        if (open) { shown = min_f32(shown + step * 4.0, 1.0); } else { shown = max_f32(shown - step * 4.0, 0.0); };
         flash = fmodf(flash + step, 0.5);
     };
 
@@ -121,7 +121,7 @@ struct Console
         rect row = { area.x + 5.0, y, area.w - 10.0, high };
         font.DrawText(list, typed, Baseline(row, size), 0.0, Alignment.BottomLeft, size, bright, 2.0, TextFlags.None);
         f32 alpha = sinf(flash * 4.0 * PI) * 0.5 + 0.5;
-        string before = StringPart(typed, 0, cursor);
+        string before = typed.substring(0, cursor);
         list.UseMaterial(white);
         list.AddQuad({ row.x + font.CalcWidth(before, size), y + 2.0, 2.0, high - 4.0 }, 0.0, ColorToU32({ 1.0, 1.0, 1.0, alpha }));
 
@@ -142,7 +142,7 @@ struct Console
 
     rect Baseline(rect row, f32 size) { row.y += (row.h - size * 0.7) / 2.0; return row; };   // so letters of any height line up
 
-    i32 FindCommand(string &name) { iterate<i, c&> commands { if (StringEqual(c.name, name)) { return i; }; }; return -1; };
+    i32 FindCommand(string &name) { iterate<i, c&> commands { if (c.name.equals_ignore_case(name)) { return i; }; }; return -1; };
 
     void AddLine(ConsoleLineKind kind, string &text)
     {
@@ -155,7 +155,7 @@ struct Console
     void Hear(string &logged)          // from the log, on any thread
     {
         ConsoleLineKind kind = ConsoleLineKind.Printed;
-        if (StringFind(logged, 'E', 0) == 0 && StringSame(StringPart(logged, 0, 7), "ERROR: ")) { kind = ConsoleLineKind.Error; };
+        if (logged.find('E') == 0 && logged.substring(0, 7) == "ERROR: ") { kind = ConsoleLineKind.Error; };
         array<string> parts = StringSplit(logged, '\n');
         iterate<i, part&> parts { if (part.size() > 0) { AddLine(kind, part); }; };
     };
@@ -194,24 +194,24 @@ struct Console
     {
         if (key == Key.Grave) { open = !open; return true; };
         if (!open) { return false; };
-        string before = StringPart(typed, 0, cursor);
-        string after = StringPart(typed, cursor, typed.size());
+        string before = typed.substring(0, cursor);
+        string after = typed.substring(cursor, typed.size());
         flash = 0.125;                                           // so the cursor can be seen as it moves
         switch (key)
         {
-            case Key.Backspace: if (cursor > 0) { cursor -= 1; typed = StringPart(typed, 0, cursor) + after; };
-            case Key.Delete: if (cursor < typed.size()) { typed = before + StringPart(typed, cursor + 1, typed.size()); };
+            case Key.Backspace: if (cursor > 0) { cursor -= 1; typed = typed.substring(0, cursor) + after; };
+            case Key.Delete: if (cursor < typed.size()) { typed = before + typed.substring(cursor + 1, typed.size()); };
             case Key.Home: cursor = 0;
             case Key.End: cursor = typed.size();
-            case Key.Left: cursor = MaxI32(cursor - 1, 0);
-            case Key.Right: cursor = MinI32(cursor + 1, typed.size());
+            case Key.Left: cursor = max_i32(cursor - 1, 0);
+            case Key.Right: cursor = min_i32(cursor + 1, typed.size());
             case Key.Up: Recall(recalled - 1);
             case Key.Down: Recall(recalled + 1);
             case Key.Escape: SetTyped(""); recalled = history.size();
             case Key.Return:
                 if (typed.size() == 0) { return true; };
                 string line = typed;
-                if (history.size() == 0 || !StringSame(history[history.size() - 1], line)) { history.append(line); };
+                if (history.size() == 0 || history[history.size() - 1] != line) { history.append(line); };
                 recalled = history.size();
                 SetTyped("");
                 AddLine(ConsoleLineKind.Typed, line);

@@ -43,7 +43,7 @@ i32 main(array<string> &args)
         gFrames.BeginPass({ 0.01, 0.02, 0.04, 1.0 });
         f32 width = cast<f32>(gFrames.extent.width);
         f32 height = cast<f32>(gFrames.extent.height);
-        f32 side = MinF32(width * 0.5, height) * 0.6;
+        f32 side = min_f32(width * 0.5, height) * 0.6;
         quads.Begin(cast<i32>(gFrames.extent.width), cast<i32>(gFrames.extent.height));
         quads.Draw({ width * 0.27, height * 0.5, 0.0 }, { side, side }, global.time * 0.3, checker.index, sampler, { 1.0, 1.0, 1.0, 1.0 });
         quads.Draw({ width * 0.73, height * 0.5, 0.0 }, { side, side }, global.time * -0.3, rings.image.index, sampler, { 1.0, 1.0, 1.0, 1.0 });

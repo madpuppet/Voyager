@@ -52,11 +52,12 @@ pixels, so they need a graphics card with Vulkan 1.3.
 
 | File | From Vahl |
 | --- | --- |
-| `engine/maths/vmath.vc` | `VMath`: vectors, matrices, `rect`, `volume`; `OrthoProj` and `LookAt` |
-| `engine/maths/math_utils.vc` | `MathUtils.h`: clamping, interpolation, angles |
+| VizC's `std/vector.vc`, `std/matrix.vc` | `VMath`: vectors, matrices, `rect`, `volume`; `mat_ortho` and `mat_look_at` |
+| VizC's `std/math.vc` | `MathUtils.h`: clamping, interpolation, angles |
+| `engine/maths/math_utils.vc` | the few parts of `MathUtils.h` that work in a way of their own |
 | `engine/maths/random.vc` | the seeded random numbers in `Vahl.cpp` |
 | `engine/maths/envelope.vc` | `Envelope`, without reading and writing |
-| `engine/core/strings.vc` | `StringUtils` |
+| `engine/core/strings.vc` | what strings don't have as methods, and VizC's `std/text.vc` doesn't have, of `StringUtils` |
 | `engine/core/files.vc` | `FileManager`, and the flat folder and raw file systems |
 | `engine/core/compress.vc` | `MemBlock`'s `CompressTo` and `DecompressTo`; a block itself is an `array<u8>` |
 | `engine/core/serializer.vc` | `Serializer_BinaryWriteGrow` and `Serializer_BinaryRead` |
@@ -120,7 +121,7 @@ if (gFrames.Begin()) { gRenderScenes.Draw(); gFrames.End(); };
 * A pass can have one `colorAttachment`.
 * A task's handle is its own. In Vahl every pass counted from 1, so removing a task could take one from another pass instead.
 * Each pass is timed by `gGpuTimers`, under its name.
-* `View` is plain fields: `camera.fov`, and `camera.camera = LookAt(...)`. A pass without one draws in pixels, from the bottom left.
+* `View` is plain fields: `camera.fov`, and `camera.camera = mat_look_at(...)`. A pass without one draws in pixels, from the bottom left.
 * `ImmDynamicRenderer` and `DefDynamicRenderer` are one struct, `DrawList`. `gDraw` is for drawing straight away. Other lists can be
   filled on any thread, and `Draw` puts one in the pass that's being drawn, which is the order that `drawOrder` gave.
 * `UseMaterial` can come before or after `StartPrimitive`. In Vahl, a material set before starting lines drew as triangles.
@@ -162,7 +163,7 @@ gRenderThread.Stop();
 gProfiler.AddCmdLine();                                          // show.fps, show.profile, show.text and show.functions
 gProfiler.Start("white_ortho", "hack");                          // a white material and a font that draw in _systemui
 gConsole.Start("white_ortho", "hack");
-gConsole.AddCommand("give", "give=coins: coins to spend", [] (string &param) { gCoins += StringToI32(param); });
+gConsole.AddCommand("give", "give=coins: coins to spend", [] (string &param) { gCoins += param.to_i32(); });
 gRenderScenes.AddGraphicsTask("_systemui", [] () { gProfiler.Draw(gDraw, view.orthoRect); gConsole.Draw(gDraw, view.orthoRect); });
 ...
 gProfiler.Frame();                                               // first in every frame
@@ -318,11 +319,13 @@ the pixel, from where the camera starts.
 ### Coming from Vahl's strings
 
 * Splitting in two is `StringSplitAt`, and into a list is `StringSplit`. Both take the delimiter as a character: `','`.
-* `StringSplitIntoFileParts` returns a `FileParts` with all four parts.
+* Most helpers are VIZC's own string methods: `StringPart` is `s.substring(start, end)`, `StringFind` is `s.find(c)`, and there are
+  `s.trim()`, `s.replace(a, b)`, `s.to_i32()` and `s.to_f32()`. `==` compares exactly, and `s.equals_ignore_case(x)` is `StringEqual`.
+* `StringSplitIntoFileParts` is `path_split` in VizC's `std/text.vc`, which returns a `path_parts` with all four parts.
 * `StringHash64` gives an `i64`, as `hashtable` keys are, with the same bits as Vahl's.
-* `StringAddPath` joins with `/`, not `\`, and leaves a path that already ends in either alone.
+* `StringAddPath` is `path_join`, which joins with `/`, not `\`, and leaves a path that already ends in either alone.
 * `StringToLowerCase(s)` is `s.lower()`.
-* `StringToUnicode` checks the whole character, so bad or cut off UTF-8 gives its bytes; Vahl read past the end.
+* `StringToUnicode` is `utf8_to_codes`, which checks the whole character, so bad or cut off UTF-8 gives its bytes; Vahl read past the end.
 
 ### Coming from Vahl's files and serializer
 
@@ -349,8 +352,8 @@ the pixel, from where the camera starts.
 | --- | --- |
 | `dot(a, b)`, `cross(a, b)`, `length(v)`, `normalize(v)`, `min(a, b)` | `a.dot(b)`, `a.cross(b)`, `v.length()`, `v.normalized()`, `a.min(b)` |
 | `lerp(a, b, t)` | `a.lerp(b, t)`, or `a.lerp_each(b, t)` when `t` is a vector |
-| `Min`, `Max`, `Clamp`, `Abs`, `Lerp`, `InvLerp` | the type goes in the name: `MinF32`, `ClampI32`, `LerpF32` |
-| `Interp(a, b, t)` | `LerpF32(a, b, t)` |
+| `Min`, `Max`, `Clamp`, `Abs`, `Lerp`, `InvLerp` | the type goes in the name: `min_f32`, `clamp_i32`, `lerp_f32` |
+| `Interp(a, b, t)` | `lerp_f32(a, b, t)` |
 | `vec3::zero`, `mat4x4::zero` | `vec3 v;` (everything starts at 0) |
 | `mat4x4::ident` | `mat_identity()` |
 | `color`, with `r g b a` | `vec4`, with `x y z w` |
@@ -358,9 +361,9 @@ the pixel, from where the camera starts.
 
 Four things differ on purpose, because Vahl had them wrong:
 
-* `LookAt` had `x.y` where `z.y` belongs, so cameras looking up or down were skewed.
-* `Round` left a float unrounded. `RoundF32` returns the nearest `i32`.
-* `Sign` of a negative int was -2147483647. `SignI32` gives -1.
+* `LookAt` (now `mat_look_at`) had `x.y` where `z.y` belongs, so cameras looking up or down were skewed.
+* `Round` left a float unrounded. `round_to_i32` returns the nearest `i32`.
+* `Sign` of a negative int was -2147483647. `sign_i32` gives -1.
 * `RandomU32` over every possible value divided by zero.
 
 Left out because nothing uses them: `SmoothCD`, `MinMax`, `MinMaxRange`, `frustum`, `irect` and `ivolume`.

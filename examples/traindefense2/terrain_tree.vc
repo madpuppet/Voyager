@@ -32,7 +32,7 @@ struct TerrainTree
     {
         f32 high = camera.y - TerrainHeight(camera.xz());
         i32 fewer = 1;                                           // levels, from high up
-        if (high > 16.0) { fewer = ClampI32(cast<i32>(logf(high / 16.0)), 1, 6); };
+        if (high > 16.0) { fewer = clamp_i32(cast<i32>(logf(high / 16.0)), 1, 6); };
         TerrainNode world;
         world.max = { cast<f32>(kTerrainWorld), cast<f32>(kTerrainWorld) };
         world.scale = cast<f32>(kTerrainWorld) / cast<f32>(kTerrainGrid);

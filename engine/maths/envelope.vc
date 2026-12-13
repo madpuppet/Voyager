@@ -1,5 +1,5 @@
 // A curve of values over time, made of pieces (Vahl's Envelope). Reading and writing one comes with the serializer.
-import "math_utils.vc";
+import "std/math.vc";
 
 enum EnvelopeEvalFunction { Step, Linear, Bezier };
 
@@ -40,12 +40,12 @@ struct EnvelopePiece
         switch (evalFunc)
         {
             case EnvelopeEvalFunction.Step: if (t < 0.5) { return valueA; }; return valueB;
-            case EnvelopeEvalFunction.Linear: return LerpF32(valueA, valueB, t);
+            case EnvelopeEvalFunction.Linear: return lerp_f32(valueA, valueB, t);
         };
-        f32 v1 = LerpF32(valueA, controlA, t);
-        f32 v2 = LerpF32(controlA, controlB, t);
-        f32 v3 = LerpF32(controlB, valueB, t);
-        return LerpF32(LerpF32(v1, v2, t), LerpF32(v2, v3, t), t);
+        f32 v1 = lerp_f32(valueA, controlA, t);
+        f32 v2 = lerp_f32(controlA, controlB, t);
+        f32 v3 = lerp_f32(controlB, valueB, t);
+        return lerp_f32(lerp_f32(v1, v2, t), lerp_f32(v2, v3, t), t);
     };
 };
 

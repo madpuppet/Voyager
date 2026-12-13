@@ -10,8 +10,8 @@ Screenshot gShot;
 // The window's pixels are sRGB, and shaders' colours are linear.
 i32 srgb(f32 v)
 {
-    if (v <= 0.0031308) { return RoundF32(v * 12.92 * 255.0); };
-    return RoundF32((1.055 * powf(v, 1.0 / 2.4) - 0.055) * 255.0);
+    if (v <= 0.0031308) { return round_to_i32(v * 12.92 * 255.0); };
+    return round_to_i32((1.055 * powf(v, 1.0 / 2.4) - 0.055) * 255.0);
 };
 
 // Whether a pixel, counted from the bottom left as Quads does, is about this linear colour.
@@ -19,7 +19,7 @@ bool at(i32 x, i32 y, f32 r, f32 g, f32 b)
 {
     i32 start = ((gShot.height - 1 - y) * gShot.width + x) * 4;
     array<f32, 3> wanted = { r, g, b };
-    iterate<i, w> wanted { if (AbsI32(cast<i32>(gShot.pixels[start + i]) - srgb(w)) > 3) { return false; }; };
+    iterate<i, w> wanted { if (abs_i32(cast<i32>(gShot.pixels[start + i]) - srgb(w)) > 3) { return false; }; };
     return true;
 };
 void checkAt(string &what, i32 x, i32 y, f32 r, f32 g, f32 b)
@@ -160,7 +160,7 @@ void testTargets(Quads &quads)
     check("lines", top && at(310, 260, 0.2, 0.2, 0.2) && !at(340, 250, 1.0, 1.0, 0.0));
 
     array<GpuTime> &times := gGpuTimers.times;
-    check("timers", times.size() == 2 && StringSame(times[0].name, "all") && StringSame(times[1].name, "target"));
+    check("timers", times.size() == 2 && times[0].name == "all" && times[1].name == "target");
     if (times.size() == 2) { check("times", times[0].depth == 0 && times[1].depth == 1 && times[1].ms > 0.0 && times[0].ms >= times[1].ms && times[0].ms < 1000.0); };
     color.Destroy();
     depth.Destroy();

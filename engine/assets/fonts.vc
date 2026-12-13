@@ -40,7 +40,8 @@ struct Font : Asset
     {
         f32 width = 0.0;
         if (!info.IsLoaded()) { return width; };
-        array<u32> codes = StringToUnicode(text);
+        array<u32> codes;
+        utf8_to_codes(text, codes);
         iterate<i, code> codes { i32 at = FindChar(code); if (at >= 0) { width += cast<f32>(chars[at].advance); }; };
         return width * size / cast<f32>(about.fontSize);
     };
@@ -67,7 +68,8 @@ struct Font : Asset
         };
         f32 x = 0.0;
         f32 top = -10000.0;
-        array<u32> codes = StringToUnicode(text);
+        array<u32> codes;
+        utf8_to_codes(text, codes);
         iterate<i, code> codes
         {
             TextBox box;
@@ -80,7 +82,7 @@ struct Font : Asset
             box.y1 = cast<f32>(c.offset.y) * scale;
             box.y2 = cast<f32>(c.offset.y + c.size.y) * scale;
             x += cast<f32>(c.advance);
-            top = MaxF32(top, box.y2);
+            top = max_f32(top, box.y2);
             boxes.append(box);
         };
         if (boxes.size() == 0) { return boxes; };

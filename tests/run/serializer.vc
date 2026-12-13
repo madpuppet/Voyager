@@ -1,6 +1,6 @@
 // Reading, which has to give back what was written, and cope with data that's cut off or damaged. Nothing may leak.
 import "core/serializer.vc";
-import "maths/vmath.vc";
+import "std/matrix.vc";
 
 i32 gFailed;
 void check(string &what, bool ok) { if (!ok) { print("FAILED: {}\n", what); gFailed += 1; }; };

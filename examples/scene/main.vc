@@ -51,10 +51,10 @@ void Start()
     gScene.tonemap := GetMaterial("tonemap");
     gScene.white := GetMaterial("white");
     gScene.font := GetFont("vahl_font");
-    gScene.camera.fov = DegToRad(70.0);
+    gScene.camera.fov = deg_to_rad(70.0);
     gScene.camera.nearPlane = 0.05;
     gScene.camera.farPlane = 100.0;
-    gScene.particleView.fov = DegToRad(130.0);
+    gScene.particleView.fov = deg_to_rad(130.0);
     gScene.particleView.nearPlane = 1.0;
 
     gRenderScenes.SetView("particles_to_texture", gScene.particleView);
@@ -72,7 +72,7 @@ void Start()
 void DrawRoom()
 {
     UBO_Model place;
-    f32 size = 1.6 / MaxF32(gScene.room.bounds.size.length(), 0.001);
+    f32 size = 1.6 / max_f32(gScene.room.bounds.size.length(), 0.001);
     place.model = mat_euler(-1.5707963, 0.0, 0.0) * mat_scale({ size, size, size });         // it was made with z up
     pointer p := place;
     gBindings.SetUniforms(UniformSlot.Model, p);
@@ -102,7 +102,7 @@ void FillUI()                          // on the main thread, for the ui pass to
 
 void MoveBees(f32 step)
 {
-    while (gScene.bees.size() > MaxI32(gBeeCount, 0)) { gScene.bees.remove(gScene.bees.size() - 1); };
+    while (gScene.bees.size() > max_i32(gBeeCount, 0)) { gScene.bees.remove(gScene.bees.size() - 1); };
     while (gScene.bees.size() < gBeeCount) { gScene.bees.append({ RandomVec(1.0), RandomVec(0.2) }); };
     DrawList &list := gScene.beeLists.Fill();
     list.UseMaterial(gScene.beeMaterial);
@@ -152,8 +152,8 @@ void MoveCamera()
 {
     if ((gWindow.buttons & MouseButton.Left) == MouseButton.None) { gScene.turn.x += gScene.frameTime * 0.15; };
     vec3 eye = { sinf(gScene.turn.x) * cosf(gScene.turn.y), sinf(gScene.turn.y), cosf(gScene.turn.x) * cosf(gScene.turn.y) };
-    gScene.camera.camera = LookAt(eye * 1.7, { 0.0, 0.1, 0.0 }, { 0.0, 1.0, 0.0 });
-    f32 aspect = cast<f32>(gWindow.PixelWidth()) / cast<f32>(MaxI32(gWindow.PixelHeight(), 1));
+    gScene.camera.camera = mat_look_at(eye * 1.7, { 0.0, 0.1, 0.0 }, { 0.0, 1.0, 0.0 });
+    f32 aspect = cast<f32>(gWindow.PixelWidth()) / cast<f32>(max_i32(gWindow.PixelHeight(), 1));
     gScene.camera.orthoRect = { 0.0, 0.0, 1080.0 * aspect, 1080.0 };                        // the UI is always 1080 high
 };
 
@@ -189,13 +189,13 @@ i32 main(array<string> &args)
     while (!gWindow.PollEvents())
     {
         gProfiler.Frame();
-        gScene.frameTime = ClampF32(cast<f32>(SecondsSince(last)), 0.0001, 0.1);
+        gScene.frameTime = clamp_f32(cast<f32>(SecondsSince(last)), 0.0001, 0.1);
         last = timer_now();
         gScene.time += gScene.frameTime;
         if ((gWindow.buttons & MouseButton.Left) != MouseButton.None)
         {
             gScene.turn.x += (gWindow.mouse.x - mouse.x) * 0.005;
-            gScene.turn.y = ClampF32(gScene.turn.y - (gWindow.mouse.y - mouse.y) * 0.005, -1.4, 1.4);
+            gScene.turn.y = clamp_f32(gScene.turn.y - (gWindow.mouse.y - mouse.y) * 0.005, -1.4, 1.4);
         };
         mouse = gWindow.mouse;
         if (SecondsSince(checked) >= 1.0) { gAssets.Refresh(); checked = timer_now(); };

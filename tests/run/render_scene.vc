@@ -6,7 +6,7 @@ import "render/render_scene.vc";
 
 i32 gFailed;
 void check(string &what, bool ok) { if (!ok) { print("FAILED: {}\n", what); gFailed += 1; }; };
-void Near(string &what, f32 got, f32 wanted) { check(string.format("{}: got {:.3f}, not {:.3f}", what, got, wanted), AbsF32(got - wanted) < 0.001); };
+void Near(string &what, f32 got, f32 wanted) { check(string.format("{}: got {:.3f}, not {:.3f}", what, got, wanted), abs_f32(got - wanted) < 0.001); };
 
 struct UBO_Flat { vec4 color; texidx4 tex; smpidx4 smp; };
 
@@ -31,7 +31,7 @@ void Seen(string &what, i32 x, i32 y, i32 r, i32 g, i32 b)       // from the bot
 {
     rawptr pixel := gShot.pixels[((gShot.height - 1 - y) * gShot.width + x) * 4];
     array<u8, 4> &got := pixel;
-    bool same = AbsI32(cast<i32>(got[0]) - r) <= 2 && AbsI32(cast<i32>(got[1]) - g) <= 2 && AbsI32(cast<i32>(got[2]) - b) <= 2;
+    bool same = abs_i32(cast<i32>(got[0]) - r) <= 2 && abs_i32(cast<i32>(got[1]) - g) <= 2 && abs_i32(cast<i32>(got[2]) - b) <= 2;
     check(string.format("{} at {} {}: got {} {} {}, not {} {} {}", what, x, y, got[0], got[1], got[2], r, g, b), same);
 };
 
@@ -103,7 +103,7 @@ void testView()
     at.z = 20.0;
     vec4 far = at * u.view * u.proj;
     Near("far", far.z / far.w, 1.0);
-    view.camera = LookAt({ 0.0, 5.0, 0.0 }, { 10.0, 5.0, 0.0 }, { 0.0, 1.0, 0.0 });
+    view.camera = mat_look_at({ 0.0, 5.0, 0.0 }, { 10.0, 5.0, 0.0 }, { 0.0, 1.0, 0.0 });
     u = view.Uniforms(2.0);
     vec4 ahead = { 10.0, 5.0, 0.0, 1.0 };
     vec4 seen = ahead * u.view;
@@ -155,7 +155,7 @@ void testPasses()
     Seen("nothing", 30, 30, 0, 0, 0);
 
     gView.fov = 1.5707963;                                       // at z 1, it sees -1 to 1
-    gView.camera = LookAt({ 0.0, 0.0, -1.0 }, { 0.0, 0.0, 0.0 }, { 0.0, 1.0, 0.0 });
+    gView.camera = mat_look_at({ 0.0, 0.0, -1.0 }, { 0.0, 0.0, 0.0 }, { 0.0, 1.0, 0.0 });
     check("views", gRenderScenes.SetView("main", gView) && gRenderScenes.SetView("more", gView) && gRenderScenes.SetView("corner", gView));
     check("no view", !gRenderScenes.SetView("none", gView));
     gRenderScenes.AddGraphicsTask("small", [] () { gDraw.UseMaterial(gFlat); gDraw.AddQuad({ 0.0, 0.0, 8.0, 4.0 }, 0.0, 0xFFFFFFFF); });
@@ -201,11 +201,11 @@ void testTasks()
     i32 d = gRenderScenes.AddGraphicsTask("cleared", [] () { Note("d"); });
     check("no pass", gRenderScenes.AddGraphicsTask("none", [] () { }) == -1);
     Frame();
-    check("order " + gOrder, StringSame(gOrder, "cadb"));
+    check("order " + gOrder, gOrder == "cadb");
     gOrder = "";
     check("disable", gRenderScenes.SetTaskEnabled(a, false) && gRenderScenes.RemoveTask(c) && !gRenderScenes.RemoveTask(c));
     Frame();
-    check("order " + gOrder, StringSame(gOrder, "db"));
+    check("order " + gOrder, gOrder == "db");
     gOrder = "";
     gRenderScenes.SetTaskEnabled(a, true);
     gRenderScenes.AddGraphicsTask("cleared", [a, b, d] ()        // while they're running
@@ -217,10 +217,10 @@ void testTasks()
         gRenderScenes.SetActiveScene("nothing");
     });
     Frame();
-    check("order " + gOrder, StringSame(gOrder, "adef"));
+    check("order " + gOrder, gOrder == "adef");
     gOrder = "";
     Frame();
-    check("order " + gOrder, StringSame(gOrder, "f"));
+    check("order " + gOrder, gOrder == "f");
     gOrder.free();
 };
 
