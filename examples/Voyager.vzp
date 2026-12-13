@@ -41,7 +41,7 @@ target program
 // TrainDefense2, the game itself.
 target release : program { sources = "traindefense2\main.vc"; output = "..\build\examples\traindefense2.exe"; };
 target debug   : release { flags = --debug; output = "..\build\examples\traindefense2_debug.exe"; };
-target inspect : release { flags = --inspect, --profile, --heatmap; output = "..\build\examples\traindefense2_inspect.exe"; };
+target inspect : release { flags = --profile; output = "..\build\examples\traindefense2_inspect.exe"; };
 target run_release : release { flags = --run; };
 target run_debug   : debug   { flags = --run; };
 target run_inspect : inspect { flags = --run; };    // then run_inspector of $(VIZC)\examples\examples.vzp, in another console

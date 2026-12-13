@@ -18,7 +18,7 @@ vizcomp examples\Voyager.vzp run_triangle -- vsync=0    # arguments after -- go 
 vizcomp examples\Voyager.vzp --targets                  # what else there is
 ```
 
-To watch TrainDefense2 in VizC's live inspector, build it with `--inspect` and start the inspector in another console:
+To watch TrainDefense2 in VizC's live inspector, build it with `--profile` and start the inspector in another console:
 
 ```
 vizcomp examples\Voyager.vzp run_inspect
