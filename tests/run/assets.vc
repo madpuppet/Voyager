@@ -259,16 +259,50 @@ void testMeshes()
     check("bad face", !ReadObj(name, "v 0 0 0\nf 1 1 x\n", bad));
     check("no faces", !ReadObj(name, "v 0 0 0\n", bad));
 
+    // .fbx files from tests/assets/make_fbx.py: a 1 metre square in a Z-up file, doubled and lifted 1 by its Model, so 2 by 2
+    // at a height of 1 here, facing up, with its triangles clockwise seen from above.
+    array<string> fbxNames = { "square.fbx", "square_wide.fbx" };
+    iterate<i, fbxName> fbxNames
+    {
+        array<u8> block;
+        check("load " + fbxName, gFileManager.LoadFile("pictures:" + fbxName, block));
+        ObjModel square;
+        name = "pictures:" + fbxName;
+        check(fbxName, ReadFbx(name, block, square) && square.vertices.size() == 4 && square.indices.size() == 6);
+        vec3 low = square.vertices[0].pos;
+        vec3 high = low;
+        iterate<n, sv&> square.vertices { low = low.min(sv.pos); high = high.max(sv.pos); };
+        vec3 a = square.vertices[cast<i32>(square.indices[0])].pos;
+        vec3 turn = (square.vertices[cast<i32>(square.indices[1])].pos - a).cross(square.vertices[cast<i32>(square.indices[2])].pos - a);
+        Vertex_p3f_t2f_c4b &first := square.vertices[0];
+        print("{}: {:.1f} {:.1f} {:.1f} to {:.1f} {:.1f} {:.1f}, turn {:.1f}, uv {} {}, {:x}, {}\n", fbxName, low.x, low.y, low.z, high.x, high.y, high.z,
+              turn.y, first.texCoord.x, first.texCoord.y, first.color, square.material);
+        block.set_size(block.size() / 2);
+        ObjModel cut;
+        check(fbxName + " cut short", !ReadFbx(name, block, cut));
+    };
+    array<u8> notFbx = { 'K', 'a', 'y' };
+    ObjModel none;
+    name = "short.fbx";
+    check("not fbx", !ReadFbx(name, notFbx, none));
+
     Put("mesh.shader", gMeshShader);
     Put("solid.material", "renderpass: window\n\tshader: mesh\n\tubo: UBO_Test\n\t\tcolor: 1, 1, 0, 1\n");
     Put("blue.material", "renderpass: window\n\tshader: mesh\n\tubo: UBO_Test\n\t\tcolor: 0, 0, 1, 1\n");
     Put("square.obj", "mtllib solid.mtl\nv -5 -5 0\nv 5 -5 0\nv 5 5 0\nv -5 5 0\nf 1 2 3 4\n");
     Put("plain.obj", "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
+    array<u8> fbx;
+    gFileManager.LoadFile("pictures:square.fbx", fbx);
+    check("write fbxsquare.fbx", gFileManager.SaveFile("src:fbxsquare.fbx", fbx));
+    Put("fbxsquare.material", "renderpass: window\n\tshader: mesh\n\tubo: UBO_Test\n\t\tcolor: 1, 1, 0, 1\n");
     StaticMesh &square := GetMesh("square");
     StaticMesh &plain := GetMesh("plain");
+    StaticMesh &fbxSquare := GetMesh("fbxsquare");
     Material &blue := GetMaterial("blue");
     gAssets.Wait();
     check("square", square.IsLoaded() && square.material.IsLoaded() && square.geometry.indexCount == 6 && !plain.IsLoaded());
+    check("fbx square", fbxSquare.IsLoaded() && fbxSquare.material.IsLoaded() && fbxSquare.geometry.indexCount == 6);
+    gAssets.Release(fbxSquare);
     print("square: {} {} to {} {}\n", square.bounds.min.x, square.bounds.min.y, square.bounds.size.x, square.bounds.size.y);
     array<Vertex_p3f_t2f_c4b> vertices = { { { 0.0, 0.0, 0.0 } }, { { 1.0, 0.0, 0.0 } }, { { 0.0, 1.0, 0.0 } } };
     array<u32> indices = { 0, 1, 2 };

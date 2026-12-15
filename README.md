@@ -85,7 +85,7 @@ pixels, so they need a graphics card with Vulkan 1.3.
 | `engine/assets/textures.vc`, `image.vc` | `Texture` |
 | `engine/assets/shaders.vc` | `Shader` |
 | `engine/assets/materials.vc` | `Material` |
-| `engine/assets/meshes.vc`, `obj.vc` | `StaticMesh` |
+| `engine/assets/meshes.vc`, `obj.vc`, `fbx.vc` | `StaticMesh` |
 | `engine/assets/fonts.vc` | `BitmapFont` |
 | `engine/assets/ui.vc` | `UI`, `UINode`, `UIAnimation` and `UIFactory` |
 | `engine/assets/sounds.vc`, `shad_files.vc` | `Sound`, `ShadBin` |
@@ -292,6 +292,8 @@ gAssets.Release(room);
   shader are `flat`, as GLSL insists.
 * `SetUniform_vec4("blendColor", v)` is now `UBO_Material &u := material.Uniforms(pass); if (u.valid) { u.blendColor = v; };`.
 * A mistake in a material (a name the struct doesn't have, a sampler without six letters) is an error. Vahl carried on.
+* Meshes can also come from binary `.fbx` files (`fbx.vc`), which Vahl never read: placed by their Models' transforms, in
+  metres with +y up, and drawn with the material named after the `.fbx` file. A `.obj` beside one wins.
 * Textures have mips. A `.tex` file beside the picture, which Vahl never read, can turn them off (`mips: false`) or set its
   format (`format: R8G8B8A8_UNORM`, for normals).
 * A shader has one set of pipelines, which its materials share.

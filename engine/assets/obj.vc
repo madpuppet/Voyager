@@ -24,6 +24,8 @@ struct ObjReader
     array<vec3> normals;
     array<ObjCorner> face;
     hashtable<u32> known;              // vertices already in the model, by VertexKey
+    f32 scale = 0.1;                   // what positions are multiplied by: a tenth, as Vahl does (fbx.vc has its own)
+    bool flip;                         // turn each triangle the other way round
 
     u8 Peek() { if (at < text.size()) { return text[at]; }; return '\n'; };
     void SkipSpaces() { while (Peek() == ' ' || Peek() == '\t' || Peek() == '\r') { at += 1; }; };
@@ -82,9 +84,9 @@ struct ObjReader
             at += 1;
         };
         if (Peek() == 'e' || Peek() == 'E') { at += 1; places += Whole(); };
-        f64 scale = 1.0;
-        countup<i> 1..min_i32(abs_i32(places), 400) { scale *= 10.0; };
-        if (places < 0) { value /= scale; } else { value *= scale; };
+        f64 power = 1.0;
+        countup<i> 1..min_i32(abs_i32(places), 400) { power *= 10.0; };
+        if (places < 0) { value /= power; } else { value *= power; };
         if (minus) { value = -value; };
         return cast<f32>(value);
     };
@@ -125,15 +127,25 @@ struct ObjReader
             face.append(corner);
             SkipSpaces();
         };
+        AddFace();
+        return true;
+    };
+
+    // Cuts `face` into triangles and adds them. fbx.vc uses this too, with its own positions, texCoords and normals.
+    void AddFace()
+    {
         i32 size = face.size();
         if (size == 4) { Quad(); }
         elif (size > 4) { Polygon(); }
         elif (size == 3) { Triangle(0, 1, 2); };                  // fewer is nothing to draw
-        return true;
     };
 
     vec3 Corner(i32 i) { return positions[face[i].position]; };
-    void Triangle(i32 a, i32 b, i32 c) { AddCorner(face[a]); AddCorner(face[b]); AddCorner(face[c]); };
+    void Triangle(i32 a, i32 b, i32 c)
+    {
+        AddCorner(face[a]);
+        if (flip) { AddCorner(face[c]); AddCorner(face[b]); } else { AddCorner(face[b]); AddCorner(face[c]); };
+    };
 
     void Quad()                        // cut along the shorter way across
     {
@@ -183,7 +195,7 @@ struct ObjReader
     void AddCorner(ObjCorner &corner)
     {
         Vertex_p3f_t2f_c4b v;
-        v.pos = positions[corner.position] * 0.1;
+        v.pos = positions[corner.position] * scale;
         if (corner.texCoord >= 0) { vec2 t = texCoords[corner.texCoord]; v.texCoord = { t.x, 1.0 - t.y }; }
         else { v.texCoord = { v.pos.x, v.pos.z }; };
         if (corner.normal >= 0)

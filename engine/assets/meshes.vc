@@ -1,6 +1,8 @@
-// Models that don't bend, from .obj files (Vahl's StaticMesh). The material is the one named after the .obj's .mtl file.
+// Models that don't bend, from .obj files (Vahl's StaticMesh) or binary .fbx files (fbx.vc). An .obj's material is the one
+// named after its .mtl file, and an .fbx's the one named after the .fbx itself. If both are there, the .obj is used.
 import "assets.vc";
 import "obj.vc";
+import "fbx.vc";
 import "gfx/frames.vc";
 import "gfx/geometry.vc";
 
@@ -53,6 +55,12 @@ struct StaticMesh : Asset
     bool Build(array<SourceFile> &files)
     {
         string path = files[0].path;
+        if (path.lower().ends_with(".fbx"))
+        {
+            if (!ReadFbx(path, files[0].data, model)) { return false; };
+            materialName = model.material;
+            return true;
+        };
         string &text := files[0].data;
         if (!ReadObj(path, text, model)) { return false; };
         materialName = model.material;
@@ -137,7 +145,7 @@ AssetKind MeshKind()
     kind.name = "StaticMesh";
     kind.ext = ".vamdl";
     kind.version = 1;
-    kind.sources = { ".obj" };
+    kind.sources = { ".obj,.fbx" };
     kind.make = [] () { StaticMesh &m := new StaticMesh; Asset a := m; return a; };
     return kind;
 };

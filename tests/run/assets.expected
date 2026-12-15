@@ -37,6 +37,11 @@ numbers: -1.5 0.25 0.01, 0.25 0.25, ffff7f7f, Solid
 ERROR: bad.obj:3: this face isn't right
 ERROR: bad.obj:2: this face isn't right
 ERROR: bad.obj has no faces
+square.fbx: 0.0 1.0 0.0 to 2.0 1.0 2.0, turn 4.0, uv 0.0 1.0, ffff7f7f, square
+ERROR: pictures:square.fbx has a node in the wrong place
+square_wide.fbx: 0.0 1.0 0.0 to 2.0 1.0 2.0, turn 4.0, uv 0.0 1.0, ffff7f7f, square_wide
+ERROR: pictures:square_wide.fbx has a node in the wrong place
+ERROR: short.fbx isn't an .fbx file
 ERROR: src:plain.obj has no mtllib line, which says what its material is called
 square: -0.5 -0.5 to 1.0 1.0
 ERROR: there's already a StaticMesh called made
@@ -45,7 +50,7 @@ at 16 47: 255 255 0
 at 48 47: 0 0 255
 at 5 25: 0 0 255
 at 50 10: 0 0 0
-ERROR: there's no StaticMesh called square: it needs a .obj file
+ERROR: there's no StaticMesh called square: it needs a .obj,.fbx file
 ERROR: there's no Shader called later: it needs a .shader file
 ERROR: can't draw with the material late, as its shader later didn't load
 ERROR: there's no Texture called late: it needs a .png,.tga,.jpg file
