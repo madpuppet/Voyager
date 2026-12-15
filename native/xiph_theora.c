@@ -1,0 +1,12 @@
+/* libtheora 1.2.0's decoder (BSD, xiph/theora/COPYING), in plain C without its assembly, as one file: see xiph_ogg.c. */
+#include "xiph/theora/bitpack.c"
+#include "xiph/theora/decinfo.c"
+#include "xiph/theora/decode.c"
+#include "xiph/theora/dequant.c"
+#include "xiph/theora/fragment.c"
+#include "xiph/theora/huffdec.c"
+#include "xiph/theora/idct.c"
+#include "xiph/theora/info.c"
+#include "xiph/theora/internal.c"
+#include "xiph/theora/quant.c"
+#include "xiph/theora/state.c"

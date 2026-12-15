@@ -1,0 +1,6 @@
+ERROR: build/test_movie/src/text.ogv isn't an Ogg file with Theora or Vorbis in it
+ERROR: there's no mixer called nobody
+ERROR: there's no movie called src:nothing.ogv
+ERROR: build/test_movie/src/text.ogv isn't an Ogg file with Theora or Vorbis in it
+ERROR: there's no mixer called nobody
+0 validation problems, 0 failed, 0 leaked

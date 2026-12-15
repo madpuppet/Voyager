@@ -1,0 +1,267 @@
+// Movies: decoding tests/assets/movie.ogv (half a second of red and half of blue, 64 by 48 at 10 frames a second, with a 1000 Hz
+// tone in stereo at 48000 Hz), sound streams in the mixer, and playing the movie in a hidden window, where the picture has to
+// follow the sound's clock. The errors it prints are the ones it expects.
+import "assets/assets.vc";
+import "media/movie.vc";
+import "render/render_scene.vc";
+
+i32 gFailed;
+void check(string &what, bool ok) { if (!ok) { print("FAILED: {}\n", what); gFailed += 1; }; };
+void Near(string &what, f32 got, f32 wanted, f32 within)
+{
+    check(string.format("{}: got {:.4f}, not {:.4f}", what, got, wanted), abs_f32(got - wanted) <= within);
+};
+void Put(string &name, string &text) { check("write " + name, gFileManager.SaveFile("src:" + name, text)); };
+
+// The middle of each plane, which should be the colour's YCbCr in limited range, give or take what the codec loses.
+void Colour(string &what, MovieFrame &frame, MovieInfo &info, i32 y, i32 cb, i32 cr)
+{
+    i32 gotY = cast<i32>(frame.y[info.height / 2 * info.width + info.width / 2]);
+    i32 at = info.chromaHeight / 2 * info.chromaWidth + info.chromaWidth / 2;
+    i32 gotCb = cast<i32>(frame.cb[at]);
+    i32 gotCr = cast<i32>(frame.cr[at]);
+    check(string.format("{}: got {} {} {}, not {} {} {}", what, gotY, gotCb, gotCr, y, cb, cr),
+        abs_i32(gotY - y) <= 3 && abs_i32(gotCb - cb) <= 3 && abs_i32(gotCr - cr) <= 3);
+};
+
+void testDecoder()
+{
+    FileHandle file;
+    check("open", gFileManager.OpenFile("movies:movie.ogv", false, file));
+    TheoraDecoder theora;
+    MovieDecoder decoder := theora;
+    MovieInfo info;
+    check("headers", decoder.Open(file, info));
+    check(string.format("info: {} {}x{}, {}x{}, {} fps, {} {} channels at {}", info.video, info.width, info.height, info.chromaWidth,
+        info.chromaHeight, info.framesPerSecond, info.sound, info.channels, info.frequency),
+        info.video && info.width == 64 && info.height == 48 && info.chromaWidth == 32 && info.chromaHeight == 24 &&
+        info.framesPerSecond == 10.0 && info.sound && info.channels == 2 && info.frequency == 48000);
+
+    // Pictures and sound are asked for in turns, as the player does, so each waits in its stream while the other is read.
+    MovieFrame frame;
+    i32 frames = 0;
+    array<f32> samples;
+    i32 moments = 0;
+    f32 loudest = 0.0;
+    i32 crossings = 0;
+    f32 last = 0.0;
+    bool pictures = true;
+    bool sound = true;
+    while (pictures || sound)
+    {
+        if (pictures && decoder.NextFrame(frame))
+        {
+            Near(string.format("frame {} time", frames), cast<f32>(frame.time), cast<f32>(frames) * 0.1, 0.0001);
+            if (frames == 0) { Colour("red", frame, info, 81, 90, 240); };
+            if (frames == 9) { Colour("blue", frame, info, 41, 240, 110); };
+            frames += 1;
+        }
+        else { pictures = false; };
+        i32 got = decoder.NextSound(samples, 1000);
+        if (got == 0) { sound = false; };
+        check("sound size", samples.size() == got * 2 || got == 0);
+        countup<i> 0..got - 1
+        {
+            f32 left = samples[i * 2];
+            check("both sides", left == samples[i * 2 + 1]);
+            loudest = max_f32(loudest, abs_f32(left));
+            if ((left >= 0.0) != (last >= 0.0)) { crossings += 1; };
+            last = left;
+        };
+        moments += got;
+    };
+    check(string.format("{} frames", frames), frames == 10);
+    check(string.format("{} moments of sound", moments), abs_i32(moments - 48000) <= 1024);
+    Near("loudness", loudest, 0.088, 0.01);                      // ffmpeg's sine is an eighth of full, and 0.707 of that in stereo
+    check(string.format("{} crossings", crossings), abs_i32(crossings - 2000) <= 20);
+    check("no more", !decoder.NextFrame(frame) && decoder.NextSound(samples, 1000) == 0);
+    decoder.Free();
+    gFileManager.CloseFile(file);
+
+    Put("text.ogv", "this isn't a movie at all, so it can't be decoded");
+    check("open text", gFileManager.OpenFile("src:text.ogv", false, file));
+    TheoraDecoder wrong;
+    check("not a movie", !wrong.Open(file, info));
+    wrong.Free();
+    gFileManager.CloseFile(file);
+};
+
+void Left(string &what, i32 i, f32 wanted) { Near(string.format("{}, left {}", what, i), gSounds.out[i * 2], wanted, 0.0005); };
+void Right(string &what, i32 i, f32 wanted) { Near(string.format("{}, right {}", what, i), gSounds.out[i * 2 + 1], wanted, 0.0005); };
+
+void testStream()
+{
+    Put("stream_sounds.shad", "mixer: music\n\tvolume: 0.5\n");
+    check("load", gSounds.Load("stream_sounds"));
+    SoundStream &stream := new SoundStream;
+    stream.Start(1, 24000, 0.1);                                 // mono at half the mixer's rate, so each moment is two
+    check("space", stream.Space() == 2400);
+    array<f32> ramp;
+    countup<i> 0..149 { ramp.append(cast<f32>(i) * 0.01); };
+    array<f32> first = ramp;
+    first.set_size(100);
+    check("put", stream.Put(first, 100) == 100 && stream.Space() == 2300);
+    SoundSettings settings;
+    i32 handle = gSounds.PlayStream(stream, "music", settings);
+    check("handle", handle != 0 && gSounds.IsPlaying(handle));
+
+    gSounds.Mix();                                               // in between moments it's the line between them
+    Left("first", 0, 0.0);
+    Left("first", 3, 0.015 * 0.5);
+    Right("first", 3, 0.015 * 0.5);
+    Left("first", 197, 0.985 * 0.5);
+    Left("runs out", 198, 0.0);                                  // the 100th moment needs the 101st, which isn't there yet
+    Left("runs out", 1023, 0.0);
+    check(string.format("taken {}", stream.taken), stream.taken == 99 && stream.count == 1);
+    Near("played", cast<f32>(stream.Played()), 99.0 / 24000.0, 0.00001);
+    check("not finished", !stream.Finished() && gSounds.playing.size() == 1);
+
+    array<f32> rest;
+    countup<i> 100..149 { rest.append(ramp[i]); };
+    stream.Put(rest, 50);
+    stream.End();
+    gSounds.Mix();
+    Left("rest", 0, 0.99 * 0.5);
+    Left("rest", 99, 1.485 * 0.5);
+    Left("rest", 100, 0.0);
+    check(string.format("all taken {}", stream.taken), stream.taken == 150 && stream.Finished() && gSounds.playing.size() == 0);
+    gSounds.ForgetStream(handle);                                // it's gone already: nothing happens
+
+    stream.Start(2, 48000, 0.1);
+    array<f32> sides = { 0.25, -0.5, 0.25, -0.5, 0.25, -0.5 };
+    stream.Put(sides, 3);
+    handle = gSounds.PlayStream(stream, "music", settings);
+    gSounds.Mix();
+    Left("stereo", 1, 0.125);
+    Right("stereo", 1, -0.25);
+    gSounds.ForgetStream(handle);
+    check("forgotten", gSounds.playing.size() == 0 && !gSounds.IsPlaying(handle));
+    check("no mixer", gSounds.PlayStream(stream, "nobody", settings) == 0);
+    stream.Free();
+    delete stream;
+    gSounds.Unload();
+};
+
+// ------------------------------------------------------------------ playing, in a window
+
+Movie &gMovie;
+Material &gYuv;
+Screenshot gShot;
+
+string gMovieShader = "UBO_Material Material;\nVS_IN Vertex_p3f_t2f_c4b\nVS_TO_FS vec4 fragColor\nVS_TO_FS vec2 fragTexCoord\nFS_OUT vec4 outColor\nVERTEX_SHADER_CODE\nvoid main() { gl_Position = View.ortho * Model.model * vec4(pos, 1.0); fragColor = color; fragTexCoord = texCoord; }\nFRAGMENT_SHADER_CODE\nfloat Plane(int i) { return texture(sampler2D(globalTextures2d[Material.tex[i].x], globalSamplers[Material.smp[0].x]), fragTexCoord).r; }\nvoid main()\n{\n    float y = (Plane(0) - 16.0 / 255.0) * (255.0 / 219.0);\n    float cb = (Plane(1) - 128.0 / 255.0) * (255.0 / 224.0);\n    float cr = (Plane(2) - 128.0 / 255.0) * (255.0 / 224.0);\n    vec3 rgb = clamp(vec3(y + 1.402 * cr, y - 0.344136 * cb - 0.714136 * cr, y + 1.772 * cb), 0.0, 1.0);\n    outColor = vec4(pow(rgb, vec3(2.2)), 1.0) * fragColor;\n}\n";
+
+void Frame()
+{
+    if (!gFrames.Begin()) { check("begin", false); return; };
+    gRenderScenes.Draw();
+    check("capture", gFrames.EndAndCapture(gShot));
+};
+bool Seen(i32 x, i32 y, i32 r, i32 g, i32 b)                     // from the bottom left
+{
+    rawptr pixel := gShot.pixels[((gShot.height - 1 - y) * gShot.width + x) * 4];
+    array<u8, 4> &got := pixel;
+    return abs_i32(cast<i32>(got[0]) - r) <= 12 && abs_i32(cast<i32>(got[1]) - g) <= 12 && abs_i32(cast<i32>(got[2]) - b) <= 12;
+};
+
+void testPlaying()
+{
+    Put("movie.shader", gMovieShader);
+    Put("movie.material", "renderpass: ui\n\tshader: movie\n\tblend: opaque\n\tcull: none\n\tzread: false\n\tzwrite: false\n\tubo: UBO_Material\n\t\tblendColor: 1,1,1,1\n\t\tsmp: lllccn\n");
+    Put("movie_sounds.shad", "mixer: music\n");
+    check("scene", gRenderScenes.LoadText("pass: ui\n\tcolorAttachment: swapChainColor\n\t\tclear: 0 1 0 1\nscene: movie\n\tpass: ui\n", "movie"));
+    check("sounds", gSounds.Load("movie_sounds"));
+    gYuv := GetMaterial("movie");
+    gAssets.Wait();
+    check("material", gYuv.IsLoaded());
+    gSounds.Start();                                             // with no sound device, it takes sound as fast as it'd be heard
+    gMovie := new Movie;
+    gRenderScenes.AddComputeTask("ui", [] () { gMovie.Upload(); });
+    gRenderScenes.AddGraphicsTask("ui", [] () { gMovie.Draw(gDraw, gYuv, { 0.0, 0.0, 64.0, 64.0 }, 0xFFFFFFFF); });
+    check("active", gRenderScenes.SetActiveScene("movie"));
+
+    Frame();
+    check("nothing yet", Seen(32, 32, 0, 255, 0));
+    check("open", gMovie.Open("movies:movie.ogv", "music"));
+    i64 start = timer_now();
+    while (gMovie.shown < 0 && SecondsSince(start) < 2.0) { Frame(); };
+    check("red", Seen(32, 32, 255, 0, 0) && Seen(1, 9, 255, 0, 0) && Seen(62, 54, 255, 0, 0));
+    check("bars", Seen(32, 3, 0, 255, 0) && Seen(32, 60, 0, 255, 0));            // 64 by 48 in 64 by 64
+    bool blue = false;
+    bool early = false;
+    while (!gMovie.Finished() && SecondsSince(start) < 5.0)
+    {
+        Frame();
+        bool nowBlue = Seen(32, 32, 0, 0, 255);
+        if (nowBlue && !blue && gMovie.clock < 0.5) { early = true; };
+        blue = blue || nowBlue;
+    };
+    f64 took = SecondsSince(start);
+    check("finished", gMovie.Finished());
+    check("blue", blue && !early);
+    check(string.format("took {:.2f}s", took), took > 0.9 && took < 3.0);         // the sound's second, and what's queued
+    gMovie.Close();
+    check("closed", !gMovie.Playing() && gMovie.Finished() && gSounds.playing.size() == 0);
+
+    check("again", gMovie.Open("movies:movie.ogv", "music"));    // and stopped partway, as when it's skipped
+    Frame();
+    Frame();
+    gMovie.Close();
+    check("skipped", gSounds.playing.size() == 0);
+    check("no file", !gMovie.Open("src:nothing.ogv", "music"));
+    check("text", !gMovie.Open("src:text.ogv", "music"));
+    check("no mixer", !gMovie.Open("movies:movie.ogv", "nobody"));
+    check("not playing", !gMovie.Playing());
+    delete gMovie;
+    gSounds.Stop();
+    gAssets.Release(gYuv);
+    gRenderScenes.Stop();
+};
+
+void test()
+{
+    gLogFilters = { "nothing" };
+    gSettings.SetInt("windowWidth", 64);
+    gSettings.SetInt("windowHeight", 64);
+    gFileManager.MountFolder("src", "build/test_movie/src", 1);
+    gFileManager.MountFolder("data", "build/test_movie/data", 0);
+    gFileManager.MountFolder("movies", "tests/assets", 1);
+    gAssets.Start();
+    testDecoder();
+    testStream();
+    check("window", gWindow.Open("movie test", true) && gGpu.Start() && gFrames.Start());
+    testPlaying();
+    check("all gone", gAssets.assets.size() == 0);
+    gAssets.Stop();
+    gFileManager.UnmountAll();
+    gFrames.Stop();
+    gGpu.Stop();
+    gWindow.Close();
+    gShot.pixels.free();
+    gSettings.settings.free();
+    gLogFilters.free();
+    gLogger.early.free();
+};
+
+void EmptyFolder(string &folder)
+{
+    PlatformMakeFolder(folder);
+    dir d;
+    dir_open(folder, d);
+    string entry;
+    dir_entry_type type;
+    array<string> found;
+    while (dir_getnext(d, entry, type) == file_error_code.Success) { if (type == dir_entry_type.File) { found.append(folder + "/" + entry); }; };
+    dir_close(d);
+    iterate<i, path&> found { file_erase(path); };
+};
+
+i32 main()
+{
+    PlatformMakeFolder("build/test_movie");
+    EmptyFolder("build/test_movie/src");
+    EmptyFolder("build/test_movie/data");
+    i32 before = heapAllocations();
+    test();
+    print("{} validation problems, {} failed, {} leaked\n", gGpu.problems.load(), gFailed, heapAllocations() - before);
+    return gFailed;
+};

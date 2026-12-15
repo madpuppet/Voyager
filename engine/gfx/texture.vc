@@ -153,6 +153,48 @@ struct GpuTexture
         return true;
     };
 
+    // A picture whose pixels change while it's used, such as a movie's: CopyFrom fills it on the drawing thread. It starts black
+    // (zero), with no mips. It can be called from any thread.
+    bool MakeUpdatable(string &name, i32 newWidth, i32 newHeight, PixelFormat newFormat)
+    {
+        VkImageUsageFlags usage = VkImageUsageFlags.VK_IMAGE_USAGE_SAMPLED_BIT | VkImageUsageFlags.VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        if (PixelFormatFind(newFormat).depth || PixelFormatFind(newFormat).blocks)
+        {
+            Error(string.format("{} can't be {}: updatable textures are of whole pixels", name, newFormat));
+            return false;
+        };
+        if (!MakeImage(name, newWidth, newHeight, newFormat, 1, usage)) { return false; };
+        VkImage to = image;
+        VkImageAspectFlags parts = aspect;
+        bool cleared = gGpu.Once([to, parts] (VkCommandBuffer commands)
+        {
+            ImageTransition(commands, to, parts, ImageUse.Undefined, ImageUse.TransferDest);
+            VkImageSubresourceRange all = { parts, 0, 1, 0, 1 };
+            VkClearColorValue black;
+            vkCmdClearColorImage(commands, to, VkImageLayout.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, black, 1, all);
+            ImageTransition(commands, to, parts, ImageUse.TransferDest, ImageUse.ShaderRead);
+        });
+        if (!cleared) { Free(); return false; };
+        use = ImageUse.ShaderRead;
+        index = gBindings.AddTexture(view);
+        if (index < 0) { Free(); return false; };
+        return true;
+    };
+
+    // Records copying all its pixels from `from` (from the top left, with no gaps, starting `offset` bytes in), leaving it ready
+    // for shaders again. On the drawing thread, outside a pass: gFrames.commands, as in a compute task. The GPU may still be
+    // drawing an earlier frame with it, so a picture that changes every frame needs two, used in turn, and so does `from`.
+    void CopyFrom(VkCommandBuffer commands, GpuBuffer &from, u64 offset)
+    {
+        Use(commands, ImageUse.TransferDest);
+        VkBufferImageCopy region;
+        region.bufferOffset = offset;
+        region.imageSubresource = { aspect, 0, 0, 1 };
+        region.imageExtent = { cast<u32>(width), cast<u32>(height), 1 };
+        vkCmdCopyBufferToImage(commands, from.buffer, image, VkImageLayout.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, region);
+        Use(commands, ImageUse.ShaderRead);
+    };
+
     // The GPU can still be drawing with it: it goes once that's done. The frame being recorded can use it only before this.
     void Destroy()
     {

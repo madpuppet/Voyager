@@ -787,6 +787,7 @@ A game can add its own kinds of node with `AddUIKind`: `tests\run\ui.vc` has an 
 | For | Look at |
 | --- | --- |
 | Sound | The top of `engine\sound\sound_player.vc`, and `vizcomp examples\Voyager.vzp run_ui` |
+| Movies | The top of `engine\media\movie.vc`, and "Movies" in the [README](../README.md) |
 | Drawing on a thread of its own | The top of `engine\render\render_thread.vc`, and `run_scene` |
 | A console and a profiler in the game | "Coming from Vahl's console and profiler" in the [README](../README.md) |
 | Particles and other moving shapes | `MoveParticles` in `examples\scene\main.vc` |

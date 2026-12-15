@@ -19,6 +19,15 @@
 //     ... gSounds.SetPitch(train, 1.2); ... gSounds.StopSound(train);
 //     gSounds.Stop();                                           // before gAssets.Stop and gWindow.Close
 //
+// Sound that the program makes as it goes, such as a movie's, is a SoundStream that it fills from any thread:
+//
+//     SoundStream &stream := new SoundStream;
+//     stream.Start(2, 44100, 0.5);                              // channels, frequency, and how much it holds in seconds
+//     i32 handle = gSounds.PlayStream(stream, "music", settings);
+//     ... stream.Put(samples, moments); ... stream.End();         // it finishes once what's in it has been heard
+//     ... stream.Played() is the time heard so far, which can be a clock for pictures that go with it
+//     gSounds.ForgetStream(handle);                             // before deleting it: the mixer no longer touches it
+//
 // Everything from Play on can be called on any thread, and does nothing to a sound that has finished.
 import "assets/fonts.vc";
 import "assets/shad_files.vc";
@@ -53,10 +62,76 @@ struct SoundMixer
 struct SoundVariation { Sound &sound; };
 struct SoundEvent { string name; i32 mixer; vec2 volume = { 1.0, 1.0 }; vec2 pitch = { 1.0, 1.0 }; array<SoundVariation> variations; };
 
+// Sound put in as it's made, which the mixer takes out at its own frequency. The program owns it. It plays nothing while it's
+// empty, so whatever follows Played waits for it.
+struct SoundStream
+{
+    mutex access;                      // of everything below
+    i32 channels = 2;                  // 1 or 2
+    i32 frequency = 48000;
+    array<f32> ring;                   // `size` moments, each with `channels` numbers
+    i32 size;
+    i32 first;                         // in moments
+    i32 count;
+    i64 taken;                         // moments the mixer has taken since Start
+    bool ended;                        // nothing more is coming
+
+    // Empties it, for sound with this many channels and moments a second. It holds `seconds` of it.
+    void Start(i32 newChannels, i32 newFrequency, f32 seconds)
+    {
+        lock (access)
+        {
+            channels = clamp_i32(newChannels, 1, 2);
+            frequency = max_i32(newFrequency, 1);
+            size = max_i32(cast<i32>(seconds * cast<f32>(frequency)), gSoundBlock);
+            ring.set_size(size * channels);
+            first = 0;
+            count = 0;
+            taken = 0;
+            ended = false;
+        };
+    };
+
+    i32 Space() { lock (access) { return size - count; }; };                      // in moments
+
+    // Copies up to `moments` in (each with `channels` numbers), and says how many fitted.
+    i32 Put(array<f32> &samples, i32 moments)
+    {
+        lock (access)
+        {
+            i32 put = min_i32(min_i32(moments, size - count), samples.size() / channels);
+            i32 at = (first + count) % size * channels;
+            countup<i> 0..put * channels - 1
+            {
+                ring[at] = samples[i];
+                at += 1;
+                if (at == ring.size()) { at = 0; };
+            };
+            count += put;
+            return put;
+        };
+    };
+
+    void End() { lock (access) { ended = true; }; };
+    bool Finished() { lock (access) { return ended && count == 0; }; };
+
+    // Seconds of it heard so far, as near as the mixer knows: what it has taken, less what's still on the way to the speakers.
+    f64 Played()
+    {
+        i64 moments;
+        lock (access) { moments = taken; };
+        f64 waiting = cast<f64>(gSounds.queuedMoments.load()) / cast<f64>(gSoundFrequency);
+        return max_f64(cast<f64>(moments) / cast<f64>(frequency) - waiting, 0.0);
+    };
+
+    void Free() { ring.free(); };
+};
+
 struct SoundPlaying
 {
     i32 handle;
     Sound &sound;
+    SoundStream &stream;               // instead of a sound
     i32 mixer;
     f32 baseVolume;                    // what the event picked
     f32 basePitch;
@@ -87,6 +162,7 @@ struct SoundPlayer
     atomic<i32> running;
     f32 mixTime;                       // in ms, and the next too, both smoothed
     f32 queuedTime;
+    atomic<i64> queuedMoments;         // mixed, but not heard yet
 
     // Without a sound device everything works as usual, but nothing is heard.
     void Start()
@@ -176,6 +252,33 @@ struct SoundPlayer
         return 0;
     };
 
+    // Plays what's put in a stream, through a mixer of the list. Gives a handle, or 0 if there's no such mixer.
+    i32 PlayStream(SoundStream &stream, string &mixer, SoundSettings settings)
+    {
+        lock (gSoundAccess)
+        {
+            iterate<i, m&> mixers
+            {
+                if (m.name != mixer) { continue; };
+                SoundPlaying p;
+                lastHandle += 1;
+                p.handle = lastHandle;
+                p.stream := stream;
+                p.mixer = i;
+                p.baseVolume = 1.0;
+                p.basePitch = 1.0;
+                p.settings = settings;
+                playing.append(p);
+                return p.handle;
+            };
+        };
+        Error("there's no mixer called " + mixer);
+        return 0;
+    };
+
+    // Stops a stream at once, so that it can be freed. Anything with its handle does nothing after this.
+    void ForgetStream(i32 handle) { lock (gSoundAccess) { i32 i = Find(handle); if (i >= 0) { playing.remove(i); }; }; };
+
     void SetVolume(i32 handle, f32 volume) { lock (gSoundAccess) { i32 i = Find(handle); if (i >= 0) { playing[i].settings.volume = volume; }; }; };
     void SetPitch(i32 handle, f32 pitch) { lock (gSoundAccess) { i32 i = Find(handle); if (i >= 0) { playing[i].settings.pitch = pitch; }; }; };
     void Pause(i32 handle) { lock (gSoundAccess) { i32 i = Find(handle); if (i >= 0) { playing[i].settings.paused = true; }; }; };
@@ -236,7 +339,9 @@ struct SoundPlayer
         {
             line.y -= 32.0;
             if (line.y < area.y) { return; };
-            array<string, 5> columns = { p.sound.info.name, names[i * 2], string.format("pitch {:.2f}", p.basePitch * p.settings.pitch),
+            string name = "(stream)";
+            if (p.sound.valid) { name = p.sound.info.name; };
+            array<string, 5> columns = { name, names[i * 2], string.format("pitch {:.2f}", p.basePitch * p.settings.pitch),
                 string.format("volume {:.2f}", max_f32(p.gain, 0.0)), names[i * 2 + 1] };
             array<f32, 5> across = { 0.0, 0.4, 0.55, 0.7, 0.87 };
             iterate<c, text&> columns
@@ -268,6 +373,7 @@ struct SoundPlayer
                 made += cast<i64>(gSoundBlock);
                 lock (gSoundAccess) { mixTime = lerp_f32(mixTime, cast<f32>(SecondsSince(before)) * 1000.0, 0.125); };
             };
+            queuedMoments.store(queued);
             lock (gSoundAccess) { queuedTime = lerp_f32(queuedTime, cast<f32>(queued) / cast<f32>(gSoundFrequency) * 1000.0, 0.125); };
             sleep_ms(5);
         };
@@ -282,7 +388,10 @@ struct SoundPlayer
             iterate<i, p&> playing
             {
                 SoundMixer &m := mixers[p.mixer];
-                if (m.reverb >= 0) { MixSound(p, m, m.mix); } else { MixSound(p, m, out); };
+                if (p.stream.valid && m.reverb >= 0) { MixStream(p, m, m.mix); }
+                elif (p.stream.valid) { MixStream(p, m, out); }
+                elif (m.reverb >= 0) { MixSound(p, m, m.mix); }
+                else { MixSound(p, m, out); };
             };
             countdown<i> playing.size() - 1..0 { if (playing[i].finished) { playing.remove(i); }; };
             iterate<i, m&> mixers { if (m.reverb >= 0) { MixEchoes(m, reverbs[m.reverb]); }; };
@@ -337,6 +446,50 @@ struct SoundPlayer
             to[i * 2 + 1] += cast<f32>(samples[first + right]) * firstPart + cast<f32>(samples[second + right]) * secondPart;
             gain += change;
             p.at += step;
+        };
+        if (p.stopping) { p.finished = true; };
+    };
+
+    // As MixSound, from a stream. Where it runs out, the rest of the block is silent and nothing is taken, so it waits.
+    void MixStream(SoundPlaying &p, SoundMixer &mixer, array<f32> &to)
+    {
+        SoundStream &s := p.stream;
+        bool silent = p.stopping || p.settings.paused;
+        f32 target = p.settings.volume * mixer.volume;
+        if (silent) { target = 0.0; };
+        f32 gain = p.gain;
+        if (gain < 0.0) { gain = target; };
+        p.gain = target;
+        if (silent && gain == 0.0) { p.finished = p.stopping; return; };
+        f32 change = (target - gain) / cast<f32>(gSoundBlock);
+        lock (s.access)
+        {
+            i32 right = s.channels - 1;
+            f64 step = cast<f64>(max_f32(p.settings.pitch, 0.0)) * cast<f64>(s.frequency) / cast<f64>(gSoundFrequency);
+            countup<i> 0..gSoundBlock - 1
+            {
+                i32 whole = cast<i32>(p.at);
+                if (whole + 1 >= s.count)                        // this moment and the next are needed
+                {
+                    if (s.ended) { s.taken += cast<i64>(s.count); s.count = 0; p.finished = true; };
+                    break;
+                };
+                i32 a = (s.first + whole) % s.size * s.channels;
+                i32 b = (s.first + whole + 1) % s.size * s.channels;
+                f32 part = cast<f32>(p.at - cast<f64>(whole));
+                to[i * 2] += (s.ring[a] * (1.0 - part) + s.ring[b] * part) * gain;
+                to[i * 2 + 1] += (s.ring[a + right] * (1.0 - part) + s.ring[b + right] * part) * gain;
+                gain += change;
+                p.at += step;
+                i32 used = min_i32(cast<i32>(p.at), s.count);
+                if (used > 0)
+                {
+                    s.first = (s.first + used) % s.size;
+                    s.count -= used;
+                    s.taken += cast<i64>(used);
+                    p.at -= cast<f64>(used);
+                };
+            };
         };
         if (p.stopping) { p.finished = true; };
     };

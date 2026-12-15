@@ -5,8 +5,9 @@ $repo = Split-Path $PSScriptRoot
 $out = "$repo\build\native"
 $lib = "$out\voyager_native.lib"
 $vizcomp = if ($env:VIZCOMP) { $env:VIZCOMP } else { "$repo\..\VizC\bin\x64\Release\vizcomp.exe" }
-$sources = @(Get-ChildItem "$repo\native" -Recurse -File) + @(Get-Item "$(Split-Path $vizcomp)\..\..\..\lib\vulkan_ext.c", $PSCommandPath)
-$newest = ($sources | Measure-Object LastWriteTime -Maximum).Maximum
+# What's compiled is native\*.c and native\zlib\*.c, as in a game's .vzp; the Xiph libraries are #included by native\xiph_*.c.
+$sources = @(Get-ChildItem "$repo\native\*.c", "$repo\native\zlib\*.c" -File) + @(Get-Item "$(Split-Path $vizcomp)\..\..\..\lib\vulkan_ext.c")
+$newest = (@(Get-ChildItem "$repo\native" -Recurse -File) + $sources + @(Get-Item $PSCommandPath) | Measure-Object LastWriteTime -Maximum).Maximum
 if ((Test-Path $lib) -and (Get-Item $lib).LastWriteTime -ge $newest) { exit 0 }
 
 $clang = $env:VIZC_CLANG
@@ -16,7 +17,7 @@ if (-not $clang) {
 }
 New-Item -ItemType Directory -Force $out | Out-Null
 $objects = @()
-foreach ($file in $sources | Where-Object Extension -eq ".c") {
+foreach ($file in $sources) {
     $obj = "$out\$($file.BaseName).obj"
     & $clang -O2 -w -DNO_GZIP -c $file.FullName -o $obj
     if ($LASTEXITCODE -ne 0) { exit 1 }

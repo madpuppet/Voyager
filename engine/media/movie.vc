@@ -1,0 +1,257 @@
+// Plays a movie file (Vahl had none). A thread of its own decodes a few pictures and half a second of sound ahead, the sound
+// plays through gSounds, and the picture shown is the one that goes with what has been heard, so the two never drift apart. A
+// movie without sound keeps time by the clock instead.
+//
+//     Movie &movie := new Movie;
+//     movie.Open("src:intro.ogv", "music");                     // the file, and the mixer its sound goes through
+//     gRenderScenes.AddComputeTask("ui", [] () { movie.Upload(); });               // copies the picture to the GPU
+//     gRenderScenes.AddGraphicsTask("ui", [] () { movie.Draw(gDraw, yuv, area, 0xFFFFFFFF); });
+//     ... if (movie.Finished()) ...
+//     movie.Close();                                            // also to stop it partway; then it can Open another
+//     delete movie;
+//
+// The picture is three planes, Y, Cb and Cr, each an R8_UNORM texture; the material's shader turns them into colour. Draw puts
+// their numbers in UBO_Material's tex[0].x, tex[1].x and tex[2].x. A shader for it (limited-range BT.601, as Theora's are):
+//
+//     UBO_Material Material;
+//     VS_IN Vertex_p3f_t2f_c4b
+//     VS_TO_FS vec4 fragColor
+//     VS_TO_FS vec2 fragTexCoord
+//     FS_OUT vec4 outColor
+//     VERTEX_SHADER_CODE
+//     void main() { gl_Position = View.ortho * Model.model * vec4(pos, 1.0); fragColor = color; fragTexCoord = texCoord; }
+//     FRAGMENT_SHADER_CODE
+//     float Plane(int i) { return texture(sampler2D(globalTextures2d[Material.tex[i].x], globalSamplers[Material.smp[0].x]), fragTexCoord).r; }
+//     void main()
+//     {
+//         float y = (Plane(0) - 16.0 / 255.0) * (255.0 / 219.0);
+//         float cb = (Plane(1) - 128.0 / 255.0) * (255.0 / 224.0);
+//         float cr = (Plane(2) - 128.0 / 255.0) * (255.0 / 224.0);
+//         vec3 rgb = clamp(vec3(y + 1.402 * cr, y - 0.344136 * cb - 0.714136 * cr, y + 1.772 * cb), 0.0, 1.0);
+//         outColor = vec4(pow(rgb, vec3(2.2)), 1.0) * fragColor;     // the window is sRGB, so shaders work in linear colours
+//     }
+//
+// with a material that has a linear, clamped sampler (smp: lllccn) and no textures of its own.
+import "theora.vc";
+import "assets/materials.vc";
+import "core/threads.vc";
+import "core/time.vc";
+import "gfx/frames.vc";
+import "render/draw.vc";
+import "sound/sound_player.vc";
+
+i32 MOVIE_FRAMES = 4;                  // pictures decoded ahead
+f32 MOVIE_SOUND_SECONDS = 0.5;         // and sound
+i32 MOVIE_SOUND_STEP = 2048;           // moments of sound decoded at a time
+
+struct MovieThread { thread t; };
+
+// What one picture is drawn with: a texture for each plane, and the memory they're copied from. There are two of these, used
+// in turn, as the GPU can still be drawing the frame before with the other.
+struct MoviePlanes { array<GpuTexture, 3> planes; GpuBuffer staging; };
+
+struct Movie
+{
+    MovieInfo info;
+    FileHandle file;
+    MovieDecoder decoder;              // made with new
+    MovieThread &worker;
+    atomic<i32> running;
+    atomic<i32> decoding;              // 0 once the thread has decoded all there is
+
+    mutex framesAccess;                // of head and ready
+    array<MovieFrame> frames;          // a ring of MOVIE_FRAMES: the thread fills those after the ready ones
+    i32 head;
+    i32 ready;
+
+    SoundStream &stream;
+    i32 sound;                         // its handle in gSounds
+
+    array<MoviePlanes, 2> sets;
+    i32 shown = -1;                    // the set Draw uses; -1 before the first picture
+    f64 clock;                         // seconds into the movie, at the last Upload
+    f64 clockBase;                     // when the sound isn't the clock: the time at clockFrom
+    i64 clockFrom;
+
+    // Starts playing a movie file, by its name in gFileManager. Its sound goes through `mixer`, one of gSounds's (which has to
+    // have started). False, after an Error, if it can't. On the main thread, or the one that calls the rest.
+    bool Open(string &name, string &mixer)
+    {
+        Close();
+        if (!gFileManager.OpenFile(name, false, file)) { Error("there's no movie called " + name); return false; };
+        TheoraDecoder &theora := new TheoraDecoder;
+        decoder := theora;
+        if (!decoder.Open(file, info)) { Close(); return false; };
+        if (!info.video && !info.sound) { Error(name + " has neither pictures nor sound"); Close(); return false; };
+        if (info.video)
+        {
+            frames.set_size(MOVIE_FRAMES);
+            i32 lumaBytes = info.width * info.height;
+            i32 chromaBytes = info.chromaWidth * info.chromaHeight;
+            bool made = true;
+            iterate<s, set&> sets
+            {
+                made = made && set.planes[0].MakeUpdatable(name + " Y", info.width, info.height, PixelFormat.R8_UNORM) &&
+                    set.planes[1].MakeUpdatable(name + " Cb", info.chromaWidth, info.chromaHeight, PixelFormat.R8_UNORM) &&
+                    set.planes[2].MakeUpdatable(name + " Cr", info.chromaWidth, info.chromaHeight, PixelFormat.R8_UNORM) &&
+                    gGpu.MakeBuffer(cast<u64>(lumaBytes + chromaBytes * 2), VkBufferUsageFlags.VK_BUFFER_USAGE_TRANSFER_SRC_BIT, true, set.staging);
+            };
+            if (!made) { Close(); return false; };
+        };
+        if (info.sound)
+        {
+            stream := new SoundStream;
+            stream.Start(info.channels, info.frequency, MOVIE_SOUND_SECONDS);
+            SoundSettings settings;
+            sound = gSounds.PlayStream(stream, mixer, settings);
+            if (sound == 0) { Close(); return false; };
+        };
+        clockBase = 0.0;
+        clockFrom = timer_now();
+        running.store(1);
+        decoding.store(1);
+        worker := new MovieThread;
+        pointer me := this;
+        StartThread(worker.t, cast<i32>(ThreadGUID.Resource), "movie", [me] () { Movie &movie := me; movie.Run(); });
+        return true;
+    };
+
+    // Stops it, if it's playing, and lets go of everything. It can be called at any time.
+    void Close()
+    {
+        if (worker.valid)
+        {
+            running.store(0);
+            worker.t.join();
+            delete worker;
+            worker := nullptr;
+        };
+        if (sound != 0) { gSounds.ForgetStream(sound); sound = 0; };
+        if (stream.valid) { stream.Free(); delete stream; stream := nullptr; };
+        if (decoder.valid) { decoder.Free(); delete decoder; decoder := nullptr; };
+        if (file.native.is_open()) { gFileManager.CloseFile(file); };
+        iterate<s, set&> sets
+        {
+            iterate<p, plane&> set.planes { plane.Destroy(); };
+            if (set.staging.mapped.valid)
+            {
+                GpuBuffer staging = set.staging;
+                gGpu.Later([staging] () { GpuBuffer gone = staging; gGpu.DestroyBuffer(gone); });
+                GpuBuffer none;
+                set.staging = none;
+            };
+        };
+        frames.free();
+        head = 0;
+        ready = 0;
+        shown = -1;
+        clock = 0.0;
+        MovieInfo none;
+        info = none;
+    };
+
+    bool Playing() { return worker.valid; };                     // between Open and Close
+
+    // True once every picture has been shown and all the sound heard.
+    bool Finished()
+    {
+        if (!worker.valid) { return true; };
+        bool left;
+        lock (framesAccess) { left = ready > 0; };
+        return decoding.load() == 0 && !left && (!info.sound || stream.Finished());
+    };
+
+    // Seconds into the movie: the sound heard, until it ends, and then the clock.
+    f64 Time()
+    {
+        if (info.sound && !stream.Finished())
+        {
+            clockBase = stream.Played();
+            clockFrom = timer_now();
+            return clockBase;
+        };
+        return clockBase + SecondsSince(clockFrom);
+    };
+
+    // Copies the picture for now to the GPU, if it has changed. Once a frame, on the drawing thread and outside a pass, such
+    // as in a compute task. Pictures whose time has gone are skipped.
+    void Upload()
+    {
+        if (!worker.valid || !info.video) { return; };
+        clock = Time();
+        i32 take = -1;
+        i32 count = frames.size();
+        lock (framesAccess)
+        {
+            while (ready >= 2 && frames[(head + 1) % count].time <= clock) { head = (head + 1) % count; ready -= 1; };
+            if (ready >= 1 && (frames[head].time <= clock || shown < 0)) { take = head; };
+        };
+        if (take < 0) { return; };
+        i32 next = 0;
+        if (shown == 0) { next = 1; };
+        MoviePlanes &set := sets[next];
+        MovieFrame &frame := frames[take];
+        i64 at = cast<i64>(set.staging.mapped);
+        rawptr y := frame.y[0];
+        rawptr cb := frame.cb[0];
+        rawptr cr := frame.cr[0];
+        memcpy(cast<rawptr>(at), y, cast<u64>(frame.y.size()));
+        memcpy(cast<rawptr>(at + cast<i64>(frame.y.size())), cb, cast<u64>(frame.cb.size()));
+        memcpy(cast<rawptr>(at + cast<i64>(frame.y.size() + frame.cb.size())), cr, cast<u64>(frame.cr.size()));
+        set.planes[0].CopyFrom(gFrames.commands, set.staging, 0);
+        set.planes[1].CopyFrom(gFrames.commands, set.staging, cast<u64>(frame.y.size()));
+        set.planes[2].CopyFrom(gFrames.commands, set.staging, cast<u64>(frame.y.size() + frame.cb.size()));
+        shown = next;
+        lock (framesAccess) { head = (head + 1) % count; ready -= 1; };
+    };
+
+    // The picture, as big as fits in `area` without changing its shape, in a graphics task. Nothing before the first Upload.
+    void Draw(DrawList &list, Material &material, rect area, u32 color)
+    {
+        if (shown < 0) { return; };
+        UBO_Material &u := material.Uniforms(gDrawPass);
+        if (!u.valid) { return; };
+        countup<i> 0..2 { u.tex[i].x = sets[shown].planes[i].index; };
+        list.UseMaterial(material);
+        list.AddQuad(Fit(area), 0.0, color);
+    };
+
+    rect Fit(rect area)                // the picture's place in `area`
+    {
+        f32 scale = min_f32(area.w / cast<f32>(info.width), area.h / cast<f32>(info.height));
+        f32 w = cast<f32>(info.width) * scale;
+        f32 h = cast<f32>(info.height) * scale;
+        return { area.x + (area.w - w) * 0.5, area.y + (area.h - h) * 0.5, w, h };
+    };
+
+    // ------------------------------------------------------------------ the rest is for the functions above
+
+    void Run()                         // the thread
+    {
+        array<f32> samples;
+        bool videoLeft = info.video;
+        bool soundLeft = info.sound;
+        while (running.load() != 0 && (videoLeft || soundLeft))
+        {
+            bool busy = false;
+            if (soundLeft && stream.Space() >= MOVIE_SOUND_STEP)
+            {
+                i32 got = decoder.NextSound(samples, MOVIE_SOUND_STEP);
+                if (got == 0) { soundLeft = false; stream.End(); } else { stream.Put(samples, got); };
+                busy = true;
+            };
+            if (videoLeft)
+            {
+                i32 slot = -1;
+                lock (framesAccess) { if (ready < frames.size()) { slot = (head + ready) % frames.size(); }; };
+                if (slot >= 0)
+                {
+                    if (decoder.NextFrame(frames[slot])) { lock (framesAccess) { ready += 1; }; } else { videoLeft = false; };
+                    busy = true;
+                };
+            };
+            if (!busy) { sleep_ms(2); };
+        };
+        decoding.store(0);
+    };
+};

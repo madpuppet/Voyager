@@ -1,0 +1,37 @@
+// What a movie decoder does, so that movie.vc's player doesn't depend on the codec. theora.vc is the one there is (Theora video
+// and Vorbis sound in an Ogg file, .ogv); another, such as AV1, would implement the same interface.
+import "core/files.vc";
+
+// What's in a movie. Pictures are YCbCr 4:2:0, 4:2:2 or 4:4:4 with limited-range BT.601 colours: Y is width by height, and Cb
+// and Cr are chromaWidth by chromaHeight.
+struct MovieInfo
+{
+    bool video;
+    i32 width;
+    i32 height;
+    i32 chromaWidth;
+    i32 chromaHeight;
+    f64 framesPerSecond;
+    bool sound;
+    i32 channels;                      // 1 or 2 (a movie with more is played as its first two)
+    i32 frequency;                     // moments a second
+};
+
+// A picture: its three planes from the top left with no gaps, and the time in seconds from which it shows.
+struct MovieFrame
+{
+    f64 time;
+    array<u8> y;
+    array<u8> cb;
+    array<u8> cr;
+};
+
+// Each of these is for one thread at a time. The file is the caller's: it stays open until after Free.
+interface MovieDecoder
+{
+    bool Open(FileHandle &file, MovieInfo &info);                // reads the start of the file. False, after an Error, if it can't
+    bool NextFrame(MovieFrame &frame);                           // the next picture, in order. False once there are no more
+    i32 NextSound(array<f32> &samples, i32 most);                // up to `most` moments, `channels` numbers each, from -1 to 1,
+                                                                 // in place of what's in `samples`. 0 once there are no more
+    void Free();
+};

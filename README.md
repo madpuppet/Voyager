@@ -30,7 +30,7 @@ The tests are `powershell -ExecutionPolicy Bypass -File tests\run_tests.ps1`. Th
 repository beside this one (`..\VizC`, built in Release), or the `vizcomp.exe` named by the `VIZCOMP` environment variable.
 They build and run each `tests\run\*.vc` optimised and with `--debug`. The `_vahl` tests compare with the output of
 Vahl's and TrainDefense2's own C++ code (the maths and the land bit for bit); `tests\vahl\make_reference.ps1` remakes that
-output. The `triangle`, `quad`, `assets`, `render_scene`, `render_thread`, `ui` and `terrain` tests draw in a hidden window and check the
+output. The `triangle`, `quad`, `assets`, `render_scene`, `render_thread`, `ui`, `terrain` and `movie` tests draw in a hidden window and check the
 pixels, so they need a graphics card with Vulkan 1.3.
 
 ## Layout
@@ -45,9 +45,10 @@ pixels, so they need a graphics card with Vulkan 1.3.
 | `engine/assets` | textures, shaders, materials, meshes, fonts, UI and sounds, from files |
 | `engine/render` | what's in a frame: render scenes, views and drawing shapes |
 | `engine/sound` | playing and mixing sounds |
+| `engine/media` | movies: a player, and a decoder for Theora and Vorbis behind an interface |
 | `engine/debug` | the console and the profiler |
 | `examples` | small programs, built by `Voyager.vzp`: `run_triangle`, `run_quad`, `run_model`, which draws a TrainDefense2 model, `run_scene`, which draws its render scene, `run_ui`, which shows its UI and plays its sounds, or `run_release`, the game itself |
-| `native` | C code, built into a library when it changes: zlib 1.3.1 (its licence is in `zlib.h`) and stb_image 2.29 (public domain) |
+| `native` | C code, built into a library when it changes: zlib 1.3.1 (its licence is in `zlib.h`), stb_image 2.29 (public domain), and libogg 1.3.6, libtheora 1.2.0's decoder and libvorbis 1.3.7 in `native/xiph` (BSD; each folder has its `COPYING`) |
 
 ## What's ported
 
@@ -215,6 +216,39 @@ hud.Draw(gDraw);                                   // in a pass
 * A game's own kinds of node are a `UIPart`, added with `AddUIKind`. Vahl declared a `UINode_Button` but never wrote it, so it
   isn't here: any node can be clicked.
 
+### Movies
+
+Vahl had no movies, so this is new. `engine/media/movie.vc` plays one:
+
+```c
+Movie &movie := new Movie;
+movie.Open("src:intro.ogv", "music");                              // the mixer its sound goes through
+gRenderScenes.AddComputeTask("ui", [] () { movie.Upload(); });     // outside the pass: copies the picture for now
+gRenderScenes.AddGraphicsTask("ui", [] () { movie.Draw(gDraw, yuv, area, 0xFFFFFFFF); });
+... if (movie.Finished()) { movie.Close(); };
+```
+
+* Movies are Theora video with Vorbis sound in an Ogg file (`.ogv`). All three libraries are BSD and plain C, so they build like
+  zlib. The top of `engine/media/theora.vc` has the ffmpeg command that makes one. Theora files are bigger than AV1 ones (the two
+  Eldervane intros, 7 minutes of 1080p, are 270 MB), so `MovieDecoder` (`engine/media/movie_decoder.vc`) keeps the codec apart
+  from the player, for another decoder to take its place.
+* libtheora is built without its x86 assembly. It still decodes 1080p at about 240 frames a second on one core.
+* A thread of its own decodes four pictures and half a second of sound ahead, reading the file as it goes: movies are never
+  loaded whole or cached in `data:`.
+* The sound is the clock. The picture shown is the one whose time has come by what has been heard, late ones are skipped, and when
+  the sound runs out the clock carries on. A movie without sound keeps time by the clock alone.
+* The picture is three `R8_UNORM` textures (Y, Cb and Cr) and the material's shader makes the colour; the top of `movie.vc` has
+  one. They are `GpuTexture.MakeUpdatable` textures, two of each, filled in turn with `CopyFrom`, so the GPU can still be drawing
+  the frame before.
+* Its sound is a `SoundStream` in `gSounds`: sound put in as it's made, which the mixer takes out at the stream's own frequency.
+  Anything else that makes sound as it goes can use one.
+* The Xiph libraries are built through `native/xiph_*.c`, each of which includes one library's files, so that a game's `.vzp`
+  needs only `native\*.c`. Their `#include <ogg/ogg.h>` lines were changed to relative paths, as vizcomp gives C files no include
+  folders, `memchr` (in vcruntime, which VIZC programs don't link) has a copy in `xiph_ogg.c`, and two `static`s that clash in one
+  file are renamed there.
+* Left out until something needs them: seeking, pausing, looping, pixels that aren't square, and more than two channels of sound
+  (the first two are played).
+
 ### Coming from Vahl's sound
 
 * `sounds.shad` works as it is, and `.snd` files are the same. `gSounds.Load("sounds")` reads it.
@@ -229,6 +263,7 @@ hud.Draw(gDraw);                                   // in a pass
 * Two mixers can use one reverb. Each mixer has its own echoes.
 * `show.sound` is `gSounds.DrawTable`, for a program to call.
 * A machine with no sound device runs silently. Vahl stopped.
+* `SoundStream` and `PlayStream` are new: sound that the program makes as it goes, such as a movie's.
 * Left out: `PlaySound3D`. Vahl kept a sound's position but never used it.
 
 ### Coming from Vahl's assets
