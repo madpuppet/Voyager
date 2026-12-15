@@ -1,0 +1,57 @@
+{
+  "name": "shad",
+  "displayName": "Shad",
+  "description": "Highlighting for Voyager's .shad files: field names coloured by indent level, with data, numbers, strings and comments in their own colours",
+  "version": "0.1.0",
+  "publisher": "madpuppet",
+  "repository": { "type": "git", "url": "https://github.com/madpuppet/Voyager.git", "directory": "editors/vscode-shad" },
+  "engines": { "vscode": "^1.75.0" },
+  "categories": ["Programming Languages"],
+  "main": "./extension.js",
+  "activationEvents": [],
+  "contributes": {
+    "languages": [
+      {
+        "id": "shad",
+        "aliases": ["Shad", "shad"],
+        "extensions": [".shad"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      { "language": "shad", "scopeName": "source.shad", "path": "./syntaxes/shad.tmLanguage.json" }
+    ],
+    "configuration": {
+      "title": "Shad",
+      "properties": {
+        "shad.colors.dark": {
+          "type": "object",
+          "description": "Colours used with dark and high-contrast themes. fields is one colour per indent level, repeating after the last.",
+          "default": {
+            "fields": ["#569CD6", "#C586C0", "#4EC9B0", "#F07178", "#A99CF0", "#E5C07B"],
+            "data": "#D4D4D4",
+            "number": "#B5CEA8",
+            "string": "#CE9178",
+            "comment": "#6A9955"
+          }
+        },
+        "shad.colors.light": {
+          "type": "object",
+          "description": "Colours used with light themes. fields is one colour per indent level, repeating after the last.",
+          "default": {
+            "fields": ["#0057B8", "#A3159B", "#007F73", "#C62828", "#5B3FD1", "#9A6700"],
+            "data": "#3B3B3B",
+            "number": "#098658",
+            "string": "#A31515",
+            "comment": "#708090"
+          }
+        },
+        "shad.italicComments": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show comments in italics."
+        }
+      }
+    }
+  }
+}

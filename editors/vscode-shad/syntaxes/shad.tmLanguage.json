@@ -1,0 +1,28 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Shad",
+  "scopeName": "source.shad",
+  "comment": "A plain fallback. extension.js colours fields by indent level, data, numbers, strings and comments over it.",
+  "patterns": [
+    { "include": "#comment" },
+    {
+      "begin": "^[ \\t]*(?=[^ \\t#])",
+      "end": "$",
+      "patterns": [
+        { "include": "#comment" },
+        { "match": "\\G((?:[^:#\"\\\\]|\\\\.|\"(?:[^\"\\\\]|\\\\.)*\")+)(:)", "captures": { "1": { "name": "entity.name.tag.shad" }, "2": { "name": "punctuation.separator.key-value.shad" } } },
+        { "include": "#string" },
+        { "match": ",", "name": "punctuation.separator.comma.shad" },
+        { "match": "(?<=^|[:,\\s])[-+]?(?:0[xX][0-9a-fA-F]+|(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][-+]?\\d+)?)(?=\\s*(?:,|#|$))", "name": "constant.numeric.shad" },
+        { "match": "[^,#\"\\s][^,#\"]*", "name": "string.unquoted.shad" }
+      ]
+    }
+  ],
+  "repository": {
+    "comment": { "match": "#.*$", "name": "comment.line.number-sign.shad" },
+    "string": {
+      "begin": "\"", "end": "\"|$", "name": "string.quoted.double.shad",
+      "patterns": [ { "match": "\\\\.", "name": "constant.character.escape.shad" } ]
+    }
+  }
+}
