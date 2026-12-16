@@ -86,6 +86,7 @@ pixels, so they need a graphics card with Vulkan 1.3.
 | `engine/assets/shaders.vc` | `Shader` |
 | `engine/assets/materials.vc` | `Material` |
 | `engine/assets/meshes.vc`, `obj.vc`, `fbx.vc` | `StaticMesh` |
+| `engine/assets/skinned_meshes.vc`, `skin_model.vc`, `fbx.vc` | `SkinnedMesh`, `Animation` |
 | `engine/assets/fonts.vc` | `BitmapFont` |
 | `engine/assets/ui.vc` | `UI`, `UINode`, `UIAnimation` and `UIFactory` |
 | `engine/assets/sounds.vc`, `shad_files.vc` | `Sound`, `ShadBin` |
@@ -294,6 +295,11 @@ gAssets.Release(room);
 * A mistake in a material (a name the struct doesn't have, a sampler without six letters) is an error. Vahl carried on.
 * Meshes can also come from binary `.fbx` files (`fbx.vc`), which Vahl never read: placed by their Models' transforms, in
   metres with +y up, and drawn with the material named after the `.fbx` file. A `.obj` beside one wins.
+* Skinned meshes and animations are new too, also from `.fbx` (`GetSkinnedMesh`, `GetAnimation`): up to 4 bones a vertex
+  (`Vertex_p3f_t2f_c4b_j4b_w4b`) and 128 a mesh, one part for each material the file names, and animations sampled 30
+  times a second into keys matched to the mesh's bones by name. `SkinnedMesh.Pose`/`PoseBlend` work out the bones and
+  `Draw` puts them in the material's `UBO_Skinned` block, for the shader to skin with. Clusters' `Transform`s don't place
+  the mesh, as Unreal writes something else there; its Models do.
 * Textures have mips. A `.tex` file beside the picture, which Vahl never read, can turn them off (`mips: false`) or set its
   format (`format: R8G8B8A8_UNORM`, for normals).
 * A shader has one set of pipelines, which its materials share.

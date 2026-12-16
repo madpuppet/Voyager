@@ -26,6 +26,7 @@ struct ObjReader
     hashtable<u32> known;              // vertices already in the model, by VertexKey
     f32 scale = 0.1;                   // what positions are multiplied by: a tenth, as Vahl does (fbx.vc has its own)
     bool flip;                         // turn each triangle the other way round
+    array<i32> &points;                // if it's there, the position each new vertex was made from (fbx.vc's skins need it)
 
     u8 Peek() { if (at < text.size()) { return text[at]; }; return '\n'; };
     void SkipSpaces() { while (Peek() == ' ' || Peek() == '\t' || Peek() == '\r') { at += 1; }; };
@@ -216,6 +217,7 @@ struct ObjReader
         known.insert(key, next);
         model.indices.append(next);
         model.vertices.append(v);
+        if (points.valid) { points.append(corner.position); };
     };
     i64 VertexKey(Vertex_p3f_t2f_c4b &v)
     {

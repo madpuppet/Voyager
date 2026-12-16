@@ -1,0 +1,198 @@
+// Meshes that bones bend (skins), and animations that move the bones, both from binary .fbx files (fbx.vc reads them).
+//
+//     SkinnedMesh &rat := GetSkinnedMesh("SKM_Rat");          // SKM_Rat.fbx
+//     Animation &idle := GetAnimation("AS_Rat_Idle");         // AS_Rat_Idle.fbx, sampled 30 times a second
+//     array<mat4x4> bones;
+//     rat.Pose(idle, seconds, true, bones);                    // where its bones are, `seconds` into the animation, looping
+//     ... set the UniformSlot.Model uniforms, as for a StaticMesh
+//     rat.Draw(gDrawPass, bones);
+//
+// A skin has a part for each material in its file, and each part draws with the .material named after that material
+// (MI_Rat.material), whose shader takes Vertex_p3f_t2f_c4b_j4b_w4b vertices and the UBO_Skinned block: Draw puts the bones
+// in its `bones` before it binds it. The vertex colour is the normal, as for StaticMesh. An animation's bones are matched
+// to a skin's by name, so one animation can move any skin with the same bones; bones it hasn't got stay where the skin has
+// them. Times past the end of an animation that doesn't loop stay on its last frame.
+import "assets.vc";
+import "fbx.vc";
+import "gfx/frames.vc";
+import "gfx/geometry.vc";
+import "gfx/uniforms.vc";
+
+struct SkinnedPart { i32 first; i32 count; Material &material; };
+
+struct SkinnedMesh : Asset
+{
+    AssetInfo info;
+    Geometry geometry;
+    array<SkinnedPart> parts;
+    array<SkinBone> bones;
+    hashtable<i32> boneByName;         // by the name's hash
+    volume bounds;                     // as the skin was put on, without an animation
+    SkinModel model;                   // only while it loads
+
+    bool IsLoaded() { return info.IsLoaded(); };                 // and its materials have loaded, or failed
+    AssetInfo &Info() { return info; };
+
+    // The bone called `name`, or -1.
+    i32 FindBone(string &name) { i32 &found := boneByName.find(name.hash()); if (!found.valid) { return -1; }; return found; };
+
+    // Fills `out` with what each bone does to the mesh, `seconds` into `animation` (looping if `loop`). Without an
+    // animation (or before it has loaded), the bones stay as the skin was put on.
+    void Pose(Animation &animation, f32 seconds, bool loop, array<mat4x4> &out)
+    {
+        array<mat4x4> locals;
+        iterate<i, b&> bones { locals.append(b.local); };
+        if (animation.valid && animation.IsLoaded()) { AnimationApply(animation.model, seconds, loop, boneByName, locals); };
+        SkinPose(bones, locals, out);
+    };
+
+    // The same, `mix` of the way from one animation to another (0 is all `from`, 1 all `to`), to blend as one takes over.
+    void PoseBlend(Animation &from, f32 fromSeconds, Animation &to, f32 toSeconds, f32 mix, bool loop, array<mat4x4> &out)
+    {
+        array<mat4x4> a;
+        array<mat4x4> b;
+        iterate<i, bone&> bones { a.append(bone.local); b.append(bone.local); };
+        if (from.valid && from.IsLoaded()) { AnimationApply(from.model, fromSeconds, loop, boneByName, a); };
+        if (to.valid && to.IsLoaded()) { AnimationApply(to.model, toSeconds, loop, boneByName, b); };
+        BlendLocals(a, b, mix);
+        SkinPose(bones, a, out);
+    };
+
+    // Draws it with each part's material, posed by `pose` (from Pose), where the UniformSlot.Model uniforms put it. False if
+    // there's nothing to draw in this pass. Drawing thread.
+    bool Draw(i32 pass, array<mat4x4> &pose)
+    {
+        if (!info.IsLoaded()) { return false; };
+        bool drew = false;
+        iterate<i, part&> parts
+        {
+            Material &material := part.material;
+            pointer values = material.Uniforms(pass);
+            if (!values.valid) { continue; };
+            UBO_Skinned &block := values;
+            if (block.valid)
+            {
+                i32 count = min_i32(pose.size(), kSkinBones);
+                countup<b> 0..count - 1 { block.bones[b] = pose[b]; };
+            };
+            if (!material.Bind(pass)) { continue; };
+            gFrames.BindGeometry(geometry);
+            gFrames.DrawIndexed(part.first, part.count);
+            drew = true;
+        };
+        return drew;
+    };
+
+    // ------------------------------------------------------------------ loading
+
+    bool Build(array<SourceFile> &files) { return ReadFbxSkinned(files[0].path, files[0].data, model); };
+    void Write(BinaryWriter &writer) { pointer p := model; writer.Write(p); };
+    bool Read(BinaryReader &reader) { pointer p := model; return reader.Read(p) && reader.IsGood() && model.indices.size() > 0; };
+
+    void AskFor()
+    {
+        Asset me := this;
+        iterate<i, p&> model.parts
+        {
+            SkinnedPart part;
+            part.first = p.first;
+            part.count = p.count;
+            part.material := GetMaterial(p.material);
+            parts.append(part);
+            gAssets.WaitFor(me, part.material);
+        };
+    };
+    bool Make()
+    {
+        if (model.bones.size() > kSkinBones) { Error(string.format("{} has {} bones, and a skin can have {}", info.name, model.bones.size(), kSkinBones)); return false; };
+        u32 count = cast<u32>(model.vertices.size());
+        iterate<i, index> model.indices { if (index >= count) { Error(info.name + " has an index past its vertices"); return false; }; };
+        vec3 low = model.vertices[0].pos;
+        vec3 high = low;
+        iterate<i, v&> model.vertices { low = low.min(v.pos); high = high.max(v.pos); };
+        bounds.min = low;
+        bounds.size = high - low;
+        bones = model.bones;
+        iterate<i, b&> bones { boneByName.insert(b.name.hash(), i); };
+        rawptr first := model.vertices[0];
+        bool made = geometry.Make(first, model.vertices.size() * Vertex_p3f_t2f_c4b_j4b_w4b.reflect.size, model.indices);
+        SkinModel none;
+        model = none;
+        return made;
+    };
+    bool TakeOver(Asset newer)
+    {
+        SkinnedMesh &other := newer;
+        Geometry old = geometry;
+        geometry = other.geometry;
+        other.geometry = old;
+        array<SkinnedPart> mine = parts;
+        parts = other.parts;
+        other.parts = mine;
+        bones = other.bones;
+        boneByName = other.boneByName;
+        bounds = other.bounds;
+        return true;
+    };
+    void Free()
+    {
+        geometry.Destroy();
+        iterate<i, p&> parts { if (p.material.valid) { gAssets.Release(p.material); }; };
+        parts.free();
+    };
+};
+
+struct Animation : Asset
+{
+    AssetInfo info;
+    AnimationModel model;
+
+    bool IsLoaded() { return info.IsLoaded(); };
+    AssetInfo &Info() { return info; };
+
+    f32 Seconds() { return AnimationSeconds(model); };            // how long it lasts
+
+    bool Build(array<SourceFile> &files) { return ReadFbxAnimation(files[0].path, files[0].data, model, 30.0); };
+    void Write(BinaryWriter &writer) { pointer p := model; writer.Write(p); };
+    bool Read(BinaryReader &reader)
+    {
+        pointer p := model;
+        return reader.Read(p) && reader.IsGood() && model.frames > 0 && model.keys.size() == model.frames * model.bones.size();
+    };
+    void AskFor() {};
+    bool Make() { return true; };
+    bool TakeOver(Asset newer)
+    {
+        Animation &other := newer;
+        AnimationModel mine = model;
+        model = other.model;
+        other.model = mine;
+        return true;
+    };
+    void Free() {};
+};
+
+AssetKind SkinnedMeshKind()
+{
+    AssetKind kind;
+    kind.name = "SkinnedMesh";
+    kind.ext = ".vaskin";
+    kind.version = 1;
+    kind.sources = { ".fbx" };
+    kind.make = [] () { SkinnedMesh &m := new SkinnedMesh; Asset a := m; return a; };
+    return kind;
+};
+
+AssetKind AnimationKind()
+{
+    AssetKind kind;
+    kind.name = "Animation";
+    kind.ext = ".vaanim";
+    kind.version = 1;
+    kind.sources = { ".fbx" };
+    kind.make = [] () { Animation &a := new Animation; Asset asset := a; return asset; };
+    return kind;
+};
+
+SkinnedMesh &GetSkinnedMesh(string &name) { SkinnedMesh &m := gAssets.Get("SkinnedMesh", name, false); return m; };
+Animation &GetAnimation(string &name) { Animation &a := gAssets.Get("Animation", name, false); return a; };

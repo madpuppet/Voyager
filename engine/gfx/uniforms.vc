@@ -15,3 +15,8 @@ struct UBO_Model { mat4x4 model; ivec4 data; };                  // for each thi
 // For each material. These two are for general use: a shader can have its own, of up to 16 KB.
 struct UBO_Material { vec4 blendColor; array<texidx4, 4> tex; array<smpidx4, 4> smp; };
 struct UBO_Compute { vec4 fdata; ivec4 idata; texidx4 tex; imgidx4 img; };
+
+// For skinned meshes (assets/skinned_meshes.vc): UBO_Material's numbers, then where each bone of the mesh is now, which
+// SkinnedMesh.Draw fills in. A skin can have up to kSkinBones bones.
+i32 kSkinBones = 128;
+struct UBO_Skinned { vec4 blendColor; array<texidx4, 4> tex; array<smpidx4, 4> smp; array<mat4x4, 128> bones; };

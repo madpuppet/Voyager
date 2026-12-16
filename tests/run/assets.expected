@@ -50,6 +50,21 @@ at 16 47: 255 255 0
 at 48 47: 0 0 255
 at 5 25: 0 0 255
 at 50 10: 0 0 0
+arm part: 0 6 armskin
+arm bone 0: Root, parent -1
+arm bone 1: Tip, parent 0
+ERROR: pictures:arm.fbx has a node in the wrong place
+arm_bend: 31 frames, 1.00 seconds
+top at 0.0s: 1.00 2.00 0.00 looping, 1.00 2.00 0.00 not
+top at 0.5s: 1.00 1.71 -0.71 looping, 1.00 1.71 -0.71 not
+top at 1.0s: 1.00 2.00 0.00 looping, 1.00 1.00 -1.00 not
+top at 1.5s: 1.00 1.71 -0.71 looping, 1.00 1.00 -1.00 not
+ERROR: there's no SkinnedMesh called nothing: it needs a .fbx file
+arm: 0.0 0.0 0.0, 1.0 by 2.0 by 0.0
+arm at 0s, 26 20: 0 255 0
+arm at 0s, 26 40: 0 255 0
+arm at 1s, 26 20: 0 0 0
+arm at 1s, 26 40: 0 255 0
 ERROR: there's no StaticMesh called square: it needs a .obj,.fbx file
 ERROR: there's no Shader called later: it needs a .shader file
 ERROR: can't draw with the material late, as its shader later didn't load

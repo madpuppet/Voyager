@@ -1,0 +1,162 @@
+// What fbx.vc reads skinned meshes and animations into, and the maths of their bones. skinned_meshes.vc makes assets of them.
+//
+// Bones are in the order that a parent comes before its children. A bone's matrices are rows, like all of VIZC's: a point in
+// the bone is `p * local * parent's...` in the mesh. Rotations are quaternions (x, y, z, w) whose matrices are the same
+// as mat_rotate's.
+import "gfx/geometry.vc";
+import "std/math.vc";
+import "std/matrix.vc";
+
+// A vertex that up to four bones move: `joints` has their numbers in the mesh's bones, a byte each from the lowest, and
+// `weights` how much each moves it, the same way, out of 255. The colour is the normal, as for other meshes.
+struct Vertex_p3f_t2f_c4b_j4b_w4b { vec3 pos; vec2 texCoord; u32 color = 0xFFFFFFFF; u32 joints; u32 weights; };
+
+struct SkinBone
+{
+    string name;
+    i32 parent = -1;                   // an earlier bone, or -1
+    mat4x4 local;                      // where it sits in its parent when no animation moves it
+    mat4x4 toBone;                     // from the mesh, as the skin was put on, into the bone
+};
+
+struct SkinPart { i32 first; i32 count; string material; };    // indices, and what draws them
+
+struct SkinModel
+{
+    array<Vertex_p3f_t2f_c4b_j4b_w4b> vertices;
+    array<u32> indices;
+    array<SkinPart> parts;
+    array<SkinBone> bones;
+};
+
+// One bone at one moment, in its parent: moved, turned and scaled.
+struct BoneKey { vec3 move; vec4 turn = { 0.0, 0.0, 0.0, 1.0 }; vec3 scale = { 1.0, 1.0, 1.0 }; };
+
+struct AnimationModel
+{
+    f32 rate = 30.0;                   // frames a second
+    i32 frames;                        // at least 1; the last is at (frames - 1) / rate seconds
+    array<string> bones;               // the bones it moves, by name
+    array<BoneKey> keys;               // for each frame, a key for each of the bones
+};
+
+// The matrix of a key: scaled, then turned, then moved.
+mat4x4 BoneKeyMatrix(BoneKey &k)
+{
+    f32 x = k.turn.x; f32 y = k.turn.y; f32 z = k.turn.z; f32 w = k.turn.w;
+    mat4x4 m;
+    m.rows[0] = { (1.0 - 2.0 * (y * y + z * z)) * k.scale.x, 2.0 * (x * y + z * w) * k.scale.x, 2.0 * (x * z - y * w) * k.scale.x, 0.0 };
+    m.rows[1] = { 2.0 * (x * y - z * w) * k.scale.y, (1.0 - 2.0 * (x * x + z * z)) * k.scale.y, 2.0 * (y * z + x * w) * k.scale.y, 0.0 };
+    m.rows[2] = { 2.0 * (x * z + y * w) * k.scale.z, 2.0 * (y * z - x * w) * k.scale.z, (1.0 - 2.0 * (x * x + y * y)) * k.scale.z, 0.0 };
+    m.rows[3] = { k.move.x, k.move.y, k.move.z, 1.0 };
+    return m;
+};
+
+// A key from a matrix that only scales, turns and moves. A mirror goes into the x scale.
+BoneKey BoneKeyFrom(mat4x4 &m)
+{
+    BoneKey k;
+    vec3 a = m.rows[0].xyz();
+    vec3 b = m.rows[1].xyz();
+    vec3 c = m.rows[2].xyz();
+    k.scale = { a.length(), b.length(), c.length() };
+    if (k.scale.x > 0.0) { a = a * (1.0 / k.scale.x); };
+    if (k.scale.y > 0.0) { b = b * (1.0 / k.scale.y); };
+    if (k.scale.z > 0.0) { c = c * (1.0 / k.scale.z); };
+    if (a.dot(b.cross(c)) < 0.0) { a = a * -1.0; k.scale.x = -k.scale.x; };
+    f32 trace = a.x + b.y + c.z;
+    vec4 q;
+    if (trace > 0.0)
+    {
+        f32 s = sqrtf(trace + 1.0) * 2.0;
+        q = { (b.z - c.y) / s, (c.x - a.z) / s, (a.y - b.x) / s, 0.25 * s };
+    }
+    elif (a.x > b.y && a.x > c.z)
+    {
+        f32 s = sqrtf(1.0 + a.x - b.y - c.z) * 2.0;
+        q = { 0.25 * s, (b.x + a.y) / s, (c.x + a.z) / s, (b.z - c.y) / s };
+    }
+    elif (b.y > c.z)
+    {
+        f32 s = sqrtf(1.0 + b.y - a.x - c.z) * 2.0;
+        q = { (b.x + a.y) / s, 0.25 * s, (c.y + b.z) / s, (c.x - a.z) / s };
+    }
+    else
+    {
+        f32 s = sqrtf(1.0 + c.z - a.x - b.y) * 2.0;
+        q = { (c.x + a.z) / s, (c.y + b.z) / s, 0.25 * s, (a.y - b.x) / s };
+    };
+    f32 size = sqrtf(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
+    if (size > 0.0) { q = { q.x / size, q.y / size, q.z / size, q.w / size }; };
+    k.turn = q;
+    k.move = m.rows[3].xyz();
+    return k;
+};
+
+// Part way from a to b: 0 is a, 1 is b. Turns take the shorter way round.
+BoneKey BoneKeyBlend(BoneKey &a, BoneKey &b, f32 t)
+{
+    BoneKey k;
+    k.move = a.move + (b.move - a.move) * t;
+    k.scale = a.scale + (b.scale - a.scale) * t;
+    vec4 to = b.turn;
+    if (a.turn.x * to.x + a.turn.y * to.y + a.turn.z * to.z + a.turn.w * to.w < 0.0) { to = { -to.x, -to.y, -to.z, -to.w }; };
+    vec4 q = { a.turn.x + (to.x - a.turn.x) * t, a.turn.y + (to.y - a.turn.y) * t, a.turn.z + (to.z - a.turn.z) * t, a.turn.w + (to.w - a.turn.w) * t };
+    f32 size = sqrtf(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
+    if (size > 0.0) { q = { q.x / size, q.y / size, q.z / size, q.w / size }; };
+    k.turn = q;
+    return k;
+};
+
+// What each bone does to the mesh, from where each is in its parent (`locals`, one for each of `bones`).
+void SkinPose(array<SkinBone> &bones, array<mat4x4> &locals, array<mat4x4> &out)
+{
+    out.set_size(bones.size());
+    array<mat4x4> globals;
+    globals.set_size(bones.size());
+    iterate<i, b&> bones
+    {
+        globals[i] = locals[i];
+        if (b.parent >= 0) { globals[i] = locals[i] * globals[b.parent]; };
+        out[i] = b.toBone * globals[i];
+    };
+};
+
+f32 AnimationSeconds(AnimationModel &animation) { return cast<f32>(animation.frames - 1) / animation.rate; };  // how long it lasts
+
+// Puts where `animation` has the bones it moves, `seconds` in (looping if `loop`, or staying on the last frame), into
+// `locals`; `boneOf` has the skin's bone numbers by the hashes of their names.
+void AnimationApply(AnimationModel &animation, f32 seconds, bool loop, hashtable<i32> &boneOf, array<mat4x4> &locals)
+{
+    if (animation.frames <= 0 || animation.keys.size() != animation.frames * animation.bones.size()) { return; };
+    f32 length = AnimationSeconds(animation);
+    f32 at = max_f32(seconds, 0.0);
+    if (length <= 0.0) { at = 0.0; }
+    elif (loop) { at = fmodf(at, length); }
+    else { at = min_f32(at, length); };
+    f32 frame = at * animation.rate;
+    i32 first = min_i32(cast<i32>(frame), animation.frames - 1);
+    i32 next = min_i32(first + 1, animation.frames - 1);
+    f32 part = frame - cast<f32>(first);
+    i32 count = animation.bones.size();
+    iterate<b, name&> animation.bones
+    {
+        i32 &bone := boneOf.find(name.hash());
+        if (!bone.valid || bone >= locals.size()) { continue; };
+        BoneKey k = BoneKeyBlend(animation.keys[first * count + b], animation.keys[next * count + b], part);
+        locals[bone] = BoneKeyMatrix(k);
+    };
+};
+
+// Each bone's place in its parent, `mix` of the way from `a` to `b` (0 is all a). Into `a`.
+void BlendLocals(array<mat4x4> &a, array<mat4x4> &b, f32 mix)
+{
+    iterate<i, m&> a
+    {
+        if (i >= b.size()) { break; };
+        BoneKey ka = BoneKeyFrom(m);
+        BoneKey kb = BoneKeyFrom(b[i]);
+        BoneKey k = BoneKeyBlend(ka, kb, mix);
+        m = BoneKeyMatrix(k);
+    };
+};

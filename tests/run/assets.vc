@@ -351,6 +351,109 @@ void testMeshes()
     check("meshes gone", gAssets.assets.size() == 0);
 };
 
+// Where a skinned vertex goes, as the shader puts it.
+vec3 Skinned(Vertex_p3f_t2f_c4b_j4b_w4b &v, array<mat4x4> &pose)
+{
+    vec4 p = { v.pos.x, v.pos.y, v.pos.z, 1.0 };
+    vec4 sum;
+    countup<j> 0..3
+    {
+        i32 bone = cast<i32>((v.joints >> cast<u8>(j * 8)) & 255);
+        f32 weight = cast<f32>((v.weights >> cast<u8>(j * 8)) & 255) / 255.0;
+        if (weight > 0.0) { sum = sum + (p * pose[bone]) * weight; };
+    };
+    return sum.xyz();
+};
+
+string gSkinShader = "UBO_Skinned Material;\nVS_IN Vertex_p3f_t2f_c4b_j4b_w4b\nFS_OUT vec4 outColor\nVERTEX_SHADER_CODE\nvoid main()\n{\n    ivec4 j = ivec4(joints * 255.0 + 0.5);\n    mat4 bones = Material.bones[j.x] * weights.x + Material.bones[j.y] * weights.y + Material.bones[j.z] * weights.z + Material.bones[j.w] * weights.w;\n    gl_Position = View.ortho * Model.model * bones * vec4(pos, 1.0);\n}\nFRAGMENT_SHADER_CODE\nvoid main() { outColor = Material.blendColor; }\n";
+
+// Skinned meshes and animations: tests/assets/arm.fbx, a 1 by 2 strip standing on the ground, its top half on a bone 1 up
+// that arm_bend.fbx turns 90 degrees about x in a second, so its top comes down to 1 up and 1 nearer.
+void testSkins()
+{
+    array<u8> block;
+    check("load arm.fbx", gFileManager.LoadFile("pictures:arm.fbx", block));
+    string name = "pictures:arm.fbx";
+    SkinModel arm;
+    check("arm", ReadFbxSkinned(name, block, arm) && arm.vertices.size() == 4 && arm.indices.size() == 6 && arm.bones.size() == 2);
+    iterate<i, part&> arm.parts { print("arm part: {} {} {}\n", part.first, part.count, part.material); };
+    iterate<i, bone&> arm.bones { print("arm bone {}: {}, parent {}\n", i, bone.name, bone.parent); };
+    block.set_size(block.size() / 2);
+    SkinModel cut;
+    check("arm cut short", !ReadFbxSkinned(name, block, cut));
+    check("load arm_bend.fbx", gFileManager.LoadFile("pictures:arm_bend.fbx", block));
+    name = "pictures:arm_bend.fbx";
+    AnimationModel bend;
+    check("arm_bend", ReadFbxAnimation(name, block, bend, 30.0) && bend.frames == 31 && bend.bones.size() == 2);
+    print("arm_bend: {} frames, {:.2f} seconds\n", bend.frames, AnimationSeconds(bend));
+    hashtable<i32> boneOf;
+    iterate<i, bone&> arm.bones { boneOf.insert(bone.name.hash(), i); };
+    i32 top = 0;                                                 // the top corner nearest +x
+    iterate<i, v&> arm.vertices { if (v.pos.y > 1.5 && v.pos.x > 0.5) { top = i; }; };
+    array<f32> times = { 0.0, 0.5, 1.0, 1.5 };
+    iterate<i, time> times
+    {
+        array<mat4x4> locals;
+        iterate<b, bone&> arm.bones { locals.append(bone.local); };
+        AnimationApply(bend, time, true, boneOf, locals);
+        array<mat4x4> pose;
+        SkinPose(arm.bones, locals, pose);
+        vec3 looping = Skinned(arm.vertices[top], pose);
+        locals.clear();
+        iterate<b, bone&> arm.bones { locals.append(bone.local); };
+        AnimationApply(bend, time, false, boneOf, locals);
+        SkinPose(arm.bones, locals, pose);
+        vec3 held = Skinned(arm.vertices[top], pose);
+        print("top at {:.1f}s: {:.2f} {:.2f} {:.2f} looping, {:.2f} {:.2f} {:.2f} not\n", time, looping.x, looping.y, looping.z, held.x, held.y, held.z);
+    };
+
+    // As assets, drawn: the strip seen from the front, 20 times its size, standing then bent.
+    gFileManager.LoadFile("pictures:arm.fbx", block);
+    check("write arm.fbx", gFileManager.SaveFile("src:arm.fbx", block));
+    gFileManager.LoadFile("pictures:arm_bend.fbx", block);
+    check("write arm_bend.fbx", gFileManager.SaveFile("src:arm_bend.fbx", block));
+    Put("skin.shader", gSkinShader);
+    Put("armskin.material", "renderpass: window\n\tshader: skin\n\tubo: UBO_Skinned\n\t\tblendColor: 0, 1, 0, 1\n");
+    SkinnedMesh &mesh := GetSkinnedMesh("arm");
+    Animation &animation := GetAnimation("arm_bend");
+    SkinnedMesh &missing := GetSkinnedMesh("nothing");
+    gAssets.Wait();
+    check("skinned mesh", mesh.IsLoaded() && mesh.parts.size() == 1 && mesh.parts[0].material.IsLoaded() && mesh.FindBone("Tip") == 1);
+    check("animation", animation.IsLoaded() && animation.Seconds() > 0.99 && animation.Seconds() < 1.01);
+    check("missing skinned mesh", !missing.IsLoaded());
+    print("arm: {:.1f} {:.1f} {:.1f}, {:.1f} by {:.1f} by {:.1f}\n", mesh.bounds.min.x, mesh.bounds.min.y, mesh.bounds.min.z, mesh.bounds.size.x, mesh.bounds.size.y, mesh.bounds.size.z);
+    array<f32> when = { 0.0, 1.0 };
+    iterate<i, seconds> when
+    {
+        if (!gFrames.Begin()) { check("begin", false); return; };
+        UBO_View view;
+        view.ortho = mat_ortho({ 0.0, 0.0, 64.0, 64.0 }, -100.0, 100.0);
+        pointer p := view;
+        gBindings.SetUniforms(UniformSlot.View, p);
+        UBO_Model place;
+        place.model = mat_scale({ 20.0, 20.0, 20.0 }) * mat_translate({ 16.0, 10.0, 0.0 });
+        p := place;
+        gBindings.SetUniforms(UniformSlot.Model, p);
+        array<mat4x4> pose;
+        mesh.Pose(animation, seconds, false, pose);
+        gFrames.BeginPass({ 0.0, 0.0, 0.0, 1.0 });
+        check("draw arm", mesh.Draw(gPass, pose) && !missing.Draw(gPass, pose));
+        gFrames.EndPass();
+        Screenshot shot;
+        check("capture", gFrames.EndAndCapture(shot));
+        array<i32, 4> at = { 26, 20, 26, 40 };                  // low down, and high up
+        countup<n> 0..1
+        {
+            i32 start = (at[n * 2 + 1] * 64 + at[n * 2]) * 4;
+            print("arm at {:.0f}s, {} {}: {} {} {}\n", seconds, at[n * 2], at[n * 2 + 1], shot.pixels[start], shot.pixels[start + 1], shot.pixels[start + 2]);
+        };
+    };
+    gAssets.Release(mesh);
+    gAssets.Release(animation);
+    gAssets.Release(missing);
+    check("skins gone", gAssets.assets.size() == 0);
+};
+
 // With "data:" alone, as a finished game has.
 void testData()
 {
@@ -472,6 +575,7 @@ void test()
     testMaterials();
     testMistakes();
     testMeshes();
+    testSkins();
     Stop();
     testData();
     testReloading();

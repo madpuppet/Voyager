@@ -10,6 +10,7 @@
 // the one named after the file itself (SM_Gauntlets.fbx draws with SM_Gauntlets.material), as the names of materials
 // inside .fbx files are rarely useful.
 import "obj.vc";
+import "skin_model.vc";
 import "core/compress.vc";
 import "std/text.vc";
 
@@ -41,6 +42,8 @@ struct FbxAxes
     f64 unitScale = 1.0;               // centimetres in a unit
 };
 
+struct CurveKeys { array<f64> times; array<f64> values; };
+
 struct FbxReader
 {
     string &name;                      // for errors
@@ -62,7 +65,9 @@ struct FbxReader
 
     bool Fail(string &why) { Error(name + " " + why); return false; };
 
-    bool Read()
+    bool Read() { return ReadTree() && Meshes(); };
+
+    bool ReadTree()                    // the node tree, into nodes and roots
     {
         if (data.size() < 27) { return Fail("isn't an .fbx file"); };
         string magic = "Kaydara FBX Binary  ";
@@ -81,7 +86,7 @@ struct FbxReader
             if (made < 0) { break; };
             roots.append(made);
         };
-        return Meshes();
+        return true;
     };
 
     // Reads the node at `at`, setting `made` to its index, or to -1 for the empty record that ends a list. Moves `at` past it.
@@ -378,7 +383,8 @@ struct FbxReader
                 depth += 1;
             };
             place = place * toVoyager;
-            if (!Mesh(g, place)) { return false; };
+            array<i32> &none;
+            if (!Mesh(g, place, -1, model, none)) { return false; };
         };
         if (model.indices.size() == 0) { return Fail("has no meshes with faces"); };
         model.material = path_name(name);
@@ -401,7 +407,9 @@ struct FbxReader
         return item;
     };
 
-    bool Mesh(i32 geometry, mat4x4 &place)
+    // Adds a mesh's polygons to `target`, moved by `place`: all of them, or only those of material number `only`. `made`,
+    // if it's there, gets the file's position number of each vertex added.
+    bool Mesh(i32 geometry, mat4x4 &place, i32 only, ObjModel &target, array<i32> &made)
     {
         array<f64> points;
         array<i32> polygons;
@@ -410,7 +418,8 @@ struct FbxReader
             return Fail("has a mesh without Vertices or PolygonVertexIndex");
         };
         ObjReader reader;
-        reader.model := model;
+        reader.model := target;
+        reader.points := made;
         reader.scale = 1.0;
         countup<i> 0..points.size() / 3 - 1
         {
@@ -446,6 +455,9 @@ struct FbxReader
             countup<i> 0..values.size() / 2 - 1 { reader.texCoords.append({ cast<f32>(values[i * 2]), cast<f32>(values[i * 2 + 1]) }); };
             if (Child(uvLayer, "UVIndex") >= 0 && !Whole(Child(uvLayer, "UVIndex"), uvIndex)) { return false; };
         };
+        array<i32> materials;                                    // each polygon's, or one for all of them
+        i32 materialLayer = Child(geometry, "LayerElementMaterial");
+        if (only >= 0 && materialLayer >= 0 && !Whole(Child(materialLayer, "Materials"), materials)) { return false; };
 
         // The corners of every polygon, and where each polygon ends in them. Meanwhile each polygon with normals votes on
         // which way round its triangles go.
@@ -469,6 +481,14 @@ struct FbxReader
             corners.append(c);
             if (last)
             {
+                i32 used = 0;
+                if (materials.size() == 1) { used = materials[0]; } elif (polygon < materials.size()) { used = materials[polygon]; };
+                if (only >= 0 && used != only)                   // another material's: left out
+                {
+                    corners.set_size(start);
+                    polygon += 1;
+                    continue;
+                };
                 if (corners.size() - start >= 3 && corners[start].normal >= 0)
                 {
                     vec3 a = reader.positions[corners[start].position];
@@ -497,6 +517,345 @@ struct FbxReader
         };
         return true;
     };
+
+    // ------------------------------------------------------------------ skins and animations
+
+    string ObjectName(i32 node)                                  // "Spine_0" of "Spine_0\0\1Model"
+    {
+        string full = Text(node, 1);
+        i32 end = 0;
+        while (end < full.size() && full[end] != 0) { end += 1; };
+        return full.substring(0, end);
+    };
+
+    mat4x4 Matrix(i32 node)                                      // a Matrix, Transform or TransformLink: 16 numbers, by rows
+    {
+        mat4x4 m = mat_identity();
+        array<f64> values;
+        if (!Numbers(node, values) || values.size() != 16) { return m; };
+        countup<i> 0..3 { m.rows[i] = { cast<f32>(values[i * 4]), cast<f32>(values[i * 4 + 1]), cast<f32>(values[i * 4 + 2]), cast<f32>(values[i * 4 + 3]) }; };
+        return m;
+    };
+
+    // The objects by id, and which Model each Model is in.
+    void Graph(i32 objects, hashtable<i32> &byId, hashtable<i64> &modelParents)
+    {
+        iterate<i, c> nodes[objects].children { byId.insert(Id(c, 0), c); };
+        i32 connections = Root("Connections");
+        if (connections < 0) { return; };
+        iterate<i, c> nodes[connections].children
+        {
+            if (nodes[c].name != "C" || Text(c, 0) != "OO") { continue; };
+            i32 &child := byId.find(Id(c, 1));
+            i32 &parent := byId.find(Id(c, 2));
+            if (child.valid && parent.valid && nodes[child].name == "Model" && nodes[parent].name == "Model") { modelParents.insert(Id(c, 1), Id(c, 2)); };
+        };
+    };
+
+    // The Models that aren't meshes, parents first, with their bones' places when nothing moves them, in the file's space.
+    void Bones(i32 objects, hashtable<i32> &byId, hashtable<i64> &modelParents, array<i32> &bones, array<i32> &parents, array<mat4x4> &globals)
+    {
+        array<i32> depths;
+        iterate<i, c> nodes[objects].children
+        {
+            if (nodes[c].name != "Model" || Text(c, 2) == "Mesh") { continue; };
+            i32 depth = 0;
+            i64 id = Id(c, 0);
+            while (modelParents.contains(id) && depth < 1000) { id = modelParents.find(id); depth += 1; };
+            bones.append(c);
+            depths.append(depth);
+        };
+        array<i32> sorted;                                       // by depth, keeping the file's order otherwise
+        i32 deepest = 0;
+        iterate<i, d> depths { deepest = max_i32(deepest, d); };
+        countup<d> 0..deepest { iterate<i, b> bones { if (depths[i] == d) { sorted.append(b); }; }; };
+        bones = sorted;
+        hashtable<i32> index;
+        iterate<i, b> bones { index.insert(Id(b, 0), i); };
+        iterate<i, b> bones
+        {
+            i32 parent = -1;
+            i64 id = Id(b, 0);
+            if (modelParents.contains(id)) { i32 &found := index.find(modelParents.find(id)); if (found.valid) { parent = found; }; };
+            parents.append(parent);
+            mat4x4 global = Local(b);
+            if (parent >= 0) { global = global * globals[parent]; };
+            globals.append(global);
+        };
+    };
+
+    // The skinned meshes in the file, their materials (named after the file's Materials), and the bones that move them.
+    bool Skinned(SkinModel &skin)
+    {
+        i32 objects = Root("Objects");
+        if (objects < 0) { return Fail("has no Objects"); };
+        hashtable<i32> byId;
+        hashtable<i64> modelParents;
+        Graph(objects, byId, modelParents);
+        FbxAxes axes = Axes();
+        mat4x4 toVoyager = AxesMatrix(axes);
+        mat4x4 fromVoyager = mat_inverse(toVoyager);
+
+        array<i32> boneNodes;
+        array<i32> parents;
+        array<mat4x4> globals;
+        Bones(objects, byId, modelParents, boneNodes, parents, globals);
+        if (boneNodes.size() == 0) { return Fail("has no bones"); };
+        if (boneNodes.size() > 255) { return Fail(string.format("has {} bones, and a skin can have 255", boneNodes.size())); };
+        hashtable<i32> boneOf;                                   // bone number by its Model's id
+        iterate<i, b> boneNodes
+        {
+            SkinBone bone;
+            bone.name = ObjectName(b);
+            bone.parent = parents[i];
+            bone.local = fromVoyager * Local(b) * toVoyager;
+            bone.toBone = fromVoyager * mat_inverse(globals[i]) * toVoyager;
+            skin.bones.append(bone);
+            boneOf.insert(Id(b, 0), i);
+        };
+
+        // What's connected to what: each cluster's bone, each skin's clusters, each mesh's skin, Model and materials.
+        hashtable<i32> clusterBone;                              // by the cluster's id
+        hashtable<i64> skinOf;                                   // the skin deformer, by the geometry's id
+        hashtable<i64> modelOf;                                  // the Model, by the geometry's id
+        array<i64> clusterParents;                               // each cluster's skin, beside clusterIds
+        array<i64> clusterIds;
+        array<i64> materialIds;                                  // Material connections, in order, beside materialModels
+        array<i64> materialModels;
+        i32 connections = Root("Connections");
+        if (connections >= 0)
+        {
+            iterate<i, c> nodes[connections].children
+            {
+                if (nodes[c].name != "C" || Text(c, 0) != "OO") { continue; };
+                i32 &child := byId.find(Id(c, 1));
+                i32 &parent := byId.find(Id(c, 2));
+                if (!child.valid || !parent.valid) { continue; };
+                string childKind = nodes[child].name;
+                string parentKind = nodes[parent].name;
+                if (childKind == "Model" && parentKind == "Deformer" && boneOf.contains(Id(c, 1))) { clusterBone.insert(Id(c, 2), boneOf.find(Id(c, 1))); }
+                elif (childKind == "Deformer" && parentKind == "Deformer") { clusterIds.append(Id(c, 1)); clusterParents.append(Id(c, 2)); }
+                elif (childKind == "Deformer" && parentKind == "Geometry") { skinOf.insert(Id(c, 2), Id(c, 1)); }
+                elif (childKind == "Geometry" && parentKind == "Model") { modelOf.insert(Id(c, 1), Id(c, 2)); }
+                elif (childKind == "Material" && parentKind == "Model") { materialIds.append(Id(c, 1)); materialModels.append(Id(c, 2)); };
+            };
+        };
+
+        iterate<gi, g> nodes[objects].children
+        {
+            if (nodes[g].name != "Geometry" || Text(g, 2) != "Mesh") { continue; };
+            i64 geometryId = Id(g, 0);
+            if (!skinOf.contains(geometryId)) { return Fail("has a mesh without a skin: " + ObjectName(g)); };
+            i64 skinId = skinOf.find(geometryId);
+
+            // Up to four bones for each of the mesh's points, the heaviest.
+            array<f64> points;
+            if (!Numbers(Child(g, "Vertices"), points)) { return Fail("has a mesh without Vertices"); };
+            i32 pointCount = points.size() / 3;
+            array<i32> joints;
+            array<f32> weights;
+            joints.set_size(pointCount * 4);
+            weights.set_size(pointCount * 4);
+            iterate<k, clusterId> clusterIds
+            {
+                if (clusterParents[k] != skinId) { continue; };
+                i32 &bone := clusterBone.find(clusterId);
+                i32 cluster = byId.find(clusterId);
+                if (!bone.valid) { continue; };
+                array<i32> indexes;
+                array<f64> amounts;
+                if (Child(cluster, "Indexes") < 0) { continue; };            // a bone that moves none of it
+                if (!Whole(Child(cluster, "Indexes"), indexes) || !Numbers(Child(cluster, "Weights"), amounts) || indexes.size() != amounts.size())
+                {
+                    return Fail("has a cluster whose Indexes and Weights don't match");
+                };
+                skin.bones[bone].toBone = fromVoyager * mat_inverse(Matrix(Child(cluster, "TransformLink"))) * toVoyager;
+                iterate<n, point> indexes
+                {
+                    if (point < 0 || point >= pointCount) { return Fail("has a cluster with a point that isn't there"); };
+                    f32 amount = cast<f32>(amounts[n]);
+                    i32 lightest = 0;
+                    countup<j> 1..3 { if (weights[point * 4 + j] < weights[point * 4 + lightest]) { lightest = j; }; };
+                    if (amount > weights[point * 4 + lightest]) { weights[point * 4 + lightest] = amount; joints[point * 4 + lightest] = bone; };
+                };
+            };
+            // The mesh is where its Models put it. (Clusters' Transforms would say so too, but Unreal writes the inverse of the
+            // bone's there instead, so they're left out, as Unreal's own importer does.)
+            mat4x4 place = mat_identity();
+            if (modelOf.contains(geometryId))
+            {
+                i64 id = modelOf.find(geometryId);
+                i32 depth = 0;
+                while (byId.contains(id) && depth < 1000)
+                {
+                    place = place * Local(byId.find(id));
+                    if (!modelParents.contains(id)) { break; };
+                    id = modelParents.find(id);
+                    depth += 1;
+                };
+            };
+            place = place * toVoyager;
+
+            // A part for each material of the mesh's Model, named after it.
+            array<string> materialNames;
+            if (modelOf.contains(geometryId))
+            {
+                i64 model = modelOf.find(geometryId);
+                iterate<k, m> materialModels { if (m == model) { materialNames.append(ObjectName(byId.find(materialIds[k]))); }; };
+            };
+            if (materialNames.size() == 0) { materialNames.append(path_name(name)); };
+            iterate<mi, materialName> materialNames
+            {
+                ObjModel part;
+                array<i32> from;
+                i32 only = mi;
+                if (materialNames.size() == 1) { only = -1; };
+                if (!Mesh(g, place, only, part, from)) { return false; };
+                if (part.indices.size() == 0) { continue; };
+                SkinPart made = { skin.indices.size(), part.indices.size(), materialName };
+                u32 base = cast<u32>(skin.vertices.size());
+                iterate<v, vertex&> part.vertices
+                {
+                    Vertex_p3f_t2f_c4b_j4b_w4b out;
+                    out.pos = vertex.pos;
+                    out.texCoord = vertex.texCoord;
+                    out.color = vertex.color;
+                    i32 point = from[v];
+                    f32 total = 0.0;
+                    countup<j> 0..3 { total += weights[point * 4 + j]; };
+                    if (total <= 0.0) { out.weights = 255; }                 // no bone: the first
+                    else
+                    {
+                        i32 left = 255;
+                        i32 heaviest = 0;
+                        countup<j> 0..3
+                        {
+                            i32 share = cast<i32>(weights[point * 4 + j] / total * 255.0 + 0.5);
+                            share = min_i32(share, left);
+                            left -= share;
+                            out.weights = out.weights | (cast<u32>(share) << cast<u8>(j * 8));
+                            out.joints = out.joints | (cast<u32>(joints[point * 4 + j]) << cast<u8>(j * 8));
+                            if (weights[point * 4 + j] > weights[point * 4 + heaviest]) { heaviest = j; };
+                        };
+                        out.weights += cast<u32>(left) << cast<u8>(heaviest * 8);   // what rounding left over
+                    };
+                    skin.vertices.append(out);
+                };
+                iterate<k, index> part.indices { skin.indices.append(index + base); };
+                skin.parts.append(made);
+            };
+        };
+        if (skin.indices.size() == 0) { return Fail("has no skinned meshes with faces"); };
+        return true;
+    };
+
+    // A curve's value at `time` (in the file's ticks), straight between its keys; `otherwise` if there's no curve.
+    f32 CurveAt(array<f64> &times, array<f64> &values, f64 time, f32 otherwise)
+    {
+        if (times.size() == 0 || values.size() != times.size()) { return otherwise; };
+        if (time <= times[0]) { return cast<f32>(values[0]); };
+        i32 last = times.size() - 1;
+        if (time >= times[last]) { return cast<f32>(values[last]); };
+        i32 low = 0;
+        i32 high = last;
+        while (high - low > 1) { i32 mid = (low + high) / 2; if (times[mid] <= time) { low = mid; } else { high = mid; }; };
+        f64 t = (time - times[low]) / (times[high] - times[low]);
+        return cast<f32>(values[low] + (values[high] - values[low]) * t);
+    };
+
+    // The file's first animation, sampled `rate` times a second: each bone's Lcl Translation, Lcl Rotation and Lcl Scaling.
+    bool Animation(AnimationModel &animation, f32 rate)
+    {
+        i32 objects = Root("Objects");
+        if (objects < 0) { return Fail("has no Objects"); };
+        hashtable<i32> byId;
+        hashtable<i64> modelParents;
+        Graph(objects, byId, modelParents);
+        FbxAxes axes = Axes();
+        mat4x4 toVoyager = AxesMatrix(axes);
+        mat4x4 fromVoyager = mat_inverse(toVoyager);
+
+        // Curves (KeyTime and KeyValueFloat) for each bone's channel: 3 for translation, rotation and scaling, x y z each.
+        hashtable<i32> boneOf;
+        array<i32> bones;
+        iterate<i, c> nodes[objects].children
+        {
+            if (nodes[c].name == "Model" && Text(c, 2) != "Mesh") { boneOf.insert(Id(c, 0), bones.size()); bones.append(c); };
+        };
+        if (bones.size() == 0) { return Fail("has no bones to move"); };
+        hashtable<i32> channelOf;                                // bone * 3 + channel, by the AnimationCurveNode's id
+        array<i32> curves;                                       // (bone * 3 + channel) * 3 + axis: an AnimationCurve, or -1
+        curves.set_size(bones.size() * 9);
+        iterate<i, c&> curves { c = -1; };
+        i32 connections = Root("Connections");
+        if (connections >= 0)
+        {
+            countup<pass> 0..1                                   // curve nodes on the first time round, then curves
+            {
+                iterate<i, c> nodes[connections].children
+                {
+                    if (nodes[c].name != "C" || Text(c, 0) != "OP") { continue; };
+                    string what = Text(c, 3);
+                    if (pass == 0)
+                    {
+                        i32 &bone := boneOf.find(Id(c, 2));
+                        if (!bone.valid) { continue; };
+                        i32 channel = -1;
+                        if (what == "Lcl Translation") { channel = 0; } elif (what == "Lcl Rotation") { channel = 1; } elif (what == "Lcl Scaling") { channel = 2; };
+                        if (channel >= 0) { channelOf.insert(Id(c, 1), bone * 3 + channel); };
+                    }
+                    else
+                    {
+                        i32 &channel := channelOf.find(Id(c, 2));
+                        i32 &curve := byId.find(Id(c, 1));
+                        if (!channel.valid || !curve.valid) { continue; };
+                        i32 axis = -1;
+                        if (what == "d|X") { axis = 0; } elif (what == "d|Y") { axis = 1; } elif (what == "d|Z") { axis = 2; };
+                        if (axis >= 0) { curves[channel * 3 + axis] = curve; };
+                    };
+                };
+            };
+        };
+
+        // Every curve's keys, and how long the animation is.
+        array<CurveKeys> keys;
+        keys.set_size(curves.size());
+        f64 end = 0.0;
+        iterate<i, curve> curves
+        {
+            if (curve < 0) { continue; };
+            if (!Numbers(Child(curve, "KeyTime"), keys[i].times) || !Numbers(Child(curve, "KeyValueFloat"), keys[i].values)) { return Fail("has a curve without keys"); };
+            if (keys[i].times.size() > 0) { end = max_f64(end, keys[i].times[keys[i].times.size() - 1]); };
+        };
+        f64 ticks = 46186158000.0;                               // in a second
+        animation.rate = rate;
+        animation.frames = cast<i32>(end / ticks * cast<f64>(rate) + 0.5) + 1;
+        iterate<i, b> bones { animation.bones.append(ObjectName(b)); };
+        vec3 zero;
+        vec3 one = { 1.0, 1.0, 1.0 };
+        countup<frame> 0..animation.frames - 1
+        {
+            f64 time = cast<f64>(frame) / cast<f64>(rate) * ticks;
+            iterate<i, b> bones
+            {
+                array<vec3, 3> channels;
+                channels[0] = SettingVec3(b, "Lcl Translation", zero);
+                channels[1] = SettingVec3(b, "Lcl Rotation", zero);
+                channels[2] = SettingVec3(b, "Lcl Scaling", one);
+                countup<channel> 0..2
+                {
+                    i32 at = (i * 3 + channel) * 3;
+                    channels[channel].x = CurveAt(keys[at].times, keys[at].values, time, channels[channel].x);
+                    channels[channel].y = CurveAt(keys[at + 1].times, keys[at + 1].values, time, channels[channel].y);
+                    channels[channel].z = CurveAt(keys[at + 2].times, keys[at + 2].values, time, channels[channel].z);
+                };
+                mat4x4 local = mat_scale(channels[2]) * Euler(channels[1]) * Euler(SettingVec3(b, "PreRotation", zero)) * mat_translate(channels[0]);
+                mat4x4 moved = fromVoyager * local * toVoyager;
+                animation.keys.append(BoneKeyFrom(moved));
+            };
+        };
+        return true;
+    };
 };
 
 // `name` is the file's, for errors and the material's name. False, having said why, if it can't be read.
@@ -507,4 +866,26 @@ bool ReadFbx(string &name, array<u8> &data, ObjModel &model)
     reader.data := data;
     reader.model := model;
     return reader.Read();
+};
+
+// The skinned meshes and bones in a file. `name` is the file's, for errors. False, having said why, if it can't be read.
+bool ReadFbxSkinned(string &name, array<u8> &data, SkinModel &skin)
+{
+    ObjModel unused;
+    FbxReader reader;
+    reader.name := name;
+    reader.data := data;
+    reader.model := unused;
+    return reader.ReadTree() && reader.Skinned(skin);
+};
+
+// The first animation in a file, `rate` frames a second.
+bool ReadFbxAnimation(string &name, array<u8> &data, AnimationModel &animation, f32 rate)
+{
+    ObjModel unused;
+    FbxReader reader;
+    reader.name := name;
+    reader.data := data;
+    reader.model := unused;
+    return reader.ReadTree() && reader.Animation(animation, rate);
 };

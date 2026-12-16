@@ -17,6 +17,7 @@ import "textures.vc";
 import "shaders.vc";
 import "materials.vc";
 import "meshes.vc";
+import "skinned_meshes.vc";
 import "fonts.vc";
 import "sounds.vc";
 import "shad_files.vc";
@@ -91,7 +92,7 @@ struct Assets
         stopping = false;
         farm := new WorkerFarm;
         farm.Start(ThreadGUID.AssetManager, "assets", clamp_i32(cpu_count() - 2, 2, 8));
-        kinds = { TextureKind(), ShaderKind(), MaterialKind(), MeshKind(), FontKind(), SoundKind(), ShadFileKind(), UIAssetKind() };
+        kinds = { TextureKind(), ShaderKind(), MaterialKind(), MeshKind(), SkinnedMeshKind(), AnimationKind(), FontKind(), SoundKind(), ShadFileKind(), UIAssetKind() };
     };
 
     // On the main thread, before gFrames.Stop. Frees every asset, whether or not it's been released.
