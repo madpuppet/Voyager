@@ -1,0 +1,50 @@
+// Materials without a GPU: a .material's uniforms are read into an object of the struct it names (made with new(type)),
+// saved and read back as bytes, then made again as AskFor does, with texture and sampler numbers put in by where they go.
+import "assets/materials.vc";
+struct UBO_Test { vec4 blendColor; array<texidx4, 2> tex; array<smpidx4, 2> smp; f32 scale; };
+void SetText(SourceFile &f, string &text) { f.data.clear(); iterate<i, c> text { f.data.append(c); }; };
+i32 main()
+{
+    {
+        array<SourceFile> files;
+        SourceFile f;
+        f.path = "test.material";
+        SetText(f, "renderpass: main\n    shader: s\n    ubo: UBO_Test\n        blendColor: 1, 0.5, 0.25, 1\n        scale: 3\n        tex: grass, flower, rock\n        tex[1]: sky\n        smp[1]: lllrrn\n");
+        files.append(f);
+        Material m;
+        print("build {}\n", m.Build(files));
+        BinaryWriter w;
+        m.Write(w);
+        Material back;
+        BinaryReader r;
+        r.Open(w.data);
+        print("read {}\n", back.Read(r));
+        MaterialPassData &d := back.data.passes[0];
+        print("{} textures, {} samplers\n", d.textures.size(), d.samplers.size());
+        iterate<i, t&> d.textures { print("  {} at {} {} {}\n", t.name, t.at.member, t.at.item, t.at.lane); };
+        iterate<i, s&> d.samplers { print("  sampler at {} {} {}\n", s.at.member, s.at.item, s.at.lane); };
+        i32 b1 = heapAllocations();
+        pointer values := new(FindStruct(d.uniforms));
+        BinaryReader vr;
+        vr.Open(d.values);
+        print("values {}\n", vr.Read(values));
+        iterate<i, t&> d.textures { PutNumber(values, t.at, 40 + i); };
+        PutNumber(values, d.samplers[0].at, 77);
+        UBO_Test &u := values;
+        print("{} {} {} {} scale {}\n", u.blendColor.x, u.blendColor.y, u.blendColor.z, u.blendColor.w, u.scale);
+        print("tex0 {} {} {} {}, tex1 {} {}, smp1 {}\n", u.tex[0].x, u.tex[0].y, u.tex[0].z, u.tex[0].w, u.tex[1].x, u.tex[1].y, u.smp[1].x);
+        delete values;
+        print("uniforms object freed: {}\n", heapAllocations() == b1);
+        array<SourceFile> bad;
+        SourceFile b = f;
+        SetText(b, "renderpass: main\n    shader: s\n    ubo: UBO_Test\n        tex[2]: grass\n");
+        bad.append(b);
+        Material mb;
+        print("bad index builds: {}\n", mb.Build(bad));
+        SetText(b, "renderpass: main\n    shader: s\n    ubo: UBO_Test\n        scale[1]: 2\n");
+        bad[0] = b;
+        Material mc;
+        print("index on a number builds: {}\n", mc.Build(bad));
+    };
+    return 0;
+};

@@ -1,0 +1,16 @@
+build true
+read true
+4 textures, 1 samplers
+  grass at 1 0 0
+  flower at 1 0 1
+  rock at 1 0 2
+  sky at 1 1 0
+  sampler at 2 1 0
+values true
+1.0 0.5 0.25 1.0 scale 3.0
+tex0 40 41 42 0, tex1 43 0, smp1 77
+uniforms object freed: true
+ERROR: test.material: UBO_Test has no tex[2]
+bad index builds: false
+ERROR: test.material: UBO_Test has no scale[1]
+index on a number builds: false

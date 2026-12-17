@@ -19,8 +19,11 @@ import "gfx/frames.vc";
 import "gfx/glsl.vc";
 import "gfx/passes.vc";
 
-struct MaterialTexture { i32 offset; string name; };             // where in the uniforms its number goes
-struct MaterialSampler { i32 offset; SamplerSettings settings; };
+// Where in the uniforms a texture's, image's or sampler's number goes: field `member` of the struct (as reflection lists
+// them), item `item` of it if it's an array (-1 if not), and `lane` 0..3 of that texidx4, imgidx4 or smpidx4.
+struct UniformAt { i32 member; i32 item; i32 lane; };
+struct MaterialTexture { UniformAt at; string name; };
+struct MaterialSampler { UniformAt at; SamplerSettings settings; };
 
 struct MaterialPassData
 {
@@ -31,21 +34,21 @@ struct MaterialPassData
     bool depthRead;
     bool depthWrite;
     string uniforms;                   // the struct, and its contents
-    array<u8> values;
+    array<u8> values;                  // saved with BinaryWriter
     array<MaterialTexture> textures;
     array<MaterialTexture> images;     // that compute shaders write
     array<MaterialSampler> samplers;
 };
 struct MaterialData { i64 structs; array<MaterialPassData> passes; };           // structs: a hash of the uniforms' fields
 
-struct TextureUse { i32 offset; Texture &texture; };
+struct TextureUse { UniformAt at; Texture &texture; };
 
 struct MaterialPass
 {
     i32 pass = -1;                     // from AddRenderPass, or kComputePass
     i32 source;                        // in MaterialData's passes
     reflect_type &uniforms;
-    array<u8> values;
+    pointer values;                    // a `uniforms`, made with new(type); Free deletes it
     array<TextureUse> textures;
     array<TextureUse> images;
     Shader &shader;
@@ -69,8 +72,8 @@ struct Material : Asset
     {
         MaterialPass &found := FindPass(pass);
         if (!found.valid) { return false; };
-        iterate<i, t&> found.textures { PutNumber(found.values, t.offset, t.texture.Index()); };            // they change when reloaded
-        iterate<i, t&> found.images { PutNumber(found.values, t.offset, t.texture.ImageIndex()); };
+        iterate<i, t&> found.textures { PutNumber(found.values, t.at, t.texture.Index()); };                // they change when reloaded
+        iterate<i, t&> found.images { PutNumber(found.values, t.at, t.texture.ImageIndex()); };
         gBindings.SetUniforms(UniformSlot.Material, Uniforms(pass));
         if (!lines) { gFrames.BindPipeline(found.pipeline.pipeline); return true; };
         if (!found.lines.valid)
@@ -101,8 +104,7 @@ struct Material : Asset
         pointer none;
         MaterialPass &found := FindPass(pass);
         if (!found.valid) { return none; };
-        rawptr first := found.values[0];
-        return PointerMake(cast<i64>(first), found.uniforms);
+        return found.values;
     };
 
     MaterialPass &FindPass(i32 pass)   // empty if it can't be drawn with
@@ -182,12 +184,24 @@ struct Material : Asset
         reflect_type &type := FindStruct(name);
         if (!type.valid) { Error(string.format("{}: the program has no struct called '{}'", path, name)); return false; };
         pass.uniforms = name;
-        pass.values.clear();
-        pass.values.set_size(type.size);
         pass.textures.clear();
         pass.images.clear();
         pass.samplers.clear();
-        rawptr first := pass.values[0];
+        pointer values := new(type);                             // filled in here, then saved as bytes in pass.values
+        bool ok = ReadFields(node, path, pass, values);
+        if (ok)
+        {
+            BinaryWriter writer;
+            writer.Write(values);
+            pass.values = writer.data;
+        };
+        delete values;
+        return ok;
+    };
+
+    bool ReadFields(ShadNode &node, string &path, MaterialPassData &pass, pointer values)
+    {
+        reflect_type &type := values.type;
         iterate<i, line&> node.children
         {
             string field;                                        // "tex" or "tex[1]"
@@ -200,45 +214,44 @@ struct Material : Asset
             {
                 string member = m.name;
                 if (!member.equals_ignore_case(field)) { continue; };
-                reflect_type &of := m.type;
-                i32 count = 1;
-                if (m.type.type == ReflectionType.array) { of := m.type.itemType; count = m.type.count; };
-                found = item >= 0 && item < count;
-                ok = found && ReadValue(line, pass, of, m.offset + item * of.size, cast<i64>(first));
+                UniformAt at = { n, -1, 0 };
+                pointer value := values.member(n);
+                if (m.type.type == ReflectionType.array) { at.item = item; value := value.item(item); found = value.valid; }
+                else { found = item == 0; };
+                ok = found && ReadValue(line, pass, value, at);
                 break;
             };
-            if (!found) { Error(string.format("{}: {} has no {}", path, name, line.field)); return false; };
-            if (!ok) { Error(string.format("{}: {} in {} can't be '{}'", path, line.field, name, line.Text(0))); return false; };
+            if (!found) { Error(string.format("{}: {} has no {}", path, type.name, line.field)); return false; };
+            if (!ok) { Error(string.format("{}: {} in {} can't be '{}'", path, line.field, type.name, line.Text(0))); return false; };
         };
         return true;
     };
 
-    bool ReadValue(ShadNode &line, MaterialPassData &pass, reflect_type &type, i32 offset, i64 start)
+    bool ReadValue(ShadNode &line, MaterialPassData &pass, pointer value, UniformAt at)
     {
-        rawptr at = cast<rawptr>(start + cast<i64>(offset));
         i32 names = min_i32(line.values.size(), 4);
-        string name = type.name;
+        string name = value.type.name;
         switch (name)
         {
-            case "f32": f32 &f := at; f = line.F32(0);
-            case "i32": i32 &n := at; n = line.I32(0);
-            case "vec4": vec4 &v := at; v = line.Vec4(0);
-            case "ivec4": ivec4 &v := at; v = line.IVec4(0);
+            case "f32": f32 &f := value; f = line.F32(0);
+            case "i32": i32 &n := value; n = line.I32(0);
+            case "vec4": vec4 &v := value; v = line.Vec4(0);
+            case "ivec4": ivec4 &v := value; v = line.IVec4(0);
             case "mat4x4":                                       // three angles in degrees, then the scale, then the position
-                mat4x4 &m := at;
+                mat4x4 &m := value;
                 vec3 turn = line.Vec3(0) * 0.017453292;
                 mat4x4 turned = mat_euler(turn.x, turn.y, turn.z);
                 mat4x4 scaled = mat_scale(line.Vec3(3));
                 mat4x4 moved = mat_translate(line.Vec3(6));
                 m = turned * scaled;
                 m = m * moved;
-            case "texidx4": countup<i> 0..names - 1 { pass.textures.append({ offset + i * 4, line.Text(i) }); };
-            case "imgidx4": countup<i> 0..names - 1 { pass.images.append({ offset + i * 4, line.Text(i) }); };
+            case "texidx4": countup<i> 0..names - 1 { pass.textures.append({ { at.member, at.item, i }, line.Text(i) }); };
+            case "imgidx4": countup<i> 0..names - 1 { pass.images.append({ { at.member, at.item, i }, line.Text(i) }); };
             case "smpidx4":
                 countup<i> 0..names - 1
                 {
                     MaterialSampler sampler;
-                    sampler.offset = offset + i * 4;
+                    sampler.at = { at.member, at.item, i };
                     if (!ReadSampler(line.Text(i), sampler.settings)) { return false; };
                     pass.samplers.append(sampler);
                 };
@@ -276,12 +289,15 @@ struct Material : Asset
             if (from.pass.size() > 0) { pass.pass = FindRenderPass(from.pass); };
             if (pass.pass == -1) { Log("Asset", string.format("{} is for a pass that isn't here: {}", info.name, from.pass)); continue; };
             pass.uniforms := FindStruct(from.uniforms);
-            pass.values = from.values;
+            pass.values := new(pass.uniforms);
+            BinaryReader reader;
+            reader.Open(from.values);
+            if (!reader.Read(pass.values)) { delete pass.values; };              // Make reports it
             pass.shader := GetShader(from.shader);
             gAssets.WaitFor(me, pass.shader);
             iterate<t, texture&> from.textures { AskForTexture(texture, pass.textures); };
             iterate<t, texture&> from.images { AskForTexture(texture, pass.images); };
-            iterate<s, sampler&> from.samplers { PutNumber(pass.values, sampler.offset, gBindings.FindSampler(sampler.settings)); };
+            iterate<s, sampler&> from.samplers { PutNumber(pass.values, sampler.at, gBindings.FindSampler(sampler.settings)); };
             passes.append(pass);
         };
     };
@@ -289,7 +305,7 @@ struct Material : Asset
     {
         Asset me := this;
         TextureUse used;
-        used.offset = from.offset;
+        used.at = from.at;
         used.texture := GetTexture(from.name);
         gAssets.WaitFor(me, used.texture);
         list.append(used);
@@ -300,6 +316,7 @@ struct Material : Asset
         iterate<i, pass&> passes
         {
             MaterialPassData &from := data.passes[pass.source];
+            if (!pass.values.valid) { Error(string.format("the material {} has uniforms that aren't a {}", info.name, from.uniforms)); return false; };
             if (!pass.shader.IsLoaded()) { Error(string.format("can't draw with the material {}, as its shader {} didn't load", info.name, from.shader)); return false; };
             if (pass.shader.data.compute != (pass.pass == kComputePass))
             {
@@ -337,6 +354,7 @@ struct Material : Asset
         iterate<i, pass&> passes
         {
             gAssets.Release(pass.shader);
+            delete pass.values;
             iterate<t, used&> pass.textures { gAssets.Release(used.texture); };
             iterate<t, used&> pass.images { gAssets.Release(used.texture); };
         };
@@ -344,11 +362,12 @@ struct Material : Asset
     };
 };
 
-void PutNumber(array<u8> &values, i32 offset, i32 number)
+void PutNumber(pointer values, UniformAt &at, i32 number)
 {
-    rawptr at := values[offset];
-    i32 &n := at;
-    n = number;
+    pointer field := values.member(at.member);
+    if (at.item >= 0) { field := field.item(at.item); };
+    i32 &n := field.member(at.lane);
+    if (n.valid) { n = number; };
 };
 
 // Six letters: the filter when smaller, when bigger and between mips (linear or nearest), wrapping across and down (repeat,
@@ -377,7 +396,7 @@ AssetKind MaterialKind()
     AssetKind kind;
     kind.name = "Material";
     kind.ext = ".vamat";
-    kind.version = 100;                // Vahl's hold different things
+    kind.version = 101;                // Vahl's hold different things
     kind.sources = { ".material" };
     kind.make = [] () { Material &m := new Material; Asset a := m; return a; };
     return kind;
