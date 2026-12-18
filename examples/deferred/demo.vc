@@ -1,6 +1,7 @@
 import "render/deferred_lighting.vc";
 import "tile_controls.vc";
 import "rays.vc";
+import "measure.vc";
 
 struct Inspection { mat4x4 inverseVP; texidx4 textures; ivec4 options; vec4 exposure; };
 
@@ -14,6 +15,7 @@ struct DeferredDemo
     Pipeline inspection;
     RayDemo rays;
     bool ground;
+    LightingStats stats;
     bool shadowTried;
     bool shadowReady;
     bool castShadows;
@@ -61,6 +63,7 @@ struct DeferredDemo
         shadowReady = false;
         castShadows = false;
         shadowMask = false;
+        stats.meter.Destroy();
         rays.Destroy();
         lighting.Destroy();
         inspection.Destroy();
@@ -78,7 +81,9 @@ struct DeferredDemo
         if (mode < 0 || mode > 8) { mode = 0; };
         if (rays.mode == 0)
         {
-            if (!buffer.Resize(w, h) || !buffer.Begin()) { return false; };
+            if (!buffer.Resize(w, h)) { return false; };
+            if (lighting.measure) { gGpuTimers.Begin("geometry"); };
+            if (!buffer.Begin()) { return false; };
             pointer view := camera;
             gBindings.SetUniforms(UniformSlot.View, view);
             gFrames.BindPipeline(geometry);
@@ -86,11 +91,23 @@ struct DeferredDemo
             if (ground) { vertices += 6; };
             gFrames.Draw(0, vertices);
             gFrames.EndPass();
+            if (lighting.measure) { gGpuTimers.End(); };
             if (mode == 0)
             {
                 RayScene &scene;
                 if (castShadows) { scene := rays.scene; };
+                if (stats.paired)
+                {
+                    // Use the same surfaces, light list and TLAS for both draws.
+                    lighting.referencePass = true;
+                    lighting.pointShadows = 1;
+                    bool ok = lighting.DrawWithShadows(buffer, lights, scene, false);
+                    lighting.referencePass = false;
+                    lighting.pointShadows = 2;
+                    if (!ok || !stats.meter.Record(lighting.hdr, 0)) { return false; };
+                };
                 if (!lighting.DrawWithShadows(buffer, lights, scene, shadowMask)) { return false; };
+                if (stats.paired && !stats.meter.Record(lighting.hdr, 256)) { return false; };
                 if (shadowMask) { mode = 9; };
             };
         };
@@ -102,6 +119,7 @@ struct DeferredDemo
         inspect.exposure.x = exposure;
         pointer p := inspect;
         gBindings.SetUniforms(UniformSlot.Material, p);
+        if (lighting.measure) { gGpuTimers.Begin("display"); };
         gFrames.BeginPass({ 0.0, 0.0, 0.0, 1.0 });
         if (rays.mode != 0)
         {
@@ -111,6 +129,7 @@ struct DeferredDemo
         else { gFrames.BindPipeline(inspection); };
         gFrames.Draw(0, 3);
         gFrames.EndPass();
+        if (lighting.measure) { gGpuTimers.End(); };
         return true;
     };
 };

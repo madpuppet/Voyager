@@ -40,6 +40,8 @@ struct ConsoleOverlay
     i64 fpsStart;
     i32 fpsFrames;
     string fpsText;
+    string stats;
+    string detail;
 
     void AddFpsCommand()
     {
@@ -85,6 +87,8 @@ struct ConsoleOverlay
     {
         if (ready) { pipeline.Destroy(); ready = false; };
         vertices.free();
+        stats.free();
+        detail.free();
         ResetFps();
         shown = 0.0;
         last = 0;
@@ -162,6 +166,15 @@ struct ConsoleOverlay
         };
     };
 
+    void HudLine(string &text, i32 &y)
+    {
+        if (text.size() == 0) { return; };
+        i32 width = (min_i32(columns, text.size()) + 1) * 6 * scale;
+        Quad(0, y, width, 11 * scale, 0x7f7f7f7f7f, 0xda080402);
+        Text(text, 0, y + 2 * scale, 0xffffffff);
+        y += 11 * scale;
+    };
+
     void Draw()
     {
         if (!gConsole.started) { return; };
@@ -175,11 +188,12 @@ struct ConsoleOverlay
         if (showFps) { SampleFps(timer_now(), timer_ticks_per_second()); }
         else { if (fpsStart != 0) { ResetFps(); }; };
         BuildConsole(w, h);
-        if (shown == 0.0 && fpsText.size() > 0)
+        if (shown == 0.0)
         {
-            i32 width = (min_i32(columns, fpsText.size()) + 1) * 6 * scale;
-            Quad(0, 0, width, 11 * scale, 0x7f7f7f7f7f, 0xda080402);
-            Text(fpsText, 0, 2 * scale, 0xffffffff);
+            i32 y = 0;
+            HudLine(fpsText, y);
+            HudLine(stats, y);
+            HudLine(detail, y);
         };
         if (vertices.size() == 0 || (!ready && !Make())) { return; };
 

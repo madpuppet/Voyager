@@ -1,0 +1,31 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#define COMPUTE
+#include "bindings.glsl"
+
+// One dispatch per lighting result. Read the linear texture before display
+// mapping and write disjoint halves of a small, per-frame readback buffer.
+layout(local_size_x=128) in;
+layout(set=1,binding=3) uniform Meter { ivec4 imageInfo; } meter;
+layout(std430,set=2,binding=0) writeonly buffer Results { vec4 sums[]; };
+shared vec3 partial[128];
+
+void main()
+{
+    ivec4 info = meter.imageInfo;
+    int lane = int(gl_LocalInvocationIndex);
+    vec3 total = vec3(0);
+    for (int i = int(gl_GlobalInvocationID.x); i < info.y * info.z; i += 128 * 256)
+    {
+        ivec2 p = ivec2(i % info.y, i / info.y);
+        total += texelFetch(sampler2D(globalTextures2d[info.x], globalSamplers[3]), p, 0).rgb;
+    }
+    partial[lane] = total;
+    barrier();
+    for (int stepSize = 64; stepSize > 0; stepSize >>= 1)
+    {
+        if (lane < stepSize) partial[lane] += partial[lane + stepSize];
+        barrier();
+    }
+    if (lane == 0) sums[info.w + int(gl_WorkGroupID.x)] = vec4(partial[0], 0);
+}

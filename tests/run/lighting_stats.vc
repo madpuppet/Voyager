@@ -1,0 +1,41 @@
+// Two warm-up frames followed by 64 synthetic results. No GPU required.
+import "../../examples/deferred/measure.vc";
+i32 main()
+{
+    LightingStats stats;
+    stats.active = true;
+    stats.paired = true;
+    gFrames.extent.width = 512;
+    gFrames.extent.height = 256;
+    array<vec4, 512> values;
+    countup<i> 0..255
+    {
+        values[i] = { 512.0, 1024.0, 1536.0, 0.0 };
+        values[i+256] = { 256.0, 1536.0, 1024.0, 0.0 };
+    };
+    stats.meter.frames[0].points.mapped := values[0];
+    stats.meter.frames[1].points.mapped := values[0];
+    gGpuTimers.mask = 0xffffffffffffffff;
+    GpuTime a;
+    a.name = "reference";
+    a.ms = 0.150;
+    gGpuTimers.times.append(a);
+    a.name = "lighting";
+    a.ms = 0.251;
+    gGpuTimers.times.append(a);
+    countup<i> 0..65
+    {
+        gFrames.index = i % 2;
+        stats.Begin("512 lights P2 AB x1 T");
+    };
+    print("{}\n{}\n",gConsoleOverlay.stats,gConsoleOverlay.detail);
+    if (gConsoleOverlay.detail != "HDR full 1.0000 2.0000 3.0000  sampled 0.5000 3.0000 2.0000") { return 1; };
+    gFrames.extent.width = 1024;
+    stats.Begin("512 lights P2 AB x1 T");
+    if (stats.samples != 0 || gConsoleOverlay.detail.size() != 0 || stats.warmup != 1) { return 2; };
+    stats.active = false;
+    stats.Begin("");
+    if (gConsoleOverlay.stats.size() != 0) { return 3; };
+    gGpuTimers.times.free();
+    return 0;
+};

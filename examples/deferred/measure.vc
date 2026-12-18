@@ -1,0 +1,150 @@
+import "render/deferred_lighting.vc";
+import "../load_shader.vc";
+
+// Each frame slot is read only after gFrames.Begin has waited for its fence.
+struct HdrMeter
+{
+    Pipeline pipeline;
+    array<LightStorage, 2> frames;
+
+    bool Record(GpuTexture &hdr, i32 offset)
+    {
+        if (pipeline.handle == cast<VkPipeline>(0))
+        {
+            array<u8> code;
+            if (!LoadShader("hdr_sum.comp", code) || !pipeline.MakeCompute("sum linear HDR", code)) { return false; };
+        };
+        LightStorage &slot := frames[gFrames.index];
+        if (slot.pool == cast<VkDescriptorPool>(0) && !slot.AllocateSet()) { return false; };
+        if (!slot.Ensure(slot.points, 8192, 0, true) || !slot.Ensure(slot.masks, 4, 1, false)) { return false; };
+        ivec4 info = { hdr.index, hdr.width, hdr.height, offset };
+        pointer p := info;
+        gBindings.SetUniforms(UniformSlot.Material, p);
+        gFrames.BindPipeline(pipeline);
+        slot.Bind(VkPipelineBindPoint.VK_PIPELINE_BIND_POINT_COMPUTE);
+        gFrames.Dispatch(256, 1, 1);
+        if (offset != 0)
+        {
+            VkMemoryBarrier2 barrier;
+            barrier.srcStageMask = VkPipelineStageFlags2.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+            barrier.srcAccessMask = VkAccessFlags2.VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+            barrier.dstStageMask = VkPipelineStageFlags2.VK_PIPELINE_STAGE_2_HOST_BIT;
+            barrier.dstAccessMask = VkAccessFlags2.VK_ACCESS_2_HOST_READ_BIT;
+            VkDependencyInfo sync;
+            sync.memoryBarrierCount = 1;
+            sync.pMemoryBarriers := barrier;
+            vkCmdPipelineBarrier2(gFrames.commands, sync);
+        };
+        return true;
+    };
+
+    vec3 Mean(i32 index, i32 offset, i32 pixels)
+    {
+        array<vec4, 512> &values := frames[index].points.mapped;
+        vec3 total;
+        countup<i> 0..255
+        {
+            vec4 v = values[offset + i];
+            vec3 rgb = { v.x, v.y, v.z };
+            total += rgb;
+        };
+        return total * (1.0 / cast<f32>(pixels));
+    };
+
+    void Destroy()
+    {
+        if (pipeline.handle != cast<VkPipeline>(0)) { pipeline.Destroy(); };
+        iterate<i, slot&> frames
+        {
+            if (slot.pool == cast<VkDescriptorPool>(0)) { continue; };
+            LightStorage old = slot;
+            gGpu.Later([old] () { old.Free(); });
+            LightStorage empty;
+            slot = empty;
+        };
+    };
+};
+
+struct LightingStats
+{
+    bool active;
+    bool paired;
+    HdrMeter meter;
+    string config;
+    u32 width;
+    u32 height;
+    i32 warmup;
+    i32 samples;
+    f64 geometry;
+    f64 tiles;
+    f64 lighting;
+    f64 reference;
+    f64 display;
+    vec3 full;
+    vec3 sampled;
+
+    void Clear()
+    {
+        samples = 0;
+        geometry = 0.0;
+        tiles = 0.0;
+        lighting = 0.0;
+        reference = 0.0;
+        display = 0.0;
+        full = { 0.0, 0.0, 0.0 };
+        sampled = full;
+    };
+
+    void Begin(string &label)
+    {
+        if (!active && config.size() == 0) { return; };
+        if (!active || config != label || width != gFrames.extent.width || height != gFrames.extent.height)
+        {
+            Clear();
+            width = gFrames.extent.width;
+            height = gFrames.extent.height;
+            config = label;
+            warmup = 2;
+            gConsoleOverlay.stats = label;
+            gConsoleOverlay.detail = "";
+        };
+        if (warmup > 0) { warmup -= 1; return; };
+        array<GpuTime> times = gGpuTimers.Times();
+        iterate<i, t&> times
+        {
+            if (t.name == "geometry") { geometry += t.ms; };
+            if (t.name == "tiles") { tiles += t.ms; };
+            if (t.name == "lighting") { lighting += t.ms; };
+            if (t.name == "reference") { reference += t.ms; };
+            if (t.name == "display") { display += t.ms; };
+        };
+        if (paired)
+        {
+            i32 pixels = cast<i32>(gFrames.extent.width * gFrames.extent.height);
+            full += meter.Mean(gFrames.index, 0, pixels);
+            sampled += meter.Mean(gFrames.index, 256, pixels);
+        };
+        samples += 1;
+        if (samples < 64) { return; };
+        f64 us = 1000.0 / cast<f64>(samples);
+        string line = config;
+        if (gGpuTimers.mask == 0) { line += "  GPU timers unavailable"; }
+        elif (paired)
+        {
+            line += string.format("  GPU us: full {:.1f} sampled {:.1f}", reference * us, lighting * us);
+        }
+        else
+        {
+            line += string.format("  us: G {:.1f} tile {:.1f} light {:.1f} out {:.1f}", geometry * us, tiles * us, lighting * us, display * us);
+        };
+        gConsoleOverlay.stats = line;
+        if (paired)
+        {
+            f32 inv = 1.0 / cast<f32>(samples);
+            vec3 a = full * inv;
+            vec3 b = sampled * inv;
+            gConsoleOverlay.detail = string.format("HDR full {:.4f} {:.4f} {:.4f}  sampled {:.4f} {:.4f} {:.4f}", a.x, a.y, a.z, b.x, b.y, b.z);
+        };
+        Clear();
+    };
+};

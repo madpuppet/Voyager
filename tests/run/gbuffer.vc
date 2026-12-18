@@ -180,6 +180,20 @@ void testPointShadows(DeferredDemo &demo)
         demo.lighting.raySamples = 2;
         demo.lighting.freezeRays = true;
         check("budget covers both", captureLights(demo, shot) && is(shot, 0.38, 0.90, 0, 184, 0));
+        // The two contributors fit the budget. Both HDR reductions must agree.
+        demo.stats.paired = true;
+        demo.lighting.measure = true;
+        i32 slot = gFrames.index;
+        if (captureLights(demo, shot))
+        {
+            vec3 a = demo.stats.meter.Mean(slot, 0, shot.width * shot.height);
+            vec3 b = demo.stats.meter.Mean(slot, 256, shot.width * shot.height);
+            vec3 diff = a - b;
+            check("paired linear HDR", a.x > 0.0 && a.y > 0.0 && diff.length() < 0.0001);
+        }
+        else { check("paired capture", false); };
+        demo.stats.paired = false;
+        demo.lighting.measure = false;
         demo.lighting.raySamples = 1;
         compareLights(demo);
         // Eight identical visible lights sampled with one ray must recover the whole sum.

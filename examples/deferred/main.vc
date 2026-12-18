@@ -8,6 +8,8 @@ bool gRayShadows = true;
 i32 gPointShadows;
 i32 gRaySamples = 2;
 bool gFreezeRays;
+bool gCompare;
+bool gShowGpu;
 bool gShowShadows;
 bool gGround = true;
 f32 gShadowBias = 0.003;
@@ -57,6 +59,8 @@ i32 main(array<string> &args)
     p := gPointShadows; CmdLineAdd("ray.points", "point shadows: 0 off, 1 full, 2 stochastic", p);
     p := gRaySamples; CmdLineAdd("ray.samples", "stochastic point shadow rays per pixel, 1 to 8", p);
     p := gFreezeRays; CmdLineAdd("ray.freeze", "freeze the stochastic sample pattern", p);
+    p := gCompare; CmdLineAdd("ray.compare", "measure full and sampled lighting together on the same frame", p);
+    p := gShowGpu; CmdLineAdd("show.gpu", "deferred GPU pass times in microseconds", p);
     p := gShowShadows; CmdLineAdd("show.shadows", "show direct sun visibility in the lit view", p);
     p := gGround; CmdLineAdd("show.ground", "draw the shadow receiver", p);
     p := gShadowBias; CmdLineAdd("shadow.bias", "world-space normal offset for sun rays", p);
@@ -78,7 +82,9 @@ i32 main(array<string> &args)
         demo.rays.Select(gRayView);
         demo.lighting.pointShadows = clamp_i32(gPointShadows, 0, 2);
         demo.lighting.raySamples = gRaySamples;
-        demo.lighting.freezeRays = gFreezeRays;
+        bool compare = gCompare && demo.rays.mode == 0 && gBufferView == 0 && !gShowShadows && !gShowTiles;
+        if (compare) { demo.lighting.pointShadows = 2; };
+        demo.lighting.freezeRays = gFreezeRays && !compare;
         if (demo.rays.mode == 0 && gBufferView == 0) { demo.SetShadows(gRayShadows, gShowShadows); };
         demo.ground = gGround;
         demo.lighting.shadowBias = clamp_f32(gShadowBias, 0.0, 0.1);
@@ -88,10 +94,28 @@ i32 main(array<string> &args)
         f32 sun = max_f32(0.0, gSun);
         demo.lights.sunRadiance = { sun, sun, sun, 0.0 };
         demo.lights.ambient = { 0.18, 0.21, 0.26, 0.0 };
-        if (gAnimateLights) { time += cast<f32>(SecondsSince(last)); };
+        demo.stats.paired = compare && demo.castShadows;
+        if (gAnimateLights && !demo.stats.paired) { time += cast<f32>(SecondsSince(last)); };
         last = timer_now();
         ApplyTileSettings(demo.lighting);
         FillLights(demo.lights, time);
+        demo.stats.active = (gShowGpu || gCompare) && demo.rays.mode == 0 && gBufferView == 0;
+        demo.lighting.measure = demo.stats.active;
+        if (demo.stats.active)
+        {
+            i32 mode = 0;
+            if (demo.castShadows && !demo.shadowMask && !gShowTiles) { mode = demo.lighting.pointShadows; };
+            string label = string.format("{} lights P{}", demo.lights.points.size(), mode);
+            if (demo.stats.paired) { label += " AB"; }
+            elif (gCompare) { label += " AB unavailable"; };
+            if (mode == 2) { label += string.format(" x{}", clamp_i32(gRaySamples, 1, 8)); };
+            if (gTiled) { label += " T"; };
+            if (demo.shadowMask) { label += " mask"; }
+            elif (gShowTiles) { label += " heat"; }
+            elif (gRayShadows && demo.castShadows && sun > 0.0) { label += " sun"; };
+            demo.stats.Begin(label);
+        }
+        else { demo.stats.Begin(""); };
         ok = demo.Draw(gBufferView);
         if (!ok) { gFrames.BeginPass({ 0.0, 0.0, 0.0, 1.0 }); gFrames.EndPass(); };
         gFrames.End();

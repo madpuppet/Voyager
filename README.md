@@ -376,6 +376,27 @@ and `lighting.sunShadows`, then use `DrawWithShadows` with the same TLAS and sha
 the directional pass. Include all opaque casters in the TLAS. A point shadow segment ends at the
 light, so objects beyond it cannot block it.
 
+### Measuring point lighting
+
+Run `vizcomp examples\Voyager.vzp run_deferred -- vsync=0 light.sun=0 light.count=512 ray.samples=1 ray.compare=1`.
+Close the console to see the overlay. Leave the G-buffer, ray hit, sun mask and tile views off.
+
+* `ray.compare=1` holds the lights still and runs full tracing followed by stochastic tracing
+  using the same G-buffer, light list and TLAS. It varies the random seed even if `ray.freeze=1`.
+  The sampled result is displayed. The overlay gives GPU microseconds for each lighting pass,
+  excluding tile culling and the measurement dispatches. Both passes run each frame, so the
+  FPS counter includes both plus measurement overhead.
+* The HDR line reports mean linear RGB across the entire render target, including zero background,
+  after HDR texture storage and before exposure or tone mapping. Compare the two triples over
+  several updates. A close global mean can still hide local errors.
+* `ray.compare=0 show.gpu=1` measures one path at a time. G, tile, light and out are GPU
+  microseconds for geometry, light culling, lighting and display. Use this to cross-check
+  the paired results without the extra pass and readback. The overlay reports the submitted
+  point count, the active point mode (P0, P1 or P2) and the stochastic budget (x1 to x8).
+
+The measurements average 64 frames after a two-frame delay for GPU completion. Both controls
+default to off. Rebuild the shaders to include `hdr_sum.comp`.
+
 ### Static meshes in a deferred scene
 
 The model and threaded scene examples use their existing TrainDefense2 assets. Both start in forward

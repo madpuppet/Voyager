@@ -61,6 +61,8 @@ struct DeferredLighting
     array<LightFrame, 2> storage;
     bool tiled = true;
     bool showTiles;
+    bool measure;
+    bool referencePass;
 
     bool MakeTiles(array<u8> &code) { return cull.MakeCompute("cull light tiles", code); };
 
@@ -140,10 +142,17 @@ struct DeferredLighting
         gBindings.SetUniforms(UniformSlot.Material, p);
         if (useTiles)
         {
+            if (measure) { gGpuTimers.Begin("tiles"); };
             gFrames.BindPipeline(cull);
             slot.Bind(VkPipelineBindPoint.VK_PIPELINE_BIND_POINT_COMPUTE);
             gFrames.Dispatch(tx, ty, 1);
             LightMaskBarrier();
+            if (measure) { gGpuTimers.End(); };
+        };
+        if (measure)
+        {
+            if (referencePass) { gGpuTimers.Begin("reference"); }
+            else { gGpuTimers.Begin("lighting"); };
         };
         slot.Bind(VkPipelineBindPoint.VK_PIPELINE_BIND_POINT_GRAPHICS);
         GpuTexture &none;
@@ -152,6 +161,7 @@ struct DeferredLighting
         else { gFrames.BindPipeline(pipeline); };
         gFrames.Draw(0, 3);
         gFrames.EndPass();
+        if (measure) { gGpuTimers.End(); };
         return true;
     };
 };
