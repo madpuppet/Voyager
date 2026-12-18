@@ -28,6 +28,15 @@ void inspect(DeferredDemo &demo, i32 mode, i32 r, i32 g, i32 b)
     };
     if (!gFrames.EndAndCapture(shot)) { check("capture", false); return; };
     check(string.format("centre mode {}", mode), is(shot, 0.5, 0.5, r, g, b));
+    if (mode == 0)
+    {
+        check("lit resize", demo.lighting.hdr.width == shot.width && demo.lighting.hdr.height == shot.height);
+        if (demo.lights.counts.x == 0 && demo.lights.sunRadiance.x == 0.0 && demo.lights.ambient.x == 0.0)
+        {
+            check("emission without lights", is(shot, 0.5, 0.836, 124, 213, 231));
+        };
+        return;
+    };
     check("clear depth background", is(shot, 0.02, 0.02, 0, 0, 0));
     if (mode == 6)
     {
@@ -41,6 +50,36 @@ void inspect(DeferredDemo &demo, i32 mode, i32 r, i32 g, i32 b)
         check("world axes", is(shot, x, 0.164, 130, 228, 175));
         print("{} by {}\n", shot.width, shot.height);
     };
+};
+
+void testLighting(DeferredDemo &demo)
+{
+    DeferredLights &lights := demo.lights;
+    check("reject zero range", !lights.AddPoint({ 0.0, 0.0, 0.0, 0.0 }, { 1.0, 1.0, 1.0, 0.0 }));
+    countup<i> 1..32
+    {
+        check("point capacity", lights.AddPoint({ 0.0, 0.0, 0.0, 1.0 }, { 1.0, 1.0, 1.0, 0.0 }));
+    };
+    check("point limit", !lights.AddPoint({ 0.0, 0.0, 0.0, 1.0 }, { 1.0, 1.0, 1.0, 0.0 }));
+    lights.ClearPoints();
+    inspect(demo, 0, 0, 0, 0);
+    lights.ambient = { 1.0, 1.0, 1.0, 0.0 };
+    inspect(demo, 0, 37, 101, 132);      // albedo * 0.5 non-metal fraction * 0.75 AO
+    lights.ambient = { 0.0, 0.0, 0.0, 0.0 };
+    lights.sunDirection = { 0.0, 0.0, -1.0, 0.0 };
+    lights.sunRadiance = { 1.0, 1.0, 1.0, 0.0 };
+    // At normal incidence the GGX specular term is F0 / (4 * pi * roughness^4).
+    inspect(demo, 0, 100, 174, 200);
+    demo.exposure = 2.0;
+    inspect(demo, 0, 131, 203, 222);
+    demo.exposure = 1.0;
+    lights.sunDirection.z = 1.0;
+    inspect(demo, 0, 0, 0, 0);
+    // The front surface at z=4.3 is two units from both lights.
+    lights.AddPoint({ 0.0, 0.0, 2.3, 1.0 }, { 4.0, 4.0, 4.0, 0.0 });
+    inspect(demo, 0, 0, 0, 0);
+    lights.AddPoint({ 0.0, 0.0, 2.3, 2.5 }, { 4.0, 4.0, 4.0, 0.0 });
+    inspect(demo, 0, 62, 125, 154);
 };
 
 void test()
@@ -63,8 +102,10 @@ void test()
         inspect(demo, 6, 0, 0, 0);
         inspect(demo, 7, 237, 237, 237);
         inspect(demo, 8, 188, 188, 175);
+        testLighting(demo);
         SDL_SetWindowSize(gWindow.window, 640, 200);
         SDL_SyncWindow(gWindow.window);
+        inspect(demo, 0, 62, 125, 154);
         inspect(demo, 8, 188, 188, 175);
     }
     else { check("pipelines", false); };

@@ -1,0 +1,75 @@
+// Full-screen, linear HDR lighting after the G-buffer pass.
+import "gbuffer.vc";
+
+struct DeferredPoint
+{
+    vec4 positionRange;             // world xyz and cutoff distance
+    vec4 intensity;                 // linear RGB, w unused
+};
+
+// Matches the std140 block in deferred_lighting.glsl. All vectors occupy 16 bytes.
+struct DeferredLights
+{
+    mat4x4 inverseVP;
+    vec4 eye;
+    vec4 sunDirection;              // from the surface towards the sun
+    vec4 sunRadiance;
+    vec4 ambient;
+    texidx4 textures;
+    ivec4 counts;                   // point count, width, height, reserved
+    array<DeferredPoint, 32> points;
+
+    void ClearPoints() { counts.x = 0; };
+
+    bool AddPoint(vec4 positionRange, vec4 intensity)
+    {
+        if (positionRange.w <= 0.0 || counts.x < 0 || counts.x >= points.size()) { return false; };
+        points[counts.x].positionRange = positionRange;
+        points[counts.x].intensity = intensity;
+        counts.x += 1;
+        return true;
+    };
+};
+
+struct DeferredLighting
+{
+    Pipeline pipeline;
+    GpuTexture hdr;
+
+    bool Make(array<u8> &fullscreenVS, array<u8> &lightingFS)
+    {
+        PipelineSettings settings;
+        settings.color = PixelFormatFind(PixelFormat.B10G11R11_UFLOAT).format;
+        return pipeline.Make("deferred lighting", fullscreenVS, lightingFS, settings);
+    };
+
+    void Destroy()
+    {
+        hdr.Destroy();
+        pipeline.Destroy();
+    };
+
+    // Call after the geometry pass. The caller can sample hdr.index on success.
+    bool Draw(GBuffer &buffer, DeferredLights &lights)
+    {
+        i32 width = buffer.depth.width;
+        i32 height = buffer.depth.height;
+        if (width < 1 || height < 1 || lights.counts.x < 0 || lights.counts.x > lights.points.size()) { return false; };
+        if (width != hdr.width || height != hdr.height)
+        {
+            hdr.Destroy();
+            if (!hdr.MakeTarget("lit scene", width, height, PixelFormat.B10G11R11_UFLOAT)) { return false; };
+        };
+        lights.textures = buffer.Textures();
+        lights.counts.y = width;
+        lights.counts.z = height;
+        pointer p := lights;
+        gBindings.SetUniforms(UniformSlot.Material, p);
+        GpuTexture &none;
+        gFrames.BeginTexturePass(hdr, none, { 0.0, 0.0, 0.0, 1.0 });
+        gFrames.BindPipeline(pipeline);
+        gFrames.Draw(0, 3);
+        gFrames.EndPass();
+        return true;
+    };
+};

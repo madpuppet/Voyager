@@ -1,11 +1,14 @@
-import "render/gbuffer.vc";
+import "render/deferred_lighting.vc";
 import "../load_shader.vc";
 
-struct Inspection { mat4x4 inverseVP; texidx4 textures; ivec4 options; };
+struct Inspection { mat4x4 inverseVP; texidx4 textures; ivec4 options; vec4 exposure; };
 
 struct DeferredDemo
 {
     GBuffer buffer;
+    DeferredLighting lighting;
+    DeferredLights lights;
+    f32 exposure = 1.0;
     Pipeline geometry;
     Pipeline inspection;
 
@@ -17,14 +20,17 @@ struct DeferredDemo
         buffer.Configure(opaque);
         if (!LoadShader("spheres.vert", vs) || !LoadShader("spheres.frag", fs) ||
             !geometry.Make("G-buffer", vs, fs, opaque)) { return false; };
+        if (!LoadShader("inspect.vert", vs) || !LoadShader("lighting.frag", fs) ||
+            !lighting.Make(vs, fs)) { return false; };
         PipelineSettings display;
         display.color = gFrames.format;
-        return LoadShader("inspect.vert", vs) && LoadShader("inspect.frag", fs) &&
+        return LoadShader("inspect.frag", fs) &&
                inspection.Make("inspect G-buffer", vs, fs, display);
     };
 
     void Destroy()
     {
+        lighting.Destroy();
         inspection.Destroy();
         geometry.Destroy();
         buffer.Destroy();
@@ -43,10 +49,14 @@ struct DeferredDemo
         gFrames.Draw(0, 9 * 64 * 32 * 6);
         gFrames.EndPass();
 
+        lights.inverseVP = mat_inverse(camera.proj);       // identity view
+        if (mode < 0 || mode > 8) { mode = 0; };
+        if (mode == 0 && !lighting.Draw(buffer, lights)) { return false; };
         Inspection inspect;
-        inspect.inverseVP = mat_inverse(camera.proj);       // identity view
+        inspect.inverseVP = lights.inverseVP;
         inspect.textures = buffer.Textures();
-        inspect.options = { mode, w, h, 0 };
+        inspect.options = { mode, w, h, lighting.hdr.index };
+        inspect.exposure.x = exposure;
         p := inspect;
         gBindings.SetUniforms(UniformSlot.Material, p);
         gFrames.BeginPass({ 0.0, 0.0, 0.0, 1.0 });

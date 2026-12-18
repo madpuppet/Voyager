@@ -3,12 +3,18 @@ import "demo.vc";
 import "core/time.vc";
 
 i32 gBufferView;
+f32 gSun = 3.0;
+f32 gExposure = 1.0;
+bool gPoints = true;
 
 i32 main(array<string> &args)
 {
     pointer p := gVSync; CmdLineAdd("vsync", "wait for the display", p);
     p := gValidation; CmdLineAdd("validation", "check Vulkan calls", p);
-    p := gBufferView; CmdLineAdd("show.gbuffer", "0 preview, 1 albedo, 2 normals, 3 roughness, 4 metallic, 5 AO, 6 emissive, 7 depth, 8 position", p);
+    p := gBufferView; CmdLineAdd("show.gbuffer", "0 PBR, 1 albedo, 2 normals, 3 roughness, 4 metallic, 5 AO, 6 emissive, 7 depth, 8 position", p);
+    p := gSun; CmdLineAdd("light.sun", "directional light strength", p);
+    p := gPoints; CmdLineAdd("light.points", "enable warm and cool point lights", p);
+    p := gExposure; CmdLineAdd("light.exposure", "linear exposure multiplier", p);
     CmdLineParse(args);
     PlatformMakeFolder("build/local");
     gFileManager.MountFolder("local", "build/local", 2);
@@ -19,6 +25,17 @@ i32 main(array<string> &args)
     while (ok && !gWindow.PollEvents())
     {
         if (!gFrames.Begin()) { sleep_ms(10); continue; };
+        demo.exposure = gExposure;
+        demo.lights.sunDirection = { -0.55, 0.8, -0.65, 0.0 };
+        f32 sun = max_f32(0.0, gSun);
+        demo.lights.sunRadiance = { sun, sun, sun, 0.0 };
+        demo.lights.ambient = { 0.18, 0.21, 0.26, 0.0 };
+        demo.lights.ClearPoints();
+        if (gPoints)
+        {
+            demo.lights.AddPoint({ -2.2, -1.2, 2.9, 5.0 }, { 22.0, 7.0, 2.0, 0.0 });
+            demo.lights.AddPoint({ 2.3, 1.0, 2.8, 5.5 }, { 4.0, 12.0, 32.0, 0.0 });
+        };
         ok = demo.Draw(gBufferView);
         if (!ok) { gFrames.BeginPass({ 0.0, 0.0, 0.0, 1.0 }); gFrames.EndPass(); };
         gFrames.End();

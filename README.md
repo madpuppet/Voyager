@@ -214,7 +214,7 @@ The demo registers `show.gbuffer`. Use `show.gbuffer=2` to inspect the world nor
 
 | Value | Display |
 | --- | --- |
-| 0 | Simple material preview |
+| 0 | Deferred PBR lighting with exposure and tone mapping |
 | 1 | Albedo |
 | 2 | World normal mapped to 0–1 |
 | 3 | Roughness |
@@ -238,7 +238,31 @@ call `gFrames.EndPass()`, then use the indices from `Textures()` in the next pas
 The targets use 16 bytes per pixel before allocation overhead. In GLSL include `gbuffer.glsl`, supply a nonzero
 world normal and linear colours to `encodeSurface`, and read the same pixel in each texture for `decodeSurface`.
 Skip cleared depth before calling `reconstructWorld` with viewport-relative UV and the inverse view-projection matrix.
-The example uses an identity view. Motion vectors and deferred PBR lighting are future work.
+The example uses an identity view. Motion vectors are future work.
+
+### Deferred lighting
+
+In the demo, select `show.gbuffer=0`. Set `light.points=0` to isolate the directional light, then
+`light.sun=0` to leave ambient and emission. Restore the defaults with `light.sun=3`, `light.points=1`
+and `light.exposure=1`. Exposure is a linear multiplier applied before Reinhard tone mapping.
+The other eight views bypass the lighting pass.
+
+Import `render/deferred_lighting.vc` and create a `DeferredLighting` with `Make` using the full-screen
+vertex and lighting fragment bytecode (see `examples/deferred/demo.vc`). Supply a `DeferredLights` block
+with the inverse view-projection matrix, world-space eye, direction towards the sun, sun radiance and
+diffuse ambient colour. Use linear RGB. Call `ClearPoints` before rebuilding the light list.
+`AddPoint` takes world XYZ and range in one vec4, and RGB intensity in another. It returns false for a
+nonpositive range or a full list. Each shaded pixel visits up to 32 point lights. This pass has no
+shadowing or light culling beyond the range check.
+
+Call `lighting.Draw(buffer, lights)` after ending the geometry pass. On success, sample `lighting.hdr.index`
+for linear HDR colour. Cleared depth gives black, leaving sky composition to the caller. The additional
+R11G11B10 target costs four bytes per pixel. Call `lighting.Destroy()` at shutdown.
+
+The shader uses GGX, correlated Smith visibility and Schlick Fresnel. AO affects ambient diffuse only.
+The point falloff is inverse square with a 0.1 unit minimum distance and a smooth range cutoff.
+Emission is additive and remains visible with all lights disabled.
+
 Existing examples and games continue to use their original rendering paths.
 
 ### Coming from Vahl's render thread
