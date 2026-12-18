@@ -1,0 +1,183 @@
+// A batch for one full-size colour and depth pass. Submit before Prepare, then Draw
+// inside the original pass. The batch borrows meshes and maps through Draw.
+import "render_scene.vc";
+import "deferred_lighting.vc";
+
+struct SurfaceSettings
+{
+    f32 roughness = 0.55;
+    f32 metallic;
+    f32 ao = 1.0;
+    vec4 emission;
+    Texture &normalMap;                 // linear tangent-space RGB
+    bool forward;                       // preserve a custom shader even with UBO_Material
+};
+
+struct SurfaceUniforms
+{
+    vec4 tint;
+    vec4 factors;
+    vec4 emission;
+    vec4 eye;
+    ivec4 resources;
+};
+
+struct SceneMesh
+{
+    StaticMesh &mesh;
+    UBO_Model model;
+    SurfaceSettings surface;
+    bool shaded;
+};
+
+struct DeferredScene
+{
+    GBuffer buffer;
+    DeferredLighting lighting;
+    DeferredLights lights;
+    array<Pipeline, 3> opaque;
+    Pipeline composite;
+    array<SceneMesh> batch;
+    i32 pass = -1;
+    bool enabled;
+    bool ready;
+    bool lit;
+
+    bool Make(i32 original, array<u8> &meshVS, array<u8> &meshFS, array<u8> &screenVS, array<u8> &lightFS, array<u8> &compositeFS)
+    {
+        if (original < 0 || original >= gRenderPasses.size()) { return false; };
+        RenderPass &layout := gRenderPasses[original];
+        if (layout.color == VkFormat.VK_FORMAT_UNDEFINED || layout.depth == VkFormat.VK_FORMAT_UNDEFINED || layout.colors.size() > 0) { return false; };
+        pass = original;
+        PipelineSettings geometry;
+        buffer.Configure(geometry);
+        geometry.vertex := Vertex_p3f_t2f_c4b.reflect;
+        iterate<i, pipeline&> opaque
+        {
+            geometry.cull = cast<CullMode>(i);
+            if (!pipeline.Make("deferred static mesh", meshVS, meshFS, geometry)) { Destroy(); return false; };
+        };
+        PipelineSettings output;
+        output.color = layout.color;
+        output.depth = layout.depth;
+        output.depthRead = true;
+        output.depthWrite = true;
+        if (!lighting.Make(screenVS, lightFS) || !composite.Make("deferred colour and depth", screenVS, compositeFS, output))
+        {
+            Destroy();
+            return false;
+        };
+        ready = true;
+        return true;
+    };
+
+    void Destroy()
+    {
+        batch.free();
+        iterate<i, pipeline&> opaque { if (pipeline.handle != cast<VkPipeline>(0)) { pipeline.Destroy(); }; };
+        if (composite.handle != cast<VkPipeline>(0)) { composite.Destroy(); };
+        if (lighting.pipeline.handle != cast<VkPipeline>(0) || lighting.hdr.width > 0) { lighting.Destroy(); };
+        ready = false;
+        lit = false;
+        buffer.Destroy();
+    };
+
+    void Submit(StaticMesh &mesh, UBO_Model &model, SurfaceSettings &surface)
+    {
+        SceneMesh entry;
+        entry.mesh := mesh;
+        entry.model = model;
+        entry.surface = surface;
+        batch.append(entry);
+    };
+
+    bool Shade(SceneMesh &entry)
+    {
+        StaticMesh &mesh := entry.mesh;
+        if (entry.surface.forward || !mesh.valid || !mesh.IsLoaded() || !mesh.material.valid) { return false; };
+        MaterialPass &source := mesh.material.FindPass(pass);
+        if (!source.valid) { return false; };
+        MaterialPassData &data := mesh.material.data.passes[source.source];
+        if (data.blend != BlendMode.Opaque || !data.depthRead || !data.depthWrite || data.uniforms != "UBO_Material") { return false; };
+        UBO_Material &material := source.values;
+        if (!material.valid) { return false; };
+        // Refresh the material's live texture indices without binding its forward pipeline.
+        iterate<i, t&> source.textures { PutNumber(source.values, t.at, t.texture.Index()); };
+        SurfaceUniforms u;
+        u.tint = material.blendColor;
+        u.factors = { entry.surface.roughness, entry.surface.metallic, entry.surface.ao, 0.0 };
+        u.emission = entry.surface.emission;
+        u.eye = lights.eye;
+        u.resources = { material.tex[0].x, material.smp[0].x, 0, 0 };
+        if (entry.surface.normalMap.valid && entry.surface.normalMap.IsLoaded())
+        {
+            u.resources.z = entry.surface.normalMap.Index();
+            u.resources.w = 1;
+        };
+        pointer p := entry.model;
+        gBindings.SetUniforms(UniformSlot.Model, p);
+        p := u;
+        gBindings.SetUniforms(UniformSlot.Material, p);
+        gFrames.BindPipeline(opaque[cast<i32>(data.cull)]);
+        gFrames.BindGeometry(mesh.geometry);
+        gFrames.DrawIndexed(0, mesh.geometry.indexCount);
+        return true;
+    };
+
+    // In a pre-pass task, after CopyViews. Unsupported viewports use the forward path.
+    void PrepareScene(i32 index)
+    {
+        lit = false;
+        if (!enabled || !ready || index < 0 || index >= gRenderScenes.passes.size()) { return; };
+        ScenePass &scene := gRenderScenes.passes[index];
+        rect v = scene.settings.viewport;
+        if (scene.pass != pass || scene.depth < 0 || !scene.view.valid || v.x != 0.0 || v.y != 0.0 || v.w != 1.0 || v.h != 1.0 ||
+            scene.settings.minDepth != 0.0 || scene.settings.maxDepth != 1.0) { return; };
+        GpuTexture &target := gRenderScenes.textures[scene.depth].texture.gpu;
+        Prepare(scene.seen, target.width, target.height);
+    };
+
+    void Prepare(View &camera, i32 width, i32 height)
+    {
+        lit = false;
+        if (!enabled || !ready || batch.size() == 0 || !buffer.Resize(width, height) || !buffer.Begin()) { return; };
+        UBO_View view = camera.Uniforms(cast<f32>(width) / cast<f32>(height));
+        pointer p := view;
+        gBindings.SetUniforms(UniformSlot.View, p);
+        lights.inverseVP = mat_inverse(view.view * view.proj);
+        lights.eye = camera.camera.rows[3];
+        gFrames.SetPrimType(PrimType.TriangleList);
+        bool any = false;
+        iterate<i, entry&> batch
+        {
+            entry.shaded = Shade(entry);
+            if (entry.shaded) { any = true; };
+        };
+        gFrames.EndPass();
+        if (any) { lit = lighting.Draw(buffer, lights); };
+    };
+
+    // Restore opaque depth for later forward draws. Preserve submission order for transparency.
+    void Draw()
+    {
+        if (lit)
+        {
+            UBO_Material u;
+            u.tex[0].x = lighting.hdr.index;
+            u.tex[0].y = buffer.depth.index;
+            pointer p := u;
+            gBindings.SetUniforms(UniformSlot.Material, p);
+            gFrames.BindPipeline(composite);
+            gFrames.Draw(0, 3);
+        };
+        iterate<i, entry&> batch
+        {
+            if ((lit && entry.shaded) || !entry.mesh.valid) { continue; };
+            pointer p := entry.model;
+            gBindings.SetUniforms(UniformSlot.Model, p);
+            entry.mesh.Draw(pass);
+        };
+        batch.clear();
+        lit = false;
+    };
+};

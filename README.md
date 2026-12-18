@@ -265,6 +265,49 @@ Emission is additive and remains visible with all lights disabled.
 
 Existing examples and games continue to use their original rendering paths.
 
+### Static meshes in a deferred scene
+
+The model and threaded scene examples use their existing TrainDefense2 assets. Both start in forward
+mode. Use `render.deferred=1` in the console to switch on deferred lighting and `render.deferred=0`
+to return to forward rendering. You can also choose at launch.
+
+```powershell
+vizcomp examples\Voyager.vzp run_model -- render.deferred=1 validation=1
+vizcomp examples\Voyager.vzp run_scene -- render.deferred=1 validation=1
+```
+
+For a check without TrainDefense2, run
+`powershell -ExecutionPolicy Bypass -File tests\run_tests.ps1 deferred_scene`.
+It builds two meshes and two materials, tests a translated camera and normal texture, and checks
+glass on both sides of the opaque surface while switching rendering paths.
+
+To opt a game in, import `render/deferred_scene.vc`. Use one `DeferredScene` per full-viewport,
+single-colour pass with depth. See `examples/deferred/setup.vc` for creating the pipelines.
+Set the original pass number even when starting in forward mode. Keep meshes and maps alive
+through the graphics task. With a render worker, change lights and enable flags between
+`gRenderThread.Wait()` and `gRenderThread.Draw()`.
+
+1. In the pass's pre-pass task (`AddComputeTask`), call `Submit(mesh, model, surface)` for each
+   static mesh, followed by `PrepareScene(sceneIndex)`. Use `gRenderScenes.FindPass` for the scene
+   index. This reads the camera snapshot and sizes targets to the pass. For manual passes use
+   `Prepare(camera, width, height)` before beginning the original pass and bind the same view for forward draws.
+2. In the original graphics task call `Draw()`. It copies lit colour and depth for covered pixels,
+   preserves the background, draws remaining meshes forward in submission order and clears the batch.
+   Submit transparent objects back to front. Continue with particles, overlays and existing post-processing.
+   The composite writes linear colour, so an LDR target clips highlights above 1.
+3. Call `Destroy()` after stopping the worker and before stopping the GPU.
+
+The deferred path accepts opaque `UBO_Material` passes with both depth testing and writing enabled.
+It uses the mesh's vertex colour, `blendColor`, `tex[0].x`, `smp[0].x` and cull mode. It replaces the
+material shader, so set `SurfaceSettings.forward` for custom effects such as alpha cutouts.
+Other uniform layouts, blended materials and passes without depth writes stay forward.
+Direct calls to `StaticMesh.Draw`, skinned meshes and draw lists keep their existing behaviour.
+
+`SurfaceSettings` supplies roughness, metallic, AO and linear emission. Assign a loaded texture to
+`surface.normalMap` for tangent-space RGB normals, using `format: R8G8B8A8_UNORM` in its `.tex` file.
+The current static vertex format has position, UV and colour. Face normals and tangent axes come
+from screen derivatives, so smooth vertex normals are unavailable. Degenerate UVs use the face normal.
+
 ### Coming from Vahl's render thread
 
 ```c

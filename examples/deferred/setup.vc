@@ -1,0 +1,33 @@
+import "render/deferred_scene.vc";
+import "../load_shader.vc";
+
+bool SetupDeferred(DeferredScene &scene, i32 pass)
+{
+    scene.pass = pass;
+    scene.lights.sunDirection = { -0.5, 0.8, -0.6, 0.0 };
+    scene.lights.sunRadiance = { 2.0, 1.9, 1.8, 0.0 };
+    scene.lights.ambient = { 0.35, 0.4, 0.5, 0.0 };
+    array<u8> vs;
+    array<u8> fs;
+    array<u8> screen;
+    array<u8> light;
+    array<u8> composite;
+    return LoadShader("static_mesh.vert", vs) && LoadShader("static_mesh.frag", fs) &&
+           LoadShader("inspect.vert", screen) && LoadShader("lighting.frag", light) &&
+           LoadShader("composite.frag", composite) && scene.Make(pass, vs, fs, screen, light, composite);
+};
+
+// Called between frames, after the render worker has finished the previous one.
+void SetDeferred(DeferredScene &scene, bool &requested)
+{
+    if (requested && !scene.ready)
+    {
+        i32 pass = scene.pass;
+        if (!SetupDeferred(scene, pass))
+        {
+            Error("could not set up deferred rendering for main, keeping forward rendering");
+            requested = false;
+        };
+    };
+    scene.enabled = requested;
+};
