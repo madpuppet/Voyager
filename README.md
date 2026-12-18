@@ -252,8 +252,26 @@ vertex and lighting fragment bytecode (see `examples/deferred/demo.vc`). Supply 
 with the inverse view-projection matrix, world-space eye, direction towards the sun, sun radiance and
 diffuse ambient colour. Use linear RGB. Call `ClearPoints` before rebuilding the light list.
 `AddPoint` takes world XYZ and range in one vec4, and RGB intensity in another. It returns false for a
-nonpositive range or a full list. Each shaded pixel visits up to 32 point lights. This pass has no
-shadowing or light culling beyond the range check.
+nonpositive range or a full list (4,096 points). Rebuild the lighting shader with the engine so
+its storage buffer bindings match. The pass does not cast shadows.
+
+For tiled lighting call `lighting.MakeTiles(code)` with the compiled `light_tiles.comp` after `Make`.
+Each 16×16 tile uses the depth buffer to bound its visible surfaces in world space. A compute pass
+tests light spheres against those bounds and writes a bit mask. All 4,096 lights can overlap a tile.
+The fragment shader evaluates candidates in submission order and still checks the exact range.
+Without `MakeTiles`, with `lighting.tiled = false`, or if the masks exceed the device's storage
+buffer range, each shaded pixel visits the full list.
+
+Try `vizcomp examples\Voyager.vzp run_deferred -- validation=1 light.count=512`.
+The demo defaults to the two original lights. Set `light.animate=0` to freeze the additional lights.
+With `show.gbuffer=0`, switch between `light.tiled=0` and `light.tiled=1` to compare the lit image.
+Use `show.tiles=1` to see candidate counts on visible surfaces (blue at zero, green at 15, red
+at 255 or more). In full-list mode the count is the same everywhere. Restore `show.tiles=0`
+for normal lighting.
+
+Each draw slot per in-flight frame reserves 128 KiB for point data. Tile storage grows on demand
+to four bytes per 32 lights plus four bytes per 1,024 lights per tile, rounding both counts up.
+At 1920×1080 and 4,096 lights the masks occupy about 4.11 MiB per slot.
 
 Call `lighting.Draw(buffer, lights)` after ending the geometry pass. On success, sample `lighting.hdr.index`
 for linear HDR colour. Cleared depth gives black, leaving sky composition to the caller. The additional
@@ -401,7 +419,7 @@ products below 0.85. Similar surfaces at matching depth can still pass these tes
 `history.available` indicates when `history.hdr`, `history.depth` and `history.normals` hold the
 previous frame. These targets swap with the current ones, so fetch their descriptor indices
 each frame. Motion and history together add 20 bytes per pixel (about 40 MiB at 1080p).
-The original three-colour `run_deferred` G-buffer example remains unchanged.
+The `run_deferred` G-buffer example retains its original two lights by default.
 
 ### Coming from Vahl's render thread
 

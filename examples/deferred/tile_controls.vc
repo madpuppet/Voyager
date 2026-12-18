@@ -1,0 +1,23 @@
+import "render/deferred_lighting.vc";
+import "../load_shader.vc";
+
+bool gTiled = true;
+bool gShowTiles;
+
+void AddTileCommands()
+{
+    pointer p := gTiled; CmdLineAdd("light.tiled", "cull point lights per 16x16 tile", p);
+    p := gShowTiles; CmdLineAdd("show.tiles", "point light candidates per tile, blue to green to red", p);
+};
+
+void ApplyTileSettings(DeferredLighting &lighting)
+{
+    lighting.tiled = gTiled;
+    lighting.showTiles = gShowTiles;
+};
+
+bool SetupTiles(DeferredLighting &lighting)
+{
+    array<u8> code;
+    return LoadShader("light_tiles.comp", code) && lighting.MakeTiles(code);
+};

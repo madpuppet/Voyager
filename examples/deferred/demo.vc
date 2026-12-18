@@ -1,5 +1,5 @@
 import "render/deferred_lighting.vc";
-import "../load_shader.vc";
+import "tile_controls.vc";
 
 struct Inspection { mat4x4 inverseVP; texidx4 textures; ivec4 options; vec4 exposure; };
 
@@ -21,7 +21,7 @@ struct DeferredDemo
         if (!LoadShader("spheres.vert", vs) || !LoadShader("spheres.frag", fs) ||
             !geometry.Make("G-buffer", vs, fs, opaque)) { return false; };
         if (!LoadShader("inspect.vert", vs) || !LoadShader("lighting.frag", fs) ||
-            !lighting.Make(vs, fs)) { return false; };
+            !lighting.Make(vs, fs) || !SetupTiles(lighting)) { return false; };
         PipelineSettings display;
         display.color = gFrames.format;
         return LoadShader("inspect.frag", fs) &&

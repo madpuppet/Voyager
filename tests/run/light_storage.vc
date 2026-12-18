@@ -1,0 +1,40 @@
+// No Vulkan device needed for layout, limits and per-frame slot checks.
+import "render/deferred_lighting.vc";
+
+i32 failures;
+void check(string &name, bool ok) { if (!ok) { print("FAILED: {}\n", name); failures += 1; }; };
+
+void test()
+{
+    check("std430 stride", DeferredPoint.reflect.size == 32);
+    check("std140 header", LightUniforms.reflect.size == 160);
+    check("tile count", TileCount(1) == 1 && TileCount(16) == 1 && TileCount(17) == 2 && TileCount(1080) == 68);
+    check("word boundaries", TileWords(0) == 0 && TileWords(1) == 2 && TileWords(32) == 2 && TileWords(33) == 3);
+    check("summary boundaries", TileWords(1024) == 33 && TileWords(1025) == 35 && TileWords(4096) == 132);
+    DeferredLights lights;
+    countup<i> 0..4095
+    {
+        if (!lights.AddPoint({ cast<f32>(i), 0.0, 1.0, 1.0 }, { 1.0, 1.0, 1.0, 0.0 })) { check("capacity", false); return; };
+    };
+    check("limit", !lights.AddPoint({ 1.0, 2.0, 3.0, 4.0 }, { 1.0, 1.0, 1.0, 0.0 }));
+    check("last", lights.points[4095].positionRange.x == 4095.0 && lights.counts.x == 4096);
+    lights.ClearPoints();
+    check("clear", lights.points.size() == 0 && lights.counts.x == 0);
+    LightFrame frame;
+    LightStorage &a := frame.Acquire();
+    a.points.size = 11;
+    LightStorage &b := frame.Acquire();
+    b.points.size = 22;
+    check("distinct uploads", frame.slots.size() == 2 && frame.slots[0].points.size == 11);
+    gGpu.frame.add(2);
+    LightStorage &again := frame.Acquire();
+    check("reuse", again.points.size == 11 && frame.used == 1);
+};
+
+i32 main()
+{
+    i32 before = heapAllocations();
+    test();
+    print("{} failed, {} leaked\n", failures, heapAllocations() - before);
+    return failures;
+};

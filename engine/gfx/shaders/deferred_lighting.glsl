@@ -1,17 +1,4 @@
-// Include bindings.glsl and gbuffer.glsl first.
-struct DeferredPoint { vec4 positionRange; vec4 intensity; };
-layout(std140, set=1, binding=3) uniform DeferredLights
-{
-    mat4 inverseVP;
-    vec4 eye;
-    vec4 sunDirection;
-    vec4 sunRadiance;
-    vec4 ambient;
-    ivec4 textures;
-    ivec4 counts;
-    DeferredPoint points[32];
-} Lights;
-
+// Include bindings.glsl, gbuffer.glsl and light_buffers.glsl first.
 vec3 unitDirection(vec3 v)
 {
     return v * inversesqrt(max(dot(v,v), 1e-12));
@@ -44,6 +31,18 @@ vec4 surfacePixel(int id)
     return texelFetch(sampler2D(globalTextures2d[id], globalSamplers[3]), ivec2(gl_FragCoord.xy), 0);
 }
 
+vec3 pointLight(int i, Surface s, vec3 world, vec3 V)
+{
+    DeferredPoint light = points[i];
+    vec3 delta = light.positionRange.xyz - world;
+    float r2 = light.positionRange.w * light.positionRange.w;
+    float d2 = dot(delta, delta);
+    if (d2 >= r2) return vec3(0);
+    float fade = 1.0 - (d2 / r2) * (d2 / r2);
+    vec3 incident = light.intensity.rgb * (fade * fade / max(d2, 0.01));
+    return directLight(s, V, unitDirection(delta), incident);
+}
+
 vec3 deferredLighting()
 {
     ivec4 ids = Lights.textures;
@@ -55,16 +54,40 @@ vec3 deferredLighting()
     vec3 V = unitDirection(Lights.eye.xyz - world);
     vec3 sum = s.emissive + Lights.ambient.rgb * s.albedo * (1.0 - s.metallic) * s.ao;
     sum += directLight(s, V, unitDirection(Lights.sunDirection.xyz), Lights.sunRadiance.rgb);
-    for (int i = 0; i < Lights.counts.x; ++i)
+    bool heat = (Lights.counts.w & 2) != 0;
+    int candidates = 0;
+    if ((Lights.counts.w & 1) == 0)
     {
-        DeferredPoint light = Lights.points[i];
-        vec3 delta = light.positionRange.xyz - world;
-        float r2 = light.positionRange.w * light.positionRange.w;
-        float d2 = dot(delta, delta);
-        if (d2 >= r2) continue;
-        float fade = 1.0 - (d2 / r2) * (d2 / r2);
-        vec3 incident = light.intensity.rgb * (fade * fade / max(d2, 0.01));
-        sum += directLight(s, V, unitDirection(delta), incident);
+        candidates = Lights.counts.x;
+        if (!heat)
+            for (int i = 0; i < Lights.counts.x; ++i) sum += pointLight(i, s, world, V);
+    }
+    else
+    {
+        int start = tileStart(ivec2(gl_FragCoord.xy) / 16);
+        for (int k = 0; k < summaryWords(); ++k)
+        {
+            uint groups = words[start + k];
+            while (groups != 0u)
+            {
+                int group = k * 32 + findLSB(groups);
+                groups &= groups - 1u;
+                uint bits = words[start + summaryWords() + group];
+                if (heat) { candidates += bitCount(bits); continue; }
+                // Visit lights in submission order, exactly as in the reference path.
+                while (bits != 0u)
+                {
+                    int i = group * 32 + findLSB(bits);
+                    bits &= bits - 1u;
+                    sum += pointLight(i, s, world, V);
+                }
+            }
+        }
+    }
+    if (heat)
+    {
+        float t = clamp(log2(float(candidates) + 1.0) / 8.0, 0.0, 1.0);
+        return vec3(max(2.0*t-1.0,0.0), 1.0-abs(2.0*t-1.0), max(1.0-2.0*t,0.0));
     }
     return clamp(sum, vec3(0), vec3(64000));
 }

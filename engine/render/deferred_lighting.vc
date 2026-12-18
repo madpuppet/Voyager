@@ -1,13 +1,20 @@
 // Full-screen, linear HDR lighting after the G-buffer pass.
 import "gbuffer.vc";
 
-struct DeferredPoint
+import "light_buffers.vc";
+
+// Only this fixed-size header is uploaded through the uniform ring.
+struct LightUniforms
 {
-    vec4 positionRange;             // world xyz and cutoff distance
-    vec4 intensity;                 // linear RGB, w unused
+    mat4x4 inverseVP;
+    vec4 eye;
+    vec4 sunDirection;
+    vec4 sunRadiance;
+    vec4 ambient;
+    texidx4 textures;
+    ivec4 counts;                   // point count, width, height, flags (1 tiled, 2 heatmap)
 };
 
-// Matches the std140 block in deferred_lighting.glsl. All vectors occupy 16 bytes.
 struct DeferredLights
 {
     mat4x4 inverseVP;
@@ -17,16 +24,15 @@ struct DeferredLights
     vec4 ambient;
     texidx4 textures;
     ivec4 counts;                   // point count, width, height, reserved
-    array<DeferredPoint, 32> points;
+    array<DeferredPoint> points;
 
-    void ClearPoints() { counts.x = 0; };
+    void ClearPoints() { points.clear(); counts.x = 0; };
 
     bool AddPoint(vec4 positionRange, vec4 intensity)
     {
-        if (positionRange.w <= 0.0 || counts.x < 0 || counts.x >= points.size()) { return false; };
-        points[counts.x].positionRange = positionRange;
-        points[counts.x].intensity = intensity;
-        counts.x += 1;
+        if (positionRange.w <= 0.0 || points.size() >= kMaxPointLights) { return false; };
+        points.append({ positionRange, intensity });
+        counts.x = points.size();
         return true;
     };
 };
@@ -35,6 +41,12 @@ struct DeferredLighting
 {
     Pipeline pipeline;
     GpuTexture hdr;
+    Pipeline cull;
+    array<LightFrame, 2> storage;
+    bool tiled = true;
+    bool showTiles;
+
+    bool MakeTiles(array<u8> &code) { return cull.MakeCompute("cull light tiles", code); };
 
     bool Make(array<u8> &fullscreenVS, array<u8> &lightingFS)
     {
@@ -47,6 +59,8 @@ struct DeferredLighting
     {
         hdr.Destroy();
         pipeline.Destroy();
+        if (cull.handle != cast<VkPipeline>(0)) { cull.Destroy(); };
+        iterate<i, frame&> storage { frame.Destroy(); };
     };
 
     // Call after the geometry pass. The caller can sample hdr.index on success.
@@ -54,17 +68,41 @@ struct DeferredLighting
     {
         i32 width = buffer.depth.width;
         i32 height = buffer.depth.height;
-        if (width < 1 || height < 1 || lights.counts.x < 0 || lights.counts.x > lights.points.size()) { return false; };
+        if (width < 1 || height < 1 || lights.points.size() > kMaxPointLights) { return false; };
         if (width != hdr.width || height != hdr.height)
         {
             hdr.Destroy();
             if (!hdr.MakeTarget("lit scene", width, height, PixelFormat.B10G11R11_UFLOAT)) { return false; };
         };
+        i32 count = lights.points.size();
+        i32 tx = TileCount(width);
+        i32 ty = TileCount(height);
+        u64 bytes = cast<u64>(tx) * cast<u64>(ty) * cast<u64>(TileWords(count)) * 4;
+        bool useTiles = tiled && count > 0 && cull.handle != cast<VkPipeline>(0) &&
+                        bytes <= cast<u64>(gGpu.properties.limits.maxStorageBufferRange);
+        // Even the reference path needs a valid descriptor for the unused mask binding.
+        if (!useTiles) { bytes = 4; };
+        LightStorage &slot := storage[gFrames.index].Acquire();
+        if (!slot.Upload(lights.points, bytes)) { return false; };
         lights.textures = buffer.Textures();
+        lights.counts.x = count;
         lights.counts.y = width;
         lights.counts.z = height;
-        pointer p := lights;
+        LightUniforms header = { lights.inverseVP, lights.eye, lights.sunDirection, lights.sunRadiance,
+                                 lights.ambient, lights.textures, lights.counts };
+        header.counts.w = 0;
+        if (useTiles) { header.counts.w = 1; };
+        if (showTiles) { header.counts.w += 2; };
+        pointer p := header;
         gBindings.SetUniforms(UniformSlot.Material, p);
+        if (useTiles)
+        {
+            gFrames.BindPipeline(cull);
+            slot.Bind(VkPipelineBindPoint.VK_PIPELINE_BIND_POINT_COMPUTE);
+            gFrames.Dispatch(tx, ty, 1);
+            LightMaskBarrier();
+        };
+        slot.Bind(VkPipelineBindPoint.VK_PIPELINE_BIND_POINT_GRAPHICS);
         GpuTexture &none;
         gFrames.BeginTexturePass(hdr, none, { 0.0, 0.0, 0.0, 1.0 });
         gFrames.BindPipeline(pipeline);

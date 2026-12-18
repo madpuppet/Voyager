@@ -56,7 +56,7 @@ void testLighting(DeferredDemo &demo)
 {
     DeferredLights &lights := demo.lights;
     check("reject zero range", !lights.AddPoint({ 0.0, 0.0, 0.0, 0.0 }, { 1.0, 1.0, 1.0, 0.0 }));
-    countup<i> 1..32
+    countup<i> 1..4096
     {
         check("point capacity", lights.AddPoint({ 0.0, 0.0, 0.0, 1.0 }, { 1.0, 1.0, 1.0, 0.0 }));
     };
@@ -82,6 +82,73 @@ void testLighting(DeferredDemo &demo)
     inspect(demo, 0, 62, 125, 154);
 };
 
+bool captureLights(DeferredDemo &demo, Screenshot &shot)
+{
+    gWindow.PollEvents();
+    if (!gFrames.Begin()) { return false; };
+    if (!demo.Draw(0))
+    {
+        gFrames.BeginPass({ 0.0, 0.0, 0.0, 1.0 });
+        gFrames.EndPass();
+        gFrames.End();
+        return false;
+    };
+    return gFrames.EndAndCapture(shot);
+};
+
+void compareLights(DeferredDemo &demo)
+{
+    Screenshot reference;
+    Screenshot tiled;
+    demo.lighting.tiled = false;
+    bool ok = captureLights(demo, reference);
+    demo.lighting.tiled = true;
+    if (!ok || !captureLights(demo, tiled) || tiled.pixels.size() != reference.pixels.size())
+    {
+        check("lighting comparison capture", false);
+        return;
+    };
+    iterate<i, pixel> reference.pixels
+    {
+        if (abs_i32(cast<i32>(pixel) - cast<i32>(tiled.pixels[i])) > 2)
+        {
+            check(string.format("tiled differs at byte {}", i), false);
+            return;
+        };
+    };
+};
+
+void testTiles(DeferredDemo &demo)
+{
+    DeferredLights &lights := demo.lights;
+    lights.ClearPoints();
+    // All but the last bit of the last word should be rejected on every tile.
+    countup<i> 1..4095
+    {
+        lights.AddPoint({ 100.0, 100.0, 100.0, 1.0 }, { 1.0, 1.0, 1.0, 0.0 });
+    };
+    check("last light", lights.AddPoint({ 0.0, 0.0, 2.3, 2.5 }, { 4.0, 4.0, 4.0, 0.0 }));
+    inspect(demo, 0, 62, 125, 154);
+    demo.lighting.showTiles = true;
+    inspect(demo, 0, 0, 124, 175);       // one candidate after culling and tone mapping
+    demo.lighting.showTiles = false;
+    lights.ClearPoints();
+    // A non-multiple of 32 with overlapping spheres of influence.
+    countup<i> 0..128
+    {
+        f32 x = cast<f32>(i % 13 - 6) * 0.4;
+        f32 y = cast<f32>(i / 13 - 5) * 0.5;
+        lights.AddPoint({ x, y, 4.0, 0.9 }, { 0.05, 0.1, 0.2, 0.0 });
+    };
+    compareLights(demo);
+    SDL_SetWindowSize(gWindow.window, 317, 253);
+    SDL_SyncWindow(gWindow.window);
+    compareLights(demo);
+    lights.ClearPoints();
+    inspect(demo, 0, 0, 0, 0);
+    lights.AddPoint({ 0.0, 0.0, 2.3, 2.5 }, { 4.0, 4.0, 4.0, 0.0 });
+};
+
 void test()
 {
     gValidation = true;
@@ -103,6 +170,7 @@ void test()
         inspect(demo, 7, 237, 237, 237);
         inspect(demo, 8, 188, 188, 175);
         testLighting(demo);
+        testTiles(demo);
         SDL_SetWindowSize(gWindow.window, 640, 200);
         SDL_SyncWindow(gWindow.window);
         inspect(demo, 0, 62, 125, 154);

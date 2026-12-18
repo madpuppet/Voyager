@@ -6,6 +6,31 @@ i32 gBufferView;
 f32 gSun = 3.0;
 f32 gExposure = 1.0;
 bool gPoints = true;
+i32 gLightCount = 2;
+bool gAnimateLights = true;
+
+// Keep the original first two lights. Distribute additional local lights near
+// the nine spheres with deterministic positions for A/B comparisons.
+void FillLights(DeferredLights &lights, f32 time)
+{
+    lights.ClearPoints();
+    if (!gPoints) { return; };
+    i32 count = clamp_i32(gLightCount, 0, kMaxPointLights);
+    if (count > 0) { lights.AddPoint({ -2.2, -1.2, 2.9, 5.0 }, { 22.0, 7.0, 2.0, 0.0 }); };
+    if (count > 1) { lights.AddPoint({ 2.3, 1.0, 2.8, 5.5 }, { 4.0, 12.0, 32.0, 0.0 }); };
+    f32 scale = min_f32(0.15, 32.0 / cast<f32>(max_i32(count, 1)));
+    countup<i> 2..count - 1
+    {
+        f32 n = cast<f32>(i);
+        f32 angle = n * 2.399963 + time * (0.5 + 0.25 * sinf(n));
+        f32 x = cast<f32>(i % 3 - 1) * 1.67;
+        f32 y = cast<f32>((i / 3) % 3 - 1) * 1.67;
+        f32 r = 0.55 + 0.45 * sinf(n * 1.713 + time);
+        vec4 pos = { x + cosf(angle) * r, y + sinf(angle) * r, 4.15 + 0.28 * sinf(n * 0.71), 0.72 };
+        vec4 rgb = { 1.0 + cosf(n), 1.0 + cosf(n+2.0944), 1.0 + cosf(n+4.1888), 0.0 };
+        lights.AddPoint(pos, rgb * scale);
+    };
+};
 
 i32 main(array<string> &args)
 {
@@ -15,6 +40,9 @@ i32 main(array<string> &args)
     p := gSun; CmdLineAdd("light.sun", "directional light strength", p);
     p := gPoints; CmdLineAdd("light.points", "enable warm and cool point lights", p);
     p := gExposure; CmdLineAdd("light.exposure", "linear exposure multiplier", p);
+    p := gLightCount; CmdLineAdd("light.count", "number of points, 0 to 4096", p);
+    p := gAnimateLights; CmdLineAdd("light.animate", "move additional point lights", p);
+    AddTileCommands();
     CmdLineParse(args);
     PlatformMakeFolder("build/local");
     gFileManager.MountFolder("local", "build/local", 2);
@@ -22,6 +50,8 @@ i32 main(array<string> &args)
     if (!gWindow.Open("Voyager G-buffer", false) || !gGpu.Start() || !gFrames.Start()) { return 1; };
     DeferredDemo demo;
     bool ok = demo.Make();
+    f32 time = 0.0;
+    i64 last = timer_now();
     while (ok && !gWindow.PollEvents())
     {
         if (!gFrames.Begin()) { sleep_ms(10); continue; };
@@ -30,12 +60,10 @@ i32 main(array<string> &args)
         f32 sun = max_f32(0.0, gSun);
         demo.lights.sunRadiance = { sun, sun, sun, 0.0 };
         demo.lights.ambient = { 0.18, 0.21, 0.26, 0.0 };
-        demo.lights.ClearPoints();
-        if (gPoints)
-        {
-            demo.lights.AddPoint({ -2.2, -1.2, 2.9, 5.0 }, { 22.0, 7.0, 2.0, 0.0 });
-            demo.lights.AddPoint({ 2.3, 1.0, 2.8, 5.5 }, { 4.0, 12.0, 32.0, 0.0 });
-        };
+        if (gAnimateLights) { time += cast<f32>(SecondsSince(last)); };
+        last = timer_now();
+        ApplyTileSettings(demo.lighting);
+        FillLights(demo.lights, time);
         ok = demo.Draw(gBufferView);
         if (!ok) { gFrames.BeginPass({ 0.0, 0.0, 0.0, 1.0 }); gFrames.EndPass(); };
         gFrames.End();
