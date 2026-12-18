@@ -363,15 +363,19 @@ Skinned meshes continue to use their original path.
 
 Run `vizcomp examples\Voyager.vzp run_pbr -- validation=1`. The console controls below are
 also available in `run_model` and `run_scene` with `render.deferred=1`. In the rings demo,
-compare `spin=1` with `spin=0`. Motion should settle to the stationary colour after one frame.
+compare `spin=1` with `spin=0`. Stopped rings should turn black within one frame.
+Motion to the right appears orange, left appears blue, up appears purple and down appears
+green. Brightness reaches half strength at 0.25 pixels per frame. Magenta indicates an
+unavailable previous transform or unusable previous depth, including the first frame.
 
 | Command | Opaque surface display |
 | --- | --- |
 | `show.temporal=0` | Lit scene, with optional two-frame blending |
-| `show.temporal=1` | Motion XY in red and green, scaled by 8 and biased by 0.5 |
+| `show.temporal=1` | Motion direction and speed in pixels per frame |
 | `show.temporal=2` | Last frame's HDR at the current pixel |
 | `show.temporal=3` | Reprojected HDR, with rejected samples in black |
 | `show.temporal=4` | Accepted history in white and rejected history in black |
+| `show.temporal=5` | Signed UV motion in red and green, scaled by 8 and biased by 0.5 (yellow at rest) |
 | `temporal.weight=0.5` | Equal parts current and accepted previous lighting in mode 0 |
 | `temporal.reset=1` | Discard history once, for example after a camera cut |
 

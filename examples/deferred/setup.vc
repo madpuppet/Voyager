@@ -41,7 +41,7 @@ bool gResetHistory;
 void AddTemporalCommands()
 {
     pointer p := gTemporalView;
-    CmdLineAdd("show.temporal", "0 lit, 1 motion, 2 previous, 3 reprojected, 4 accepted history", p);
+    CmdLineAdd("show.temporal", "0 lit, 1 motion, 2 previous, 3 reprojected, 4 accepted history, 5 signed UV", p);
     p := gHistoryWeight;
     CmdLineAdd("temporal.weight", "previous-frame lighting weight from 0 to 1", p);
     p := gResetHistory;
@@ -50,7 +50,7 @@ void AddTemporalCommands()
 
 void ApplyTemporalSettings(DeferredScene &scene)
 {
-    scene.temporalView = clamp_i32(gTemporalView, 0, 4);
+    scene.temporalView = clamp_i32(gTemporalView, 0, 5);
     scene.historyWeight = clamp_f32(gHistoryWeight, 0.0, 1.0);
     if (gResetHistory) { scene.history.Reset(); gResetHistory = false; };
 };

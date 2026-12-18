@@ -82,6 +82,15 @@ void TestTemporal()
     Frame("uncovered wall rejects nearer history", 0, 0);
     Frame("uncovered wall stabilises", 255, 255);
     gBatch.temporalView = 1;
+    Frame("motion at rest", 0, 0);
+    // A quarter pixel per frame should be plainly visible, even on a fast GPU.
+    gWallX += 0.0078125;
+    Frame("subpixel motion right", 188, 137);
+    Frame("motion stopped", 0, 0);
+    gWallX -= 0.0078125;
+    gBatch.temporalView = 0;
+    Frame("restore wall", 137, 0);
+    gBatch.temporalView = 5;
     // 90 degree vertical FOV, square viewport and Z=2. A 0.125 move is 1/32 UV.
     gWallX += 0.125;
     Frame("wall right", 225, 188);
