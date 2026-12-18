@@ -14,7 +14,6 @@ import "core/cmdline.vc";
 import "core/settings.vc";
 import "core/threads.vc";
 import "core/time.vc";
-import "debug/console.vc";
 import "debug/profiler.vc";
 import "maths/random.vc";
 import "render/render_thread.vc";
@@ -55,7 +54,7 @@ struct Application
     DrawLists beeLists;                // filled by workers while the rest of the frame is set up
     DrawLists particleLists;
     DrawLists hudLists;
-    DrawLists overlay;                 // the profiler and console
+    DrawLists overlay;                 // the profiler
     Seen seen;                         // what the frame being drawn needs of all this
     array<UBO_Model> rooms;
 
@@ -126,7 +125,7 @@ struct Application
     {
         countup<i> 0..5
         {
-            bool held = gWindow.JoystickButton(i) || (!gConsole.open && gWindow.KeyHeld(cast<Key>(cast<i32>(Key.N1) + i)));
+            bool held = gWindow.JoystickButton(i) || gWindow.KeyHeld(cast<Key>(cast<i32>(Key.N1) + i));
             bool pressed = held && !buttons[i];
             buttons[i] = held;
             if (!held) { continue; };
@@ -168,12 +167,9 @@ struct Application
 
         speed = 100.0 * step;
         if (cast<bool>(gWindow.modifiers & KeyMod.Shift)) { speed *= 10.0; };
-        if (!gConsole.open)
-        {
-            move.x += (Held(Key.D) - Held(Key.A)) * speed;
-            move.y += (Held(Key.E) - Held(Key.Q)) * speed;
-            move.z += (Held(Key.W) - Held(Key.S)) * speed;
-        };
+        move.x += (Held(Key.D) - Held(Key.A)) * speed;
+        move.y += (Held(Key.E) - Held(Key.Q)) * speed;
+        move.z += (Held(Key.W) - Held(Key.S)) * speed;
         if ((gWindow.buttons & MouseButton.Left) != MouseButton.None)
         {
             cameraTurn.y += (gWindow.mouse.x - mouse.x) * 0.004;
@@ -339,7 +335,6 @@ i32 main(array<string> &args)
     gTerrain.Start();
     AddTasks();
     gProfiler.Start("white_ortho", "hack");
-    gConsole.Start("white_ortho", "hack");
     gWindow.AddKeyboardCallback([] (Key key, KeyMod mod) { if (key != Key.T) { return false; }; gApp.StartTrain(); return true; });
 
     gRenderThread.Start();
@@ -351,7 +346,6 @@ i32 main(array<string> &args)
         gProfiler.Frame();
         gFrameTimer.Update();
         if (SecondsSince(checked) >= 1.0) { gAssets.Refresh(); checked = timer_now(); };
-        gConsole.Update(cast<f32>(gFrameTimer.delta));
         gProfiler.Begin("update");
         gApp.Update();
         if (gShowExtras)
@@ -361,7 +355,6 @@ i32 main(array<string> &args)
             gApp.FillHud();
         };
         gProfiler.Draw(gApp.overlay.Fill(), gApp.view.orthoRect);
-        gConsole.Draw(gApp.overlay.Fill(), gApp.view.orthoRect);
         farm.Wait();
         gProfiler.End();
         gProfiler.Begin("wait for drawing");
@@ -377,7 +370,6 @@ i32 main(array<string> &args)
     delete farm;
     gApp.Stop();
     gTerrain.Stop();
-    gConsole.Stop();
     gProfiler.Stop();
     gSounds.Stop();
     gRenderScenes.Stop();

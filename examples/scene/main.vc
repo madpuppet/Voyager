@@ -9,7 +9,6 @@ import "core/cmdline.vc";
 import "core/settings.vc";
 import "core/threads.vc";
 import "core/time.vc";
-import "debug/console.vc";
 import "debug/profiler.vc";
 import "maths/random.vc";
 import "render/render_thread.vc";
@@ -34,7 +33,7 @@ struct Scene1                          // everything the tasks share
     DrawLists beeLists;                // filled by workers while the rest of the frame is set up
     DrawLists particleLists;
     DrawLists uiLists;
-    DrawLists overlay;                 // the profiler and console
+    DrawLists overlay;                 // the profiler
     f32 time;
     f32 frameTime;
 };
@@ -178,7 +177,6 @@ i32 main(array<string> &args)
     if (!gRenderScenes.Load("project:project_renderscene.shad")) { return 1; };
     Start();
     gProfiler.Start("white_ortho", "hack");
-    gConsole.Start("white_ortho", "hack");
 
     gRenderThread.Start();
     WorkerFarm &farm := new WorkerFarm;
@@ -199,14 +197,12 @@ i32 main(array<string> &args)
         };
         mouse = gWindow.mouse;
         if (SecondsSince(checked) >= 1.0) { gAssets.Refresh(); checked = timer_now(); };
-        gConsole.Update(gScene.frameTime);
         MoveCamera();
         farm.AddTask([] () { gProfiler.Begin("bees"); MoveBees(gScene.frameTime); gProfiler.End(); }, false);
         farm.AddTask([] () { gProfiler.Begin("particles"); MoveParticles(); gProfiler.End(); }, false);
         gProfiler.Begin("ui");
         FillUI();
         gProfiler.Draw(gScene.overlay.Fill(), gScene.camera.orthoRect);
-        gConsole.Draw(gScene.overlay.Fill(), gScene.camera.orthoRect);
         gProfiler.End();
         gProfiler.Begin("wait for tasks");
         farm.Wait();
@@ -225,7 +221,6 @@ i32 main(array<string> &args)
     gRenderThread.Stop();
     farm.Stop();
     delete farm;
-    gConsole.Stop();
     gProfiler.Stop();
     gRenderScenes.Stop();
     gAssets.Stop();

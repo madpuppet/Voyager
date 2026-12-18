@@ -1,0 +1,155 @@
+// A single draw on the swapchain, even in apps without materials, fonts or a render scene.
+import "console.vc";
+import "console_shaders.vc";
+import "core/time.vc";
+import "gfx/frames.vc";
+
+// Printable ASCII, five columns per character. Low byte on the left, low bit at the top.
+array<u64, 95> gConsoleGlyphs = {
+    0x0000000000, 0x00005f0000, 0x0007000700, 0x147f147f14, 0x122a7f2a24, 0x6364081363, 0x5022554936, 0x0000030400,
+    0x0041221c00, 0x001c224100, 0x142a1c2a14, 0x08083e0808, 0x0000305000, 0x0808080808, 0x0000606000, 0x0204081020,
+    0x3e4549513e, 0x00407f4200, 0x4649516142, 0x314b454121, 0x107f121418, 0x3945454527, 0x3049494a3c, 0x0305097101,
+    0x3649494936, 0x1e29494906, 0x0000363600, 0x0000365600, 0x0041221408, 0x1414141414, 0x0814224100, 0x0609510102,
+    0x3e415d553e, 0x7e0909097e, 0x364949497f, 0x224141413e, 0x1c2241417f, 0x414949497f, 0x010909097f, 0x3a4949413e,
+    0x7f0808087f, 0x00417f4100, 0x013f414020, 0x412214087f, 0x404040407f, 0x7f020c027f, 0x7f1008047f, 0x3e4141413e,
+    0x060909097f, 0x5e2151413e, 0x462919097f, 0x3249494926, 0x01017f0101, 0x3f4040403f, 0x1f2040201f, 0x3f4038403f,
+    0x6314081463, 0x0304780403, 0x4345495161, 0x0041417f00, 0x2010080402, 0x007f414100, 0x0402010204, 0x4040404040,
+    0x0004020100, 0x7854545420, 0x384444487f, 0x2844444438, 0x7f48444438, 0x1854545438, 0x02097e0800, 0x3c5252520c,
+    0x780404087f, 0x00407d4400, 0x003d444020, 0x4428107f00, 0x00407f4100, 0x780418047c, 0x780404087c, 0x3844444438,
+    0x0c1212147e, 0x7e1412120c, 0x080404087c, 0x2054545448, 0x20443f0400, 0x7c2040403c, 0x1c2040201c, 0x3c4030403c,
+    0x4428102844, 0x3c5050500c, 0x444c546444, 0x0041360800, 0x00007f0000, 0x0008364100, 0x0408100804
+};
+
+struct ConsoleVertex { vec2 pos; vec2 uv; i32 left; i32 right; u32 color; };
+
+struct ConsoleOverlay
+{
+    Pipeline pipeline;
+    bool ready;
+    array<ConsoleVertex> vertices;
+    f32 dx;
+    f32 dy;
+    i32 scale;
+    i32 columns;
+    i64 last;
+    f32 shown;
+
+    bool Make()
+    {
+        array<u8> vert;
+        array<u8> frag;
+        ConsoleVertCode(vert);
+        ConsoleFragCode(frag);
+        PipelineSettings settings;
+        settings.vertex := ConsoleVertex.reflect;
+        settings.color = gFrames.format;
+        settings.blend = BlendMode.Blend;
+        ready = pipeline.Make("Voyager console", vert, frag, settings);
+        return ready;
+    };
+
+    void Stop()
+    {
+        if (ready) { pipeline.Destroy(); ready = false; };
+        vertices.free();
+        shown = 0.0;
+        last = 0;
+    };
+
+    void Quad(i32 x, i32 y, i32 w, i32 h, u64 mask, u32 color)
+    {
+        f32 x0 = cast<f32>(x) * dx - 1.0;
+        f32 y0 = cast<f32>(y) * dy - 1.0;
+        f32 x1 = cast<f32>(x + w) * dx - 1.0;
+        f32 y1 = cast<f32>(y + h) * dy - 1.0;
+        i32 a = cast<i32>(mask & 0xffffff);
+        i32 b = cast<i32>(mask >> 24);
+        ConsoleVertex tl = { { x0, y0 }, { 0.0, 0.0 }, a, b, color };
+        ConsoleVertex tr = { { x1, y0 }, { 5.0, 0.0 }, a, b, color };
+        ConsoleVertex bl = { { x0, y1 }, { 0.0, 7.0 }, a, b, color };
+        ConsoleVertex br = { { x1, y1 }, { 5.0, 7.0 }, a, b, color };
+        vertices.append(tl); vertices.append(tr); vertices.append(bl);
+        vertices.append(bl); vertices.append(tr); vertices.append(br);
+    };
+
+    void Text(string &value, i32 first, i32 y, u32 color)
+    {
+        countup<i> first..min_i32(value.size(), first + columns) - 1
+        {
+            i32 c = cast<i32>(value[i]);
+            if (c < 32 || c > 126) { c = 63; };
+            if (c != 32) { Quad((3 + (i - first) * 6) * scale, y, 5 * scale, 7 * scale, gConsoleGlyphs[c - 32], color); };
+        };
+    };
+
+    void Advance(bool visible, f32 step)
+    {
+        if (visible) { shown = min_f32(1.0, shown + step * 4.0); }
+        else { shown = max_f32(0.0, shown - step * 4.0); };
+    };
+
+    void Draw()
+    {
+        if (!gConsole.started) { return; };
+        i32 w = cast<i32>(gFrames.extent.width);
+        i32 h = cast<i32>(gFrames.extent.height);
+        scale = max_i32(1, min_i32(w / 440, h / 360));
+        i32 high = 11 * scale;
+        columns = max_i32(1, (w - 6 * scale) / (6 * scale));
+        ConsolePrompt prompt;
+        array<ConsoleLine> seen;
+        lock (gConsole.access)
+        {
+            if (!gConsole.prompt.visible && shown == 0.0) { return; };
+            prompt = gConsole.prompt;
+            countdown<i> gConsole.lines.size() - 1 - gConsole.scroll..0
+            {
+                if (seen.size() >= h / high) { break; };
+                seen.append(gConsole.lines[i]);
+            };
+        };
+        if (!ready && !Make()) { return; };
+        f32 step = 0.016;
+        if (last != 0) { step = min_f32(0.1, cast<f32>(SecondsSince(last))); };
+        last = timer_now();
+        Advance(prompt.visible, step);
+        if (shown == 0.0) { last = 0; return; };
+
+        dx = 2.0 / cast<f32>(w);
+        dy = 2.0 / cast<f32>(h);
+        i32 bottom = round_to_i32(cast<f32>(h) * shown);
+        i32 y = bottom - high;
+        u64 solid = 0x7f7f7f7f7f;
+        vertices.clear();
+        Quad(0, y, w, high, solid, 0xf0120904);
+        i32 first = max_i32(0, prompt.cursor - columns + 1);
+        Text(prompt.text, first, y + 2 * scale, 0xffffffff);
+        Quad((3 + (prompt.cursor - first) * 6) * scale, y + 9 * scale, 5 * scale, scale, solid, 0xff60dfff);
+        Quad(0, 0, w, max_i32(0, y), solid, 0xda080402);
+        iterate<i, line&> seen
+        {
+            y -= high;
+            if (y + high <= 0) { break; };
+            u32 color = 0xfff0c080;
+            if (line.kind == ConsoleLineKind.Error) { color = 0xff3030ff; };
+            if (line.kind == ConsoleLineKind.Typed) { color = 0xffffffff; };
+            Text(line.text, 0, y + 2 * scale, color);
+        };
+
+        VkBuffer buffer;
+        u64 offset;
+        rawptr data := vertices[0];
+        if (!gVertexMemory.Add(data, vertices.size() * ConsoleVertex.reflect.size, buffer, offset)) { return; };
+        PassSettings pass;
+        pass.clearColor = false;
+        GpuTexture &none;
+        gFrames.BeginWindowPass(none, pass);
+        gFrames.SetPrimType(PrimType.TriangleList);
+        gFrames.BindPipeline(pipeline);
+        gFrames.BindVertices(buffer, offset);
+        gFrames.Draw(0, vertices.size());
+        gFrames.EndPass();
+    };
+};
+
+ConsoleOverlay gConsoleOverlay;

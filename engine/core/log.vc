@@ -17,6 +17,7 @@ struct Logger
     FileHandle out;
     string early;                      // what was logged before the file was open
     bool closed;
+    array<LogHearer> console;          // independent of the application listener
     array<LogHearer> hearers;          // none or one
 };
 Logger gLogger;
@@ -77,6 +78,7 @@ void LogWrite(string &line)
     {
         if (gLogger.out.native.is_open()) { gFileManager.WriteString(gLogger.out, line); }
         else { if (!gLogger.closed) { gLogger.early += line; }; };
+        iterate<i, sink&> gLogger.console { sink.listener(line); };
         iterate<i, hearer&> gLogger.hearers { hearer.listener(line); };
     };
 };

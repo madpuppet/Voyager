@@ -162,24 +162,36 @@ gRenderThread.Stop();
 
 ### Coming from Vahl's console and profiler
 
+Every application using `gWindow.PollEvents()` and `gFrames` gets the console, including the triangle example.
+Press the grave/tilde key below Escape to toggle it. Type `?` and press Enter to list commands and variables.
+`?cmds` and `?vars` list each separately. Starting the asset manager also registers `?assets`.
+Use Page Up and Page Down to read older output, Up and Down for command history, and Escape to clear the input.
+
+* `gFrames.Start()` starts the console. Set `gConsole.enabled = false;` before that call to disable it for a shipping build.
+* Register game commands after startup with `gConsole.AddCommand`. Commands run during event polling on the main thread.
+  While open, the console consumes keyboard callbacks and `gWindow.KeyHeld` returns false.
+* The console keeps the latest 500 to 600 log lines, shows errors in red and leaves the application's log listener in place.
+* `gFrames.End()` and `EndAndCapture` draw it last. Its bitmap font and shaders are built in. There is no asset folder,
+  render scene or profiler dependency. Run `python tools/console_shaders.py` with glslc on PATH after editing the console shaders.
+* When migrating an app, remove its calls to `gConsole.Start`, `Update`, `Draw` and `Stop`. The engine handles all four.
+
+```c
+gConsole.AddCommand("give", "give=coins: coins to spend", [] (string &param) { gCoins += param.to_i32(); });
+```
+
+The profiler is optional. In the scene and TrainDefense2 examples, try `show.fps`, `show.profile` and `show.profile=0`.
+
 ```c
 gProfiler.AddCmdLine();                                          // show.fps, show.profile, show.text and show.functions
 gProfiler.Start("white_ortho", "hack");                          // a white material and a font that draw in _systemui
-gConsole.Start("white_ortho", "hack");
-gConsole.AddCommand("give", "give=coins: coins to spend", [] (string &param) { gCoins += param.to_i32(); });
-gRenderScenes.AddGraphicsTask("_systemui", [] () { gProfiler.Draw(gDraw, view.orthoRect); gConsole.Draw(gDraw, view.orthoRect); });
+gRenderScenes.AddGraphicsTask("_systemui", [] () { gProfiler.Draw(gDraw, view.orthoRect); });
 ...
 gProfiler.Frame();                                               // first in every frame
-gConsole.Update(step);
 gProfiler.Begin("bees");                                         // was PROFILE_CPU("bees")
 MoveBees();
 gProfiler.End();
 ```
 
-* The key under Escape opens the console, and `?` lists what there is. `show.profile` and the like can be typed in it while the
-  program runs, as well as put on the command line.
-* Everything that's logged goes in the console too, with errors in red. It keeps the last 500 lines or more.
-* The console only takes keys while it's open. Vahl's took every key all the time.
 * A name that it doesn't know gets a message, where Vahl said nothing. A number or string variable's name on its own shows its
   value, where Vahl set it to 0.
 * There are no destructors, so each `Begin` needs its `End`, including before a `return`. `BeginGpu` and `EndGpu`, only for use

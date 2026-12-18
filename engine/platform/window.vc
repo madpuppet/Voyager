@@ -1,6 +1,7 @@
 // The game's window, keyboard, mouse and joystick (the window half of Vahl's PIL). Where the window was is kept in the
 // settings, under Vahl's names. Everything here is for the main thread, except PixelWidth and PixelHeight.
 import "sdl3.vc";
+import "debug/console.vc";
 import "core/log.vc";
 import "core/settings.vc";
 import "std/matrix.vc";
@@ -93,7 +94,7 @@ struct Window
                 case cast<u32>(SDL_EventType.key_down):
                     modifiers = cast<KeyMod>(e.key.mod);
                     SetHeld(e.key.scancode, true);
-                    KeyDown(cast<Key>(e.key.scancode), modifiers);
+                    DispatchKey(cast<Key>(e.key.scancode), modifiers, e.key.repeat);
                 case cast<u32>(SDL_EventType.key_up): modifiers = cast<KeyMod>(e.key.mod); SetHeld(e.key.scancode, false);
                 case cast<u32>(SDL_EventType.mouse_wheel): wheel.x += e.wheel.x; wheel.y += e.wheel.y;
                 case cast<u32>(SDL_EventType.joystick_added):          // also sent for those there at the start
@@ -129,7 +130,7 @@ struct Window
         iterate<i, handler&> keyboard { if (handler.id == id) { keyboard.remove(i); return; }; };
     };
 
-    bool KeyHeld(Key key) { return held[cast<i32>(key)]; };                      // even if a callback has taken it
+    bool KeyHeld(Key key) { return !gConsole.open && held[cast<i32>(key)]; };
 
     void SetFullscreen(bool on)        // alt and return does it too
     {
@@ -242,8 +243,12 @@ struct Window
         buttons = held;
     };
 
-    void KeyDown(Key key, KeyMod mod)
+    void KeyDown(Key key, KeyMod mod) { DispatchKey(key, mod, false); };
+
+    void DispatchKey(Key key, KeyMod mod, bool repeat)
     {
+        if (gConsole.started && repeat && key == Key.Grave) { return; };
+        if (gConsole.KeyPressed(key, mod)) { return; };
         if (key == Key.Return && cast<bool>(mod & KeyMod.Alt)) { SetFullscreen(!fullscreen); return; };
         i32 i = 0;
         while (i < keyboard.size())

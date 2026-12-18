@@ -87,8 +87,13 @@ struct Assets
     atomic_flag refreshing;
     bool stopping;
 
+    i32 consoleCommand;
     void Start()
     {
+        if (gConsole.started)
+        {
+            consoleCommand = gConsole.AddCommand("?assets", "count the assets of each kind", [] (string &param) { gAssets.ListAssets(); });
+        };
         stopping = false;
         farm := new WorkerFarm;
         farm.Start(ThreadGUID.AssetManager, "assets", clamp_i32(cpu_count() - 2, 2, 8));
@@ -98,6 +103,7 @@ struct Assets
     // On the main thread, before gFrames.Stop. Frees every asset, whether or not it's been released.
     void Stop()
     {
+        if (consoleCommand != 0) { gConsole.RemoveCommand(consoleCommand); consoleCommand = 0; };
         Wait();
         farm.Stop();
         delete farm;
@@ -128,6 +134,18 @@ struct Assets
             asset.Info().highPriority = highPriority;
             Add(asset, kind, name);
             return asset;
+        };
+    };
+
+    void ListAssets()
+    {
+        array<AssetCount> counts = gAssets.Count();
+        iterate<i, c&> counts
+        {
+            string line = string.format("{:<30}{}", c.kind, c.loaded + c.loading + c.failed);
+            if (c.loading > 0) { line += string.format(", {} loading", c.loading); };
+            if (c.failed > 0) { line += string.format(", {} failed", c.failed); };
+            gConsole.Print(line);
         };
     };
 

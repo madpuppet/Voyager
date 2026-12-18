@@ -17,6 +17,7 @@ import "bindings.vc";
 import "pipeline.vc";
 import "geometry.vc";
 import "gpu_timers.vc";
+import "debug/console_overlay.vc";
 
 bool gVSync = true;
 
@@ -90,12 +91,16 @@ struct Frames
             if (!VkOk(vkAllocateCommandBuffers(gGpu.device, info, f.commands), "vkAllocateCommandBuffers")) { return false; };
         };
         stale = true;
-        return ChooseFormat() && gBindings.Start() && gGpuTimers.Start();
+        if (!ChooseFormat() || !gBindings.Start() || !gGpuTimers.Start()) { return false; };
+        gConsole.Start();
+        return true;
     };
 
     void Stop()
     {
         gGpu.WaitIdle();
+        gConsoleOverlay.Stop();
+        gConsole.Stop();
         gGpu.RunLater(true);
         gVertexMemory.Stop();
         gGpuTimers.Stop();
@@ -276,6 +281,7 @@ struct Frames
 
     bool Finish(Screenshot &shot)
     {
+        gConsoleOverlay.Draw();
         FrameData &f := frames[index];
         GpuBuffer copy;
         bool capture = shot.valid && canCapture && gGpu.MakeBuffer(cast<u64>(extent.width) * cast<u64>(extent.height) * 4,

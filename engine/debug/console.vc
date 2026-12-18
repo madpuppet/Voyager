@@ -1,19 +1,9 @@
-// A line to type commands on while the program runs, and what it has logged (Vahl's Console). The key under Escape opens and
-// closes it.
-//
-//     gConsole.Start("white_ortho", "hack");               // once gWindow, gAssets and gRenderScenes have loaded
-//     gConsole.AddCommand("give", "give=coins: coins to spend", [] (string &param) { gCoins += StringToI32(param); });
-//     ... gConsole.Update(step);                                // once a frame
-//     ... gConsole.Draw(gDraw, view.orthoRect);                 // last in the last pass, or fill a list for it on the main thread
-//     gConsole.Stop();                                          // before gAssets.Stop and gWindow.Close
-//
-// "name=value" runs a command or sets a command-line variable, and "name" on its own runs a command, turns a bool on, or shows
-// another variable's value. "?" lists them all. Up and down go through what was typed before.
-import "assets/assets.vc";
+// Owned by gFrames. Commands run on the window thread. The renderer reads only
+// the published prompt and recent log lines, never the live editor or command list.
 import "core/cmdline.vc";
 import "platform/window.vc";
-import "render/draw.vc";
 
+struct ConsolePrompt { bool visible; string text; i32 cursor; };
 function void ConsoleCallback(string &param);                    // what's after the =
 struct ConsoleCommand { i32 handle; string name; string desc; ConsoleCallback run; };
 
@@ -27,40 +17,34 @@ struct Console
     i32 cursor;                        // in it
     array<string> history;             // the lines typed before
     i32 recalled;                      // the one in `typed`, or history.size()
-    f32 shown;                         // 0 to 1, as it slides in
-    f32 flash;
+    bool enabled = true;               // set false before gFrames.Start for shipping
+    bool started;
+    ConsolePrompt prompt;
+    i32 scroll;                        // lines back from the newest, under access
     array<ConsoleCommand> commands;
     i32 lastHandle;
-    i32 keyboard;
-    Material &white;
-    Font &font;
     mutex access;                      // of lines, as anything can print on any thread
     array<ConsoleLine> lines;
 
-    // The names of a material that's white, and a font. Both have to draw in the pass that Draw is called in.
-    void Start(string &material, string &fontName)
+    void Start()
     {
-        white := GetMaterial(material);
-        font := GetFont(fontName);
-        keyboard = gWindow.AddKeyboardCallback([] (Key key, KeyMod mod) { return gConsole.KeyPressed(key, mod); });
+        if (!enabled || started) { return; };
+        started = true;
         AddCommand("?", "list commands and variables", [] (string &param) { gConsole.ListCommands(); gConsole.ListVariables(); });
         AddCommand("?vars", "list variables and their values", [] (string &param) { gConsole.ListVariables(); });
         AddCommand("?cmds", "list commands", [] (string &param) { gConsole.ListCommands(); });
-        AddCommand("?assets", "count the assets of each kind", [] (string &param) { gConsole.ListAssets(); });
         LogListener hear = [] (string &line) { gConsole.Hear(line); };
-        LogListen(hear);
+        lock (gLogger.access) { gLogger.console.append({ hear }); };
     };
 
     void Stop()
     {
-        LogListenStop();
-        gWindow.RemoveKeyboardCallback(keyboard);
-        gAssets.Release(white);
-        gAssets.Release(font);
-        white := nullptr;
-        font := nullptr;
+        if (!started) { return; };
+        lock (gLogger.access) { gLogger.console.free(); };
+        started = false;
         open = false;
-        shown = 0.0;
+        scroll = 0;
+        prompt = { false, "", 0 };
         SetTyped("");
         recalled = 0;
         history.free();
@@ -95,52 +79,27 @@ struct Console
         Print(v.name + "=" + v.AsString());
     };
 
-    void Update(f32 step)
+    bool KeyPressed(Key key, KeyMod mod)
     {
-        if (open) { shown = min_f32(shown + step * 4.0, 1.0); } else { shown = max_f32(shown - step * 4.0, 0.0); };
-        flash = fmodf(flash + step, 0.5);
-    };
-
-    void Draw(DrawList &list, rect area)
-    {
-        if (shown == 0.0 || !white.valid || !white.IsLoaded() || !font.IsLoaded()) { return; };
-        f32 high = 35.0;
-        f32 size = 24.0;
-        f32 y = area.y2() - shown * area.h;
-        i32 rows = cast<i32>(area.h / high) + 1;
-        list.UseMaterial(white);
-        list.AddQuad({ area.x, y, area.w, high }, 0.0, 0xE6000303);
-        countup<i> 1..rows
+        if (!started) { return false; };
+        if (open && (key == Key.PageUp || key == Key.PageDown))
         {
-            u32 color = 0xCC000000;
-            if (i % 2 == 0) { color = 0xCC010000; };
-            list.AddQuad({ area.x, y + cast<f32>(i) * high, area.w, high }, 0.0, color);
+            lock (access)
+            {
+                if (key == Key.PageUp) { scroll = min_i32(scroll + 4, max_i32(0, lines.size() - 1)); }
+                else { scroll = max_i32(0, scroll - 4); };
+            };
+            return true;
         };
-
-        vec4 bright = { 1.0, 1.0, 1.0, 1.0 };
-        rect row = { area.x + 5.0, y, area.w - 10.0, high };
-        font.DrawText(list, typed, Baseline(row, size), 0.0, Alignment.BottomLeft, size, bright, 2.0, TextFlags.None);
-        f32 alpha = sinf(flash * 4.0 * PI) * 0.5 + 0.5;
-        string before = typed.substring(0, cursor);
-        list.UseMaterial(white);
-        list.AddQuad({ row.x + font.CalcWidth(before, size), y + 2.0, 2.0, high - 4.0 }, 0.0, ColorToU32({ 1.0, 1.0, 1.0, alpha }));
-
-        array<ConsoleLine> seen;                                 // newest first. Copied, as drawing could log something itself
-        lock (access) { countdown<i> lines.size() - 1..0 { if (seen.size() == rows) { break; }; seen.append(lines[i]); }; };
-        iterate<i, line&> seen
+        if (!Edit(key, mod)) { return false; };
+        // Never hold access across Run. A command may log, or print directly.
+        lock (access)
         {
-            row.y += high;
-            if (row.y >= area.y2()) { break; };
-            vec4 color = { 0.8, 0.8, 0.8, 1.0 };
-            if (line.kind == ConsoleLineKind.Printed) { color = { 0.2, 0.4, 0.6, 1.0 }; };
-            if (line.kind == ConsoleLineKind.Error) { color = { 1.0, 0.1, 0.05, 1.0 }; };
-            font.DrawText(list, line.text, Baseline(row, size), 0.0, Alignment.BottomLeft, size, color, 2.0, TextFlags.PixelPerfect);
+            prompt = { open, typed, cursor };
+            if (!open || key == Key.Return) { scroll = 0; };
         };
+        return true;
     };
-
-    // ------------------------------------------------------------------ the rest is for the functions above
-
-    rect Baseline(rect row, f32 size) { row.y += (row.h - size * 0.7) / 2.0; return row; };   // so letters of any height line up
 
     i32 FindCommand(string &name) { iterate<i, c&> commands { if (c.name.equals_ignore_case(name)) { return i; }; }; return -1; };
 
@@ -170,18 +129,6 @@ struct Console
         Print("VARIABLES:");
         iterate<i, v&> gCmdLineVars { string now = v.name + "=" + v.AsString(); Print(string.format("{:<30}{}", now, v.desc)); };
     };
-    void ListAssets()
-    {
-        array<AssetCount> counts = gAssets.Count();
-        iterate<i, c&> counts
-        {
-            string line = string.format("{:<30}{}", c.kind, c.loaded + c.loading + c.failed);
-            if (c.loading > 0) { line += string.format(", {} loading", c.loading); };
-            if (c.failed > 0) { line += string.format(", {} failed", c.failed); };
-            Print(line);
-        };
-    };
-
     void SetTyped(string &text) { typed = text; cursor = typed.size(); };
     void Recall(i32 which)
     {
@@ -190,13 +137,12 @@ struct Console
         if (which == history.size()) { SetTyped(""); } else { SetTyped(history[which]); };
     };
 
-    bool KeyPressed(Key key, KeyMod mod)                         // it takes every key while it's open
+    bool Edit(Key key, KeyMod mod)                               // it takes every key while it's open
     {
         if (key == Key.Grave) { open = !open; return true; };
         if (!open) { return false; };
         string before = typed.substring(0, cursor);
         string after = typed.substring(cursor, typed.size());
-        flash = 0.125;                                           // so the cursor can be seen as it moves
         switch (key)
         {
             case Key.Backspace: if (cursor > 0) { cursor -= 1; typed = typed.substring(0, cursor) + after; };

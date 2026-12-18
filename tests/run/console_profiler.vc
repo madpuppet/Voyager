@@ -140,6 +140,10 @@ void testRunning()
     bool fonts = false;
     iterate<i, line&> gConsole.lines { if (line.text == "Font                          1") { fonts = true; }; };
     check("counts fonts", fonts);
+    Send(Key.PageUp);
+    check("scroll back", gConsole.scroll > 0);
+    Send(Key.PageDown);
+    check("scroll forward", gConsole.scroll == 0);
 };
 
 void testLog()
@@ -240,10 +244,9 @@ void testTimes()
 
 void testDrawing()                     // 10 pixels of theirs are 1 of the window's
 {
-    gConsole.Stop();
-    gConsole.Start("flat", "letters");
+    Send(Key.Grave);                   // close after the input tests, before the first frame
     gView.orthoRect = { 0.0, 0.0, 640.0, 640.0 };
-    gRenderScenes.AddGraphicsTask("ui", [] () { gProfiler.Draw(gDraw, gView.orthoRect); gConsole.Draw(gDraw, gView.orthoRect); });
+    gRenderScenes.AddGraphicsTask("ui", [] () { gProfiler.Draw(gDraw, gView.orthoRect); });
     gProfiler.showFps = false;
     Frame();
     Seen("neither", 32, 32, 255, 255, 255);
@@ -266,22 +269,23 @@ void testDrawing()                     // 10 pixels of theirs are 1 of the windo
     Send(Key.Grave);
     check("shut again", !gConsole.open);
     Send(Key.Grave);
-    gConsole.Update(0.125);
-    check("half open", gConsole.shown == 0.5);
-    gConsole.flash = 0.375;            // when the cursor can't be seen
+    gWindow.DispatchKey(Key.Grave, KeyMod.None, true);
+    check("repeat keeps it open", gConsole.open);
+    gConsoleOverlay.Advance(true, 0.125);
+    check("half open", gConsoleOverlay.shown == 0.5);
     Frame();
-    Seen("above the console", 32, 20, 255, 255, 255);
-    Seen("the console", 32, 40, 124, 124, 124);
-    gConsole.Update(1.0);
-    gConsole.flash = 0.375;
-    Type("aa");
-    gConsole.flash = 0.375;
-    gConsole.KeyPressed(Key.A, KeyMod.LShift);
+    Seen("below the console", 32, 20, 255, 255, 255);
+    Seen("the console", 60, 48, 109, 111, 115);
+    gConsoleOverlay.Advance(true, 1.0);
+    gWindow.KeyDown(Key.A, KeyMod.LShift);
     Frame();
-    check("open now", gConsole.shown == 1.0);
-    gConsole.KeyPressed(Key.Grave, KeyMod.None);
-    gConsole.Update(0.5);
-    check("shut", gConsole.shown == 0.0);
+    check("open now", gConsoleOverlay.shown == 1.0);
+    Seen("top of A", 5, 8, 255, 255, 255);
+    gWindow.KeyDown(Key.Grave, KeyMod.None);
+    gConsoleOverlay.Advance(false, 0.5);
+    Frame();
+    check("shut", gConsoleOverlay.shown == 0.0 && !gConsole.open);
+    Seen("game again", 32, 32, 255, 255, 255);
 };
 
 void EmptyFolder(string &folder)
@@ -321,24 +325,24 @@ void test()
     pointer p := gSpeed; CmdLineAdd("speed", "how fast", p);
     p := gFast; CmdLineAdd("fast", "go fast", p);
     p := gWho; CmdLineAdd("who", "someone", p);
-    gConsole.Start("flat", "letters");
+    check("automatic console", gConsole.started && gConsole.FindCommand("?") >= 0);
     gProfiler.Start("flat", "letters");
     gAssets.Wait();
-    check("loaded", gConsole.white.IsLoaded() && gConsole.font.IsLoaded());
+    check("loaded", gProfiler.white.IsLoaded() && gProfiler.font.IsLoaded());
+    check("lazy overlay", !gConsoleOverlay.ready);
     testTyping();
     testRunning();
     testLog();
     testTimes();
     testDrawing();
-    gConsole.Stop();
     gProfiler.Stop();
-    Log("Any", "nobody hears this");
-    check("stopped", gConsole.lines.size() == 0);
     gRenderScenes.Stop();
     check("all gone", gAssets.assets.size() == 0);
     gAssets.Stop();
     gFileManager.UnmountAll();
     gFrames.Stop();
+    Log("Any", "nobody hears this");
+    check("stopped", gConsole.lines.size() == 0);
     gGpu.Stop();
     gWindow.Close();
     gShot.pixels.free();

@@ -1,0 +1,39 @@
+// No window, assets or GPU required. The console gets first refusal, including
+// before callbacks registered prior to gFrames.Start.
+import "platform/window.vc";
+
+i32 calls;
+i32 failures;
+void check(bool ok) { if (!ok) { failures += 1; }; };
+
+i32 main()
+{
+    gWindow.AddKeyboardCallback([] (Key key, KeyMod mod) { calls += 1; return true; });
+    gConsole.enabled = false;
+    gConsole.Start();
+    gWindow.KeyDown(Key.Grave, KeyMod.None);
+    check(calls == 1 && !gConsole.open && !gConsole.started);
+    gConsole.enabled = true;
+    gConsole.Start();
+    gWindow.KeyDown(Key.Grave, KeyMod.LShift);
+    gWindow.DispatchKey(Key.Grave, KeyMod.None, true);
+    check(gConsole.open && gConsole.prompt.visible && calls == 1);
+    gWindow.SetHeld(cast<u32>(Key.W), true);
+    check(!gWindow.KeyHeld(Key.W));
+    gConsole.SetTyped("?cmds");
+    gWindow.KeyDown(Key.Return, KeyMod.None);
+    check(gConsole.lines.size() == 2 + gConsole.commands.size());
+    check(gConsole.history.size() == 1 && gConsole.typed.size() == 0);
+    gWindow.KeyDown(Key.Up, KeyMod.None);
+    check(gConsole.prompt.text == "?cmds" && gConsole.prompt.cursor == 5);
+    gWindow.KeyDown(Key.Grave, KeyMod.None);
+    gWindow.KeyDown(Key.T, KeyMod.None);
+    check(!gConsole.open && calls == 2);
+    gConsole.Stop();
+    gConsole.Start();
+    check(gConsole.commands.size() == 3 && gConsole.lines.size() == 0 && !gConsole.prompt.visible);
+    gConsole.Stop();
+    gWindow.keyboard.free();
+    print("{} failed\n", failures);
+    return failures;
+};
