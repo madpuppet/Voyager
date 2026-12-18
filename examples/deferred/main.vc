@@ -1,0 +1,34 @@
+// vizcomp examples\Voyager.vzp run_deferred -- show.gbuffer=2
+import "demo.vc";
+import "core/time.vc";
+
+i32 gBufferView;
+
+i32 main(array<string> &args)
+{
+    pointer p := gVSync; CmdLineAdd("vsync", "wait for the display", p);
+    p := gValidation; CmdLineAdd("validation", "check Vulkan calls", p);
+    p := gBufferView; CmdLineAdd("show.gbuffer", "0 preview, 1 albedo, 2 normals, 3 roughness, 4 metallic, 5 AO, 6 emissive, 7 depth, 8 position", p);
+    CmdLineParse(args);
+    PlatformMakeFolder("build/local");
+    gFileManager.MountFolder("local", "build/local", 2);
+    gSettings.Load();
+    if (!gWindow.Open("Voyager G-buffer", false) || !gGpu.Start() || !gFrames.Start()) { return 1; };
+    DeferredDemo demo;
+    bool ok = demo.Make();
+    while (ok && !gWindow.PollEvents())
+    {
+        if (!gFrames.Begin()) { sleep_ms(10); continue; };
+        ok = demo.Draw(gBufferView);
+        if (!ok) { gFrames.BeginPass({ 0.0, 0.0, 0.0, 1.0 }); gFrames.EndPass(); };
+        gFrames.End();
+    };
+    gGpu.WaitIdle();
+    demo.Destroy();
+    gFrames.Stop();
+    gGpu.Stop();
+    gWindow.Close();
+    gFileManager.UnmountAll();
+    if (!ok) { return 1; };
+    return 0;
+};

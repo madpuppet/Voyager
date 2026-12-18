@@ -1,0 +1,87 @@
+// Read every decoded surface channel through the same display pass as run_deferred.
+import "../../examples/deferred/demo.vc";
+
+i32 gFailed;
+void check(string &what, bool ok) { if (!ok) { print("FAILED: {}\n", what); gFailed += 1; }; };
+
+// Whether the pixel at a fraction of the width and height is about this colour, in sRGB.
+bool is(Screenshot &shot, f32 x, f32 y, i32 r, i32 g, i32 b)
+{
+    i32 at = (cast<i32>(y * cast<f32>(shot.height)) * shot.width + cast<i32>(x * cast<f32>(shot.width))) * 4;
+    array<i32, 3> wanted = { r, g, b };
+    iterate<i, w> wanted { if (abs_i32(cast<i32>(shot.pixels[at + i]) - w) > 6) { return false; }; };
+    return true;
+};
+
+void inspect(DeferredDemo &demo, i32 mode, i32 r, i32 g, i32 b)
+{
+    Screenshot shot;
+    gWindow.PollEvents();
+    if (!gFrames.Begin()) { check("begin", false); return; };
+    if (!demo.Draw(mode))
+    {
+        check("geometry pass", false);
+        gFrames.BeginPass({ 0.0, 0.0, 0.0, 1.0 });
+        gFrames.EndPass();
+        gFrames.End();
+        return;
+    };
+    if (!gFrames.EndAndCapture(shot)) { check("capture", false); return; };
+    check(string.format("centre mode {}", mode), is(shot, 0.5, 0.5, r, g, b));
+    check("clear depth background", is(shot, 0.02, 0.02, 0, 0, 0));
+    if (mode == 6)
+    {
+        // Bottom centre stripe emits (0.25, 2, 4) before c / (1+c).
+        check("HDR", is(shot, 0.5, 0.836, 124, 213, 231));
+    };
+    if (mode == 8)
+    {
+        // Project the front of the top left sphere (-1.67, 1.67, 4.3).
+        f32 x = 0.5 - 0.336 * cast<f32>(shot.height) / cast<f32>(shot.width);
+        check("world axes", is(shot, x, 0.164, 130, 228, 175));
+        print("{} by {}\n", shot.width, shot.height);
+    };
+};
+
+void test()
+{
+    gValidation = true;
+    gLogFilters = { "nothing" };                                 // the device's name differs
+    gSettings.SetInt("windowWidth", 400);
+    gSettings.SetInt("windowHeight", 300);
+    check("window", gWindow.Open("G-buffer test", true));
+    check("gpu", gGpu.Start());
+    check("frames", gFrames.Start());
+    DeferredDemo demo;
+    if (demo.Make())
+    {
+        inspect(demo, 1, 63, 170, 231);
+        inspect(demo, 2, 188, 188, 0);
+        inspect(demo, 3, 170, 170, 170);
+        inspect(demo, 4, 188, 188, 188);
+        inspect(demo, 5, 225, 225, 225);
+        inspect(demo, 6, 0, 0, 0);
+        inspect(demo, 7, 237, 237, 237);
+        inspect(demo, 8, 188, 188, 175);
+        SDL_SetWindowSize(gWindow.window, 640, 200);
+        SDL_SyncWindow(gWindow.window);
+        inspect(demo, 8, 188, 188, 175);
+    }
+    else { check("pipelines", false); };
+    gGpu.WaitIdle();
+    demo.Destroy();
+    gFrames.Stop();
+    gGpu.Stop();
+    gWindow.Close();
+    gSettings.settings.free();
+    gLogFilters.free();
+    gLogger.early.free();
+};
+
+i32 main()
+{
+    i32 before = heapAllocations();
+    test();
+    print("{} validation problems, {} failed, {} leaked\n", gGpu.problems.load(), gFailed, heapAllocations() - before);
+    return gFailed;
+};

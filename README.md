@@ -207,6 +207,40 @@ The pass returns false before recording barriers if the colour list is empty, ex
 an image, or uses missing, incompatible or differently sized targets. The caller must match pipeline and pass formats.
 See `tests/run/quad.vc` for a two-output draw, sampling both textures and checking the captured pixels.
 
+### Inspecting the deferred G-buffer
+
+Run `vizcomp examples\Voyager.vzp run_deferred -- validation=1` and open the console with ~.
+The demo registers `show.gbuffer`. Use `show.gbuffer=2` to inspect the world normals.
+
+| Value | Display |
+| --- | --- |
+| 0 | Simple material preview |
+| 1 | Albedo |
+| 2 | World normal mapped to 0–1 |
+| 3 | Roughness |
+| 4 | Metallic |
+| 5 | Ambient occlusion |
+| 6 | HDR emission mapped with c / (1 + c) |
+| 7 | Vulkan device depth |
+| 8 | Reconstructed world position scaled to the demo scene |
+
+Import `render/gbuffer.vc` and call `GBuffer.Configure` on the opaque pipeline settings before creating the pipeline.
+Call `Resize` with the current pixel dimensions before `Begin`. Check both return values. Draw the geometry,
+call `gFrames.EndPass()`, then use the indices from `Textures()` in the next pass. Call `Destroy` at shutdown.
+
+| Index | Format | Channels |
+| --- | --- | --- |
+| x | R8G8B8A8_SRGB | Albedo RGB, metallic A |
+| y | R8G8B8A8_UNORM | Octahedral world normal RG, roughness B, AO A |
+| z | B10G11R11_UFLOAT | Linear HDR emission |
+| w | D32_SFLOAT | Depth, cleared to 1 |
+
+The targets use 16 bytes per pixel before allocation overhead. In GLSL include `gbuffer.glsl`, supply a nonzero
+world normal and linear colours to `encodeSurface`, and read the same pixel in each texture for `decodeSurface`.
+Skip cleared depth before calling `reconstructWorld` with viewport-relative UV and the inverse view-projection matrix.
+The example uses an identity view. Motion vectors and deferred PBR lighting are future work.
+Existing examples and games continue to use their original rendering paths.
+
 ### Coming from Vahl's render thread
 
 ```c

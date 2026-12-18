@@ -1,0 +1,58 @@
+import "render/gbuffer.vc";
+import "../load_shader.vc";
+
+struct Inspection { mat4x4 inverseVP; texidx4 textures; ivec4 options; };
+
+struct DeferredDemo
+{
+    GBuffer buffer;
+    Pipeline geometry;
+    Pipeline inspection;
+
+    bool Make()
+    {
+        array<u8> vs;
+        array<u8> fs;
+        PipelineSettings opaque;
+        buffer.Configure(opaque);
+        if (!LoadShader("spheres.vert", vs) || !LoadShader("spheres.frag", fs) ||
+            !geometry.Make("G-buffer", vs, fs, opaque)) { return false; };
+        PipelineSettings display;
+        display.color = gFrames.format;
+        return LoadShader("inspect.vert", vs) && LoadShader("inspect.frag", fs) &&
+               inspection.Make("inspect G-buffer", vs, fs, display);
+    };
+
+    void Destroy()
+    {
+        inspection.Destroy();
+        geometry.Destroy();
+        buffer.Destroy();
+    };
+
+    bool Draw(i32 mode)
+    {
+        i32 w = cast<i32>(gFrames.extent.width);
+        i32 h = cast<i32>(gFrames.extent.height);
+        if (!buffer.Resize(w, h) || !buffer.Begin()) { return false; };
+        UBO_View camera;
+        camera.proj = mat_perspective(1.04719755, cast<f32>(w) / cast<f32>(h), 1.0, 11.0);
+        pointer p := camera;
+        gBindings.SetUniforms(UniformSlot.View, p);
+        gFrames.BindPipeline(geometry);
+        gFrames.Draw(0, 9 * 64 * 32 * 6);
+        gFrames.EndPass();
+
+        Inspection inspect;
+        inspect.inverseVP = mat_inverse(camera.proj);       // identity view
+        inspect.textures = buffer.Textures();
+        inspect.options = { mode, w, h, 0 };
+        p := inspect;
+        gBindings.SetUniforms(UniformSlot.Material, p);
+        gFrames.BeginPass({ 0.0, 0.0, 0.0, 1.0 });
+        gFrames.BindPipeline(inspection);
+        gFrames.Draw(0, 3);
+        gFrames.EndPass();
+        return true;
+    };
+};
