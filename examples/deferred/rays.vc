@@ -1,0 +1,98 @@
+import "gfx/ray_query.vc";
+import "../load_shader.vc";
+
+// Same parametric grid and triangle diagonal as spheres.vert. Weld the seam
+// and share the two poles so no zero-area triangles go into the BLAS.
+i32 SphereIndex(i32 x, i32 y)
+{
+    if (y == 0) { return 0; };
+    if (y == 32) { return 1 + 31 * 64; };
+    return 1 + (y - 1) * 64 + x % 64;
+};
+
+void RaySphere(array<vec3> &vertices, array<u32> &indices)
+{
+    vertices.append({ 0.0, -0.7, 0.0 });
+    countup<y> 1..31
+    {
+        f32 lat = cast<f32>(y - 16) * (3.14159265 / 32.0);
+        countup<x> 0..63
+        {
+            f32 lon = cast<f32>(x - 32) * (3.14159265 / 32.0);
+            vertices.append({ 0.7 * sinf(lon) * cosf(lat), 0.7 * sinf(lat), -0.7 * cosf(lon) * cosf(lat) });
+        };
+    };
+    vertices.append({ 0.0, 0.7, 0.0 });
+    countup<y> 0..31
+    {
+        countup<x> 0..63
+        {
+            u32 a = cast<u32>(SphereIndex(x, y));
+            u32 b = cast<u32>(SphereIndex(x + 1, y));
+            u32 c = cast<u32>(SphereIndex(x + 1, y + 1));
+            u32 d = cast<u32>(SphereIndex(x, y + 1));
+            if (a != b) { indices.append(a); indices.append(b); indices.append(c); };
+            if (c != d) { indices.append(c); indices.append(d); indices.append(a); };
+        };
+    };
+};
+
+struct RayDemo
+{
+    RayStructure sphere;
+    RayScene scene;
+    Pipeline pipeline;
+    bool tried;
+    bool ready;
+    i32 mode;
+
+    bool Make()
+    {
+        if (!gGpu.rayQueries) { return false; };
+        array<vec3> vertices;
+        array<u32> indices;
+        RaySphere(vertices, indices);
+        Geometry mesh;
+        rawptr first := vertices[0];
+        if (!mesh.Make(first, vertices.size() * vec3.reflect.size, indices)) { return false; };
+        bool built = sphere.MakeMesh(mesh, vec3.reflect.size);
+        mesh.Free();                       // synchronous build has consumed both buffers
+        if (!built) { return false; };
+        array<RayInstance> instances;
+        countup<i> 0..8
+        {
+            vec3 center = { cast<f32>(i % 3 - 1) * 1.67, cast<f32>(1 - i / 3) * 1.67, 5.0 };
+            instances.append(MakeRayInstance(sphere, mat_translate(center), cast<u32>(i)));
+        };
+        if (!scene.Make(instances)) { return false; };
+        array<u8> vs;
+        array<u8> fs;
+        PipelineSettings display;
+        display.color = gFrames.format;
+        return LoadShader("inspect.vert", vs) && LoadShader("ray_hits.frag", fs) &&
+               pipeline.Make("ray intersections", vs, fs, display);
+    };
+
+    void Select(i32 requested)
+    {
+        mode = 0;
+        if (requested < 1 || requested > 2) { return; };
+        if (!tried)
+        {
+            tried = true;
+            ready = Make();
+            if (!ready) { gConsole.Print("Ray queries unavailable or setup failed. Keeping raster rendering."); };
+        };
+        if (ready) { mode = requested; };
+    };
+
+    void Destroy()
+    {
+        if (ready) { pipeline.Destroy(); };
+        scene.Destroy();
+        sphere.Destroy();
+        ready = false;
+        tried = false;
+        mode = 0;
+    };
+};

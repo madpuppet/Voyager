@@ -286,6 +286,39 @@ Emission is additive and remains visible with all lights disabled.
 
 Existing examples and games continue to use their original rendering paths.
 
+### Vulkan ray queries
+
+Run `vizcomp examples\Voyager.vzp run_deferred -- validation=1 show.rays=1` from the repository root.
+The console reports whether ray queries are available. The first ray view builds one indexed sphere
+and nine instances. Each pixel traces a primary ray from the near plane to the far plane. These
+views bypass the G-buffer and lighting passes.
+
+| Command | Visible result |
+|---|---|
+| `show.rays=1` | Nine flat colours on black. Red increases across columns and green down rows. |
+| `show.rays=2` | Greyscale hit distance from the near plane. Nearer surfaces are brighter. |
+| `show.rays=0` | Return to the selected raster view. |
+
+Launch with `ray.enable=0 show.rays=1` to exercise raster fallback. This also happens automatically
+if the device lacks support. The ray shader is loaded only when a supported device enters a ray view.
+The normal lighting path is unchanged. This phase implements static scene queries only. Shadows,
+animated geometry and per-frame updates are future work.
+
+To use the API in a game, import `gfx/ray_query.vc` and include `native/ray_query.c` in the native
+build (already covered by Voyager's `native\*.c`). Rebuild any separately cached native library.
+
+1. Set `gGpu.requestRays = true` before `gGpu.Start()`. Check `gGpu.rayQueries` after `gFrames.Start()`.
+   Programs that leave the request off keep the three-set pipeline layout.
+2. Call `blas.MakeMesh(mesh.geometry, mesh.VertexSize())` on a `RayStructure` for each loaded static
+   mesh. The input must be a triangle list with valid u32 indices and float3 positions at offset zero.
+3. Append `MakeRayInstance(blas, model, id)` for each placement to an `array<RayInstance>`. Use an
+   invertible affine transform and a 24-bit ID. Call `scene.Make(instances)` on a `RayScene`.
+   Both builds wait for completion. Build once during loading and reuse the structures.
+4. Call `scene.Bind` with the graphics or compute bind point. Declare an `accelerationStructureEXT`
+   at set 3, binding 0 in a fragment or compute shader. See `examples/deferred/ray_hits.frag`.
+5. Call `scene.Destroy()` before destroying the referenced BLAS objects with `blas.Destroy()`.
+   Rebuild the structures if mesh data or transforms change.
+
 ### Static meshes in a deferred scene
 
 The model and threaded scene examples use their existing TrainDefense2 assets. Both start in forward

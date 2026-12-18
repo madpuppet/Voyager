@@ -1,0 +1,270 @@
+// Static, opaque indexed triangle BLAS and instanced TLAS. Builds are synchronous
+// on the upload queue. Keep the BLAS alive for every TLAS referencing it.
+import "frames.vc";
+
+// VK_KHR_acceleration_structure ABI for VizC's 64-bit Vulkan target.
+struct RayTriangles
+{
+    i32 sType = 1000150005;
+    rawptr pNext;
+    VkFormat format = VkFormat.VK_FORMAT_R32G32B32_SFLOAT;
+    u64 vertices;
+    u64 stride;
+    u32 maxVertex;
+    VkIndexType indexType = VkIndexType.VK_INDEX_TYPE_UINT32;
+    u64 indices;
+    u64 transform;
+};
+struct RayInstanceData { i32 sType = 1000150004; rawptr pNext; u32 pointers; u64 data; };
+struct RayGeometry
+{
+    i32 sType = 1000150006;
+    rawptr pNext;
+    i32 kind;                          // triangles 0 or instances 2
+    RayTriangles data;                 // largest member of VkAccelerationStructureGeometryDataKHR
+    u32 flags = 1;                     // opaque
+};
+struct RayBuild
+{
+    i32 sType = 1000150000;
+    rawptr pNext;
+    i32 kind;                          // top 0 or bottom 1
+    u32 flags = 4;                     // prefer fast trace
+    i32 mode;                          // build
+    u64 source;
+    u64 destination;
+    u32 count = 1;
+    RayGeometry &geometry;
+    rawptr pointers;
+    u64 scratch;
+};
+struct RayRange { u32 primitives; u32 offset; u32 firstVertex; u32 transformOffset; };
+struct RaySizes { i32 sType = 1000150020; rawptr pNext; u64 bytes; u64 update; u64 scratch; };
+struct RayCreate
+{
+    i32 sType = 1000150017;
+    rawptr pNext;
+    u32 flags;
+    VkBuffer buffer;
+    u64 offset;
+    u64 bytes;
+    i32 kind;
+    u64 address;
+};
+struct RayAddress { i32 sType = 1000150002; rawptr pNext; u64 handle; };
+struct RayWrite { i32 sType = 1000150007; rawptr pNext; u32 count = 1; u64 &handles; };
+
+extern void voyager_as_sizes(VkDevice device, RayBuild &build, u32 count, RaySizes &sizes);
+extern VkResult voyager_as_create(VkDevice device, RayCreate &info, u64 &handle);
+extern void voyager_as_destroy(VkDevice device, u64 handle);
+extern u64 voyager_as_address(VkDevice device, RayAddress &info);
+extern void voyager_as_build(VkCommandBuffer commands, RayBuild &build, RayRange &range);
+
+u64 BufferAddress(GpuBuffer &buffer)
+{
+    VkBufferDeviceAddressInfo info;
+    info.buffer = buffer.buffer;
+    return vkGetBufferDeviceAddress(gGpu.device, info);
+};
+
+u64 AlignScratch(u64 address, u64 alignment)
+{
+    return ((address + alignment - 1) / alignment) * alignment;
+};
+
+void RayBuildBarrier(VkCommandBuffer commands)
+{
+    VkMemoryBarrier2 memory;
+    memory.srcStageMask = cast<VkPipelineStageFlags2>(0x02000000);  // acceleration structure build
+    memory.srcAccessMask = cast<VkAccessFlags2>(0x00400000);        // acceleration structure write
+    memory.dstStageMask = memory.srcStageMask | VkPipelineStageFlags2.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+                          VkPipelineStageFlags2.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+    memory.dstAccessMask = cast<VkAccessFlags2>(0x00200000);        // acceleration structure read
+    VkDependencyInfo info;
+    info.memoryBarrierCount = 1;
+    info.pMemoryBarriers := memory;
+    vkCmdPipelineBarrier2(commands, info);
+};
+
+struct RayStructure
+{
+    GpuBuffer storage;
+    u64 handle;
+    u64 address;
+
+    void Free()
+    {
+        if (handle != 0) { voyager_as_destroy(gGpu.device, handle); };
+        gGpu.DestroyBuffer(storage);
+        handle = 0;
+        address = 0;
+    };
+
+    void Destroy()
+    {
+        if (handle == 0) { return; };
+        RayStructure old = this;
+        gGpu.Later([old] () { old.Free(); });
+        RayStructure &self := this;
+        RayStructure empty;
+        self = empty;
+    };
+
+    bool Build(RayGeometry &geometry, i32 kind, u32 primitives)
+    {
+        if (!gGpu.rayQueries || handle != 0 || primitives == 0) { return false; };
+        RayBuild build;
+        build.kind = kind;
+        build.geometry := geometry;
+        RaySizes sizes;
+        voyager_as_sizes(gGpu.device, build, primitives, sizes);
+        if (sizes.bytes == 0) { return false; };
+        VkBufferUsageFlags deviceAddress = VkBufferUsageFlags.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
+        VkBufferUsageFlags backing = cast<VkBufferUsageFlags>(0x100000); // ACCELERATION_STRUCTURE_STORAGE_KHR
+        if (!gGpu.MakeBuffer(sizes.bytes, backing | deviceAddress, false, storage)) { return false; };
+        RayCreate create;
+        create.bytes = sizes.bytes;
+        create.kind = kind;
+        create.buffer = storage.buffer;
+        u64 made;
+        if (!VkOk(voyager_as_create(gGpu.device, create, made), "vkCreateAccelerationStructureKHR")) { Free(); return false; };
+        handle = made;
+        build.destination = handle;
+        GpuBuffer scratch;
+        u64 alignment = cast<u64>(gGpu.rayLimits.scratchAlignment);
+        if (!gGpu.MakeBuffer(sizes.scratch + alignment, VkBufferUsageFlags.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | deviceAddress, false, scratch))
+        {
+            Free();
+            return false;
+        };
+        build.scratch = AlignScratch(BufferAddress(scratch), alignment);
+        RayRange range;
+        range.primitives = primitives;
+        bool ok = build.scratch != 0 && gGpu.Once([build, range] (VkCommandBuffer commands)
+        {
+            voyager_as_build(commands, build, range);
+            RayBuildBarrier(commands);
+        });
+        if (!ok) { gGpu.WaitIdle(); };
+        gGpu.DestroyBuffer(scratch);
+        if (ok)
+        {
+            RayAddress info;
+            info.handle = handle;
+            address = voyager_as_address(gGpu.device, info);
+            if (address != 0) { return true; };
+        };
+        Free();
+        return false;
+    };
+
+    // Position is the first float3 of each vertex. Indices are u32 triangle lists.
+    bool MakeMesh(Geometry &mesh, i32 stride)
+    {
+        if (!gGpu.rayQueries || !mesh.rayInput || stride < 12 || stride % 4 != 0 ||
+            mesh.indexCount < 3 || mesh.indexCount % 3 != 0 || cast<u64>(mesh.indexCount) * 4 > mesh.indices.size ||
+            mesh.vertices.size < cast<u64>(stride) * 3 || mesh.vertices.size % cast<u64>(stride) != 0 ||
+            cast<u64>(mesh.indexCount / 3) > gGpu.rayLimits.maxPrimitiveCount) { return false; };
+        RayGeometry geometry;
+        geometry.data.vertices = BufferAddress(mesh.vertices);
+        geometry.data.indices = BufferAddress(mesh.indices);
+        geometry.data.stride = cast<u64>(stride);
+        geometry.data.maxVertex = cast<u32>(mesh.vertices.size / geometry.data.stride - 1);
+        return geometry.data.vertices != 0 && geometry.data.indices != 0 && Build(geometry, 1, cast<u32>(mesh.indexCount / 3));
+    };
+};
+
+// VkAccelerationStructureInstanceKHR. Voyager uses row vectors, Vulkan expects
+// the transposed affine transform as three rows of four floats.
+struct RayInstance
+{
+    vec4 x;
+    vec4 y;
+    vec4 z;
+    u32 idMask;
+    u32 offsetFlags;
+    u64 reference;
+};
+
+RayInstance MakeRayInstance(RayStructure &mesh, mat4x4 model, u32 id)
+{
+    RayInstance item;
+    item.x = { model[0].x, model[1].x, model[2].x, model[3].x };
+    item.y = { model[0].y, model[1].y, model[2].y, model[3].y };
+    item.z = { model[0].z, model[1].z, model[2].z, model[3].z };
+    item.idMask = (id & 0xffffff) | 0xff000000;
+    item.reference = mesh.address;
+    return item;
+};
+
+struct RayScene
+{
+    RayStructure top;
+    VkDescriptorPool pool;
+    VkDescriptorSet descriptors;
+
+    bool Make(array<RayInstance> &instances)
+    {
+        if (!gGpu.rayQueries || top.handle != 0 || instances.size() == 0 ||
+            cast<u64>(instances.size()) > gGpu.rayLimits.maxInstanceCount) { return false; };
+        iterate<i, item&> instances { if (item.reference == 0) { return false; }; };
+        GpuBuffer input;
+        rawptr first := instances[0];
+        if (!gGpu.MakeFilledBuffer(first, cast<u64>(instances.size()) * 64, kRayInput, input))
+        {
+            gGpu.DestroyBuffer(input);
+            return false;
+        };
+        RayGeometry geometry;
+        geometry.kind = 2;
+        geometry.flags = 0;
+        RayInstanceData data;
+        data.data = BufferAddress(input);
+        rawptr dst := geometry.data;
+        rawptr src := data;
+        memcpy(dst, src, cast<u64>(RayInstanceData.reflect.size));
+        bool ok = data.data != 0 && data.data % 16 == 0 && top.Build(geometry, 0, cast<u32>(instances.size()));
+        gGpu.DestroyBuffer(input);
+        if (!ok) { return false; };
+        if (MakeSet()) { return true; };
+        Destroy();
+        return false;
+    };
+
+    bool MakeSet()
+    {
+        VkDescriptorPoolSize size = { kRayDescriptor, 1 };
+        VkDescriptorPoolCreateInfo info;
+        info.maxSets = 1;
+        info.poolSizeCount = 1;
+        info.pPoolSizes := size;
+        if (!VkOk(vkCreateDescriptorPool(gGpu.device, info, nullptr, pool), "ray descriptor pool")) { return false; };
+        VkDescriptorSetAllocateInfo alloc;
+        alloc.descriptorPool = pool;
+        alloc.descriptorSetCount = 1;
+        alloc.pSetLayouts := gBindings.rayLayout;
+        if (!VkOk(vkAllocateDescriptorSets(gGpu.device, alloc, descriptors), "ray descriptor set")) { return false; };
+        RayWrite acceleration;
+        acceleration.handles := top.handle;
+        VkWriteDescriptorSet write;
+        write.pNext := acceleration;
+        write.dstSet = descriptors;
+        write.descriptorCount = 1;
+        write.descriptorType = kRayDescriptor;
+        vkUpdateDescriptorSets(gGpu.device, 1, write, 0, nullptr);
+        return true;
+    };
+
+    void Bind(VkPipelineBindPoint point)
+    {
+        vkCmdBindDescriptorSets(gFrames.commands, point, gBindings.layout, 3, 1, descriptors, 0, nullptr);
+    };
+
+    void Destroy()
+    {
+        VkDescriptorPool old = pool;
+        if (old != cast<VkDescriptorPool>(0)) { gGpu.Later([old] () { vkDestroyDescriptorPool(gGpu.device, old, nullptr); }); };
+        pool = cast<VkDescriptorPool>(0);
+        top.Destroy();
+    };
+};

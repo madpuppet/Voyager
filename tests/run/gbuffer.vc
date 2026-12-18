@@ -152,6 +152,7 @@ void testTiles(DeferredDemo &demo)
 void test()
 {
     gValidation = true;
+    gGpu.requestRays = true;
     gLogFilters = { "nothing" };                                 // the device's name differs
     gSettings.SetInt("windowWidth", 400);
     gSettings.SetInt("windowHeight", 300);
@@ -161,6 +162,24 @@ void test()
     DeferredDemo demo;
     if (demo.Make())
     {
+        demo.rays.Select(1);
+        if (gGpu.rayQueries)
+        {
+            check("ray setup", demo.rays.ready && demo.rays.mode == 1);
+            Screenshot shot;
+            if (captureLights(demo, shot))
+            {
+                check("ray centre instance", is(shot, 0.5, 0.5, 188, 188, 255));
+                check("ray top left", is(shot, 0.283, 0.211, 137, 137, 255));
+                check("ray bottom right", is(shot, 0.717, 0.789, 225, 225, 255));
+                check("ray miss", is(shot, 0.02, 0.02, 0, 0, 0));
+            }
+            else { check("ray capture", false); };
+            demo.rays.Select(2);
+            check("ray distance", captureLights(demo, shot) && is(shot, 0.5, 0.5, 214, 214, 214));
+        }
+        else { check("raster fallback", demo.rays.mode == 0 && !demo.rays.ready); };
+        demo.rays.Select(0);
         inspect(demo, 1, 63, 170, 231);
         inspect(demo, 2, 188, 188, 0);
         inspect(demo, 3, 170, 170, 170);

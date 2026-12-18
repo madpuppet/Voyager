@@ -1,5 +1,6 @@
 import "render/deferred_lighting.vc";
 import "tile_controls.vc";
+import "rays.vc";
 
 struct Inspection { mat4x4 inverseVP; texidx4 textures; ivec4 options; vec4 exposure; };
 
@@ -11,6 +12,7 @@ struct DeferredDemo
     f32 exposure = 1.0;
     Pipeline geometry;
     Pipeline inspection;
+    RayDemo rays;
 
     bool Make()
     {
@@ -30,6 +32,7 @@ struct DeferredDemo
 
     void Destroy()
     {
+        rays.Destroy();
         lighting.Destroy();
         inspection.Destroy();
         geometry.Destroy();
@@ -40,27 +43,35 @@ struct DeferredDemo
     {
         i32 w = cast<i32>(gFrames.extent.width);
         i32 h = cast<i32>(gFrames.extent.height);
-        if (!buffer.Resize(w, h) || !buffer.Begin()) { return false; };
         UBO_View camera;
         camera.proj = mat_perspective(1.04719755, cast<f32>(w) / cast<f32>(h), 1.0, 11.0);
-        pointer p := camera;
-        gBindings.SetUniforms(UniformSlot.View, p);
-        gFrames.BindPipeline(geometry);
-        gFrames.Draw(0, 9 * 64 * 32 * 6);
-        gFrames.EndPass();
-
         lights.inverseVP = mat_inverse(camera.proj);       // identity view
         if (mode < 0 || mode > 8) { mode = 0; };
-        if (mode == 0 && !lighting.Draw(buffer, lights)) { return false; };
+        if (rays.mode == 0)
+        {
+            if (!buffer.Resize(w, h) || !buffer.Begin()) { return false; };
+            pointer view := camera;
+            gBindings.SetUniforms(UniformSlot.View, view);
+            gFrames.BindPipeline(geometry);
+            gFrames.Draw(0, 9 * 64 * 32 * 6);
+            gFrames.EndPass();
+            if (mode == 0 && !lighting.Draw(buffer, lights)) { return false; };
+        };
         Inspection inspect;
         inspect.inverseVP = lights.inverseVP;
-        inspect.textures = buffer.Textures();
+        if (rays.mode == 0) { inspect.textures = buffer.Textures(); };
         inspect.options = { mode, w, h, lighting.hdr.index };
+        if (rays.mode != 0) { inspect.options.x = rays.mode; };
         inspect.exposure.x = exposure;
-        p := inspect;
+        pointer p := inspect;
         gBindings.SetUniforms(UniformSlot.Material, p);
         gFrames.BeginPass({ 0.0, 0.0, 0.0, 1.0 });
-        gFrames.BindPipeline(inspection);
+        if (rays.mode != 0)
+        {
+            gFrames.BindPipeline(rays.pipeline);
+            rays.scene.Bind(VkPipelineBindPoint.VK_PIPELINE_BIND_POINT_GRAPHICS);
+        }
+        else { gFrames.BindPipeline(inspection); };
         gFrames.Draw(0, 3);
         gFrames.EndPass();
         return true;

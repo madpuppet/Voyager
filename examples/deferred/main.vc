@@ -3,6 +3,7 @@ import "demo.vc";
 import "core/time.vc";
 
 i32 gBufferView;
+i32 gRayView;
 f32 gSun = 3.0;
 f32 gExposure = 1.0;
 bool gPoints = true;
@@ -42,6 +43,9 @@ i32 main(array<string> &args)
     p := gExposure; CmdLineAdd("light.exposure", "linear exposure multiplier", p);
     p := gLightCount; CmdLineAdd("light.count", "number of points, 0 to 4096", p);
     p := gAnimateLights; CmdLineAdd("light.animate", "move additional point lights", p);
+    gGpu.requestRays = true;
+    p := gGpu.requestRays; CmdLineAdd("ray.enable", "request Vulkan ray queries at startup", p);
+    p := gRayView; CmdLineAdd("show.rays", "0 raster, 1 ray instance IDs, 2 ray hit distance", p);
     AddTileCommands();
     gConsoleOverlay.AddFpsCommand();
     CmdLineParse(args);
@@ -49,12 +53,15 @@ i32 main(array<string> &args)
     gFileManager.MountFolder("local", "build/local", 2);
     gSettings.Load();
     if (!gWindow.Open("Voyager G-buffer", false) || !gGpu.Start() || !gFrames.Start()) { return 1; };
+    if (gGpu.rayQueries) { gConsole.Print("Vulkan ray queries available"); }
+    else { gConsole.Print("Vulkan ray queries disabled or unavailable"); };
     DeferredDemo demo;
     bool ok = demo.Make();
     f32 time = 0.0;
     i64 last = timer_now();
     while (ok && !gWindow.PollEvents())
     {
+        demo.rays.Select(gRayView);
         if (!gFrames.Begin()) { sleep_ms(10); continue; };
         demo.exposure = gExposure;
         demo.lights.sunDirection = { -0.55, 0.8, -0.65, 0.0 };

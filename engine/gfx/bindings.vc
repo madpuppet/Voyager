@@ -1,5 +1,5 @@
 // What shaders can reach: every texture, sampler and writable image, in arrays (set 0), four blocks of uniforms (set 1),
-// and deferred lights and tile masks (set 2).
+// deferred lights and tile masks (set 2), and an optional ray scene (set 3).
 // It's Vahl's global descriptor set. All pipelines share this one layout, so there is nothing to make for each material
 // but its pipeline, and what's bound stays bound. shaders/bindings.glsl has the shaders' side, with the same sizes.
 import "gpu.vc";
@@ -34,6 +34,7 @@ struct Bindings
     VkDescriptorSetLayout textureLayout;
     VkDescriptorSetLayout uniformLayout;
     VkDescriptorSetLayout lightLayout;
+    VkDescriptorSetLayout rayLayout;   // optional set 3, one TLAS
     VkDescriptorSet textureSet;
     VkDescriptorSet uniformSet;
 
@@ -89,11 +90,36 @@ struct Bindings
         lightInfo.pBindings := storage[0];
         if (!VkOk(vkCreateDescriptorSetLayout(gGpu.device, lightInfo, nullptr, lightLayout), "vkCreateDescriptorSetLayout")) { return false; };
 
-        array<VkDescriptorSetLayout, 3> layouts = { textureLayout, uniformLayout, lightLayout };
+        array<VkDescriptorSetLayout, 4> layouts;
+        layouts[0] = textureLayout;
+        layouts[1] = uniformLayout;
+        layouts[2] = lightLayout;
         VkPipelineLayoutCreateInfo pipelineInfo;
         pipelineInfo.setLayoutCount = 3;
+        if (gGpu.rayQueries)
+        {
+            VkDescriptorSetLayoutBinding ray = { 0, kRayDescriptor, 1, lighting };
+            VkDescriptorSetLayoutCreateInfo rayInfo;
+            rayInfo.bindingCount = 1;
+            rayInfo.pBindings := ray;
+            if (vkCreateDescriptorSetLayout(gGpu.device, rayInfo, nullptr, rayLayout) == VkResult.VK_SUCCESS)
+            {
+                layouts[3] = rayLayout;
+                pipelineInfo.setLayoutCount = 4;
+            }
+            else { gGpu.rayQueries = false; rayLayout = cast<VkDescriptorSetLayout>(0); };
+        };
         pipelineInfo.pSetLayouts := layouts[0];
-        if (!VkOk(vkCreatePipelineLayout(gGpu.device, pipelineInfo, nullptr, layout), "vkCreatePipelineLayout")) { return false; };
+        VkResult result = vkCreatePipelineLayout(gGpu.device, pipelineInfo, nullptr, layout);
+        if (result != VkResult.VK_SUCCESS && gGpu.rayQueries)
+        {
+            gGpu.rayQueries = false;
+            vkDestroyDescriptorSetLayout(gGpu.device, rayLayout, nullptr);
+            rayLayout = cast<VkDescriptorSetLayout>(0);
+            pipelineInfo.setLayoutCount = 3;
+            result = vkCreatePipelineLayout(gGpu.device, pipelineInfo, nullptr, layout);
+        };
+        if (!VkOk(result, "vkCreatePipelineLayout")) { return false; };
 
         array<VkDescriptorPoolSize, 4> sizes;
         sizes[0] = { VkDescriptorType.VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1024 };
@@ -132,6 +158,8 @@ struct Bindings
         vkDestroyDescriptorSetLayout(gGpu.device, textureLayout, nullptr);
         vkDestroyDescriptorSetLayout(gGpu.device, uniformLayout, nullptr);
         vkDestroyDescriptorSetLayout(gGpu.device, lightLayout, nullptr);
+        vkDestroyDescriptorSetLayout(gGpu.device, rayLayout, nullptr);
+        rayLayout = cast<VkDescriptorSetLayout>(0);
     };
 
     // ------------------------------------------------------------------ uniforms, on the drawing thread
