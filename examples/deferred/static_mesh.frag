@@ -10,15 +10,9 @@ layout(location=4) in vec4 T;
 layout(location=0) out vec4 a;
 layout(location=1) out vec4 b;
 layout(location=2) out vec3 c;
-layout(std140,set=1,binding=3) uniform SurfaceUniforms
-{
-    vec4 tint;
-    vec4 factors;
-    vec4 emission;
-    vec4 eye;
-    ivec4 resources;
-    ivec4 maps;
-} Mat;
+layout(location=3) out vec4 motion;
+layout(location=5) in vec4 previousClip;
+#include "static_surface.glsl"
 
 vec3 worldNormal()
 {
@@ -41,5 +35,15 @@ void main()
     vec3 factors = Mat.factors.xyz * vec3(channel(Mat.maps.x),channel(Mat.maps.y),channel(Mat.maps.z));
     vec3 emission = Mat.emission.rgb;
     if (Mat.maps.w != 0) emission *= Sample2D(Mat.maps.w, 0, uv).rgb;
+    // Perspective-correct interpolation gives the previous clip position of
+    // the same surface point. Divide here, never at the triangle's vertices.
+    motion = vec4(0);
+    if (Mat.motionInfo.z > 0.0 && previousClip.w > 0.0)
+    {
+        vec3 prior = previousClip.xyz / previousClip.w;
+        vec2 delta = gl_FragCoord.xy * Mat.motionInfo.xy - (prior.xy * 0.5 + 0.5);
+        bool inDepth = prior.z >= 0.0 && prior.z < 1.0 && previousClip.w <= 65504.0;
+        motion = vec4(clamp(delta, -2.0, 2.0), min(previousClip.w,65504.0), inDepth ? 1.0 : 0.0);
+    }
     encodeSurface(Surface(base, factors.y, worldNormal(), factors.x, factors.z, emission), a, b, c);
 }

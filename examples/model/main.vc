@@ -20,6 +20,7 @@ i32 main(array<string> &args)
     p := gAssetFolder; CmdLineAdd("assets", "the folder of source files", p);
     p := gModels; CmdLineAdd("models", "which .obj models to show", p);
     p := gUseDeferred; CmdLineAdd("render.deferred", "light compatible opaque meshes through the G-buffer", p);
+    AddTemporalCommands();
     CmdLineParse(args);
     PlatformMakeFolder("build/local");
     PlatformMakeFolder("build/model_data");
@@ -46,6 +47,7 @@ i32 main(array<string> &args)
     {
         if ((gWindow.pressed & MouseButton.Left) != MouseButton.None)
         {
+            gOpaque.history.Reset();
             gAssets.Release(model);
             shown = (shown + 1) % names.size();
             model := GetMesh(names[shown]);
@@ -79,6 +81,7 @@ i32 main(array<string> &args)
         p := view;
         gBindings.SetUniforms(UniformSlot.View, p);
         SurfaceSettings surface;
+        surface.motionId = 1;
         gOpaque.Submit(model, place, surface);
         gOpaque.Prepare(camera, width, height);
 

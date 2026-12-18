@@ -1,0 +1,59 @@
+// Exercise tracking and target rotation without creating a device.
+import "render/temporal.vc";
+
+i32 failures;
+void check(string &what, bool ok) { if (!ok) { print("FAILED: {}\n", what); failures += 1; }; };
+
+void test()
+{
+    TemporalHistory h;
+    DeferredLighting light;
+    GBuffer buffer;
+    buffer.depth.width = 32;
+    buffer.depth.height = 16;
+    buffer.depth.index = 1;
+    buffer.normalRoughnessAO.index = 2;
+    light.hdr.index = 3;
+    h.depth.width = 32;
+    h.depth.height = 16;
+    h.depth.index = 4;
+    h.normals.index = 5;
+    h.hdr.index = 6;
+    UBO_View view;
+    view.view = mat_translate({ -1.0, 0.0, 0.0 });
+    view.proj = mat_perspective(1.5707963, 2.0, 0.5, 20.0);
+    mat4x4 a = mat_translate({ 1.0, 0.0, 2.0 });
+    mat4x4 b = mat_translate({ 3.0, 0.0, 2.0 });
+    mat4x4 prior;
+    VkBuffer mesh = cast<VkBuffer>(17);
+    check("first frame", h.Begin(buffer, light, 32, 16, 10) && !h.available);
+    check("new", !h.Previous(7, mesh, a, prior) && !h.Previous(12, mesh, b, prior));
+    h.Record(view, 10);
+    check("next frame", h.Begin(buffer, light, 32, 16, 11) && h.available);
+    check("previous targets", h.depth.index == 1 && h.normals.index == 2 && h.hdr.index == 3);
+    check("new targets", buffer.depth.index == 4 && buffer.normalRoughnessAO.index == 5 && light.hdr.index == 6);
+    check("reordered", h.Previous(12, mesh, a, prior) && prior.rows[3].x == 3.0);
+    check("duplicate", !h.Previous(12, mesh, b, prior));
+    check("replaced mesh", !h.Previous(7, cast<VkBuffer>(18), b, prior));
+    check("stationary", h.Previous(0, mesh, a, prior) && prior.rows[3].x == 1.0);
+    vec4 point = { 0.0, 0.0, 0.0, 1.0 };
+    vec4 clip = point * (prior * h.previousVP);
+    check("matrix order", abs_f32(clip.x) < 0.0001 && abs_f32(clip.w - 2.0) < 0.0001);
+    check("view depth", abs_f32(h.projection.y / (clip.z / clip.w - h.projection.x) - 2.0) < 0.0001);
+    h.Record(view, 11);
+    check("skipped frame", h.Begin(buffer, light, 32, 16, 13) && !h.available);
+    h.Record(view, 13);
+    h.Reset();
+    check("camera cut", h.Begin(buffer, light, 32, 16, 14) && !h.available);
+    h.Record(view, 14);
+    check("resize", h.Begin(buffer, light, 64, 16, 15) && !h.available);
+    h.Destroy();
+};
+
+i32 main()
+{
+    i32 before = heapAllocations();
+    test();
+    print("{} failed, {} leaked\n", failures, heapAllocations() - before);
+    return failures;
+};

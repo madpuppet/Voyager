@@ -175,6 +175,7 @@ i32 main(array<string> &args)
     p := gShowFontBorders; CmdLineAdd("show.font", "outline text", p);
     gProfiler.AddCmdLine();
     p := gUseDeferred; CmdLineAdd("render.deferred", "light compatible opaque meshes through the G-buffer", p);
+    AddTemporalCommands();
     CmdLineParse(args);
     PlatformMakeFolder("build/local");
     PlatformMakeFolder("build/scene_data");

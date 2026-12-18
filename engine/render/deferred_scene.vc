@@ -1,7 +1,7 @@
 // A batch for one full-size colour and depth pass. Submit before Prepare, then Draw
 // inside the original pass. The batch borrows meshes and maps through Draw.
 import "render_scene.vc";
-import "deferred_lighting.vc";
+import "temporal.vc";
 
 struct SurfaceSettings
 {
@@ -10,6 +10,7 @@ struct SurfaceSettings
     f32 ao = 1.0;
     vec4 emission;
     Texture &normalMap;                 // linear tangent-space RGB
+    i64 motionId;                      // zero for stationary geometry
     bool forward;                       // preserve a custom shader even with UBO_Material
 };
 
@@ -21,6 +22,8 @@ struct SurfaceUniforms
     vec4 eye;
     ivec4 resources;
     texidx4 maps;                       // roughness, metallic, AO, emissive
+    mat4x4 previousMVP;
+    vec4 motionInfo;                    // inverse dimensions, previous transform available
 };
 
 struct SceneMesh
@@ -36,6 +39,10 @@ struct DeferredScene
     GBuffer buffer;
     DeferredLighting lighting;
     DeferredLights lights;
+    TemporalHistory history;
+    i32 temporalView;
+    f32 historyWeight;                  // zero keeps the current lighting unchanged
+    vec4 previousProjection;
     array<Pipeline, 3> opaque;
     Pipeline composite;
     array<SceneMesh> batch;
@@ -51,6 +58,7 @@ struct DeferredScene
         if (layout.color == VkFormat.VK_FORMAT_UNDEFINED || layout.depth == VkFormat.VK_FORMAT_UNDEFINED || layout.colors.size() > 0) { return false; };
         pass = original;
         PipelineSettings geometry;
+        buffer.withMotion = true;
         buffer.Configure(geometry);
         geometry.meshBasis = true;
         geometry.vertex := Vertex_p3f_t2f_c4b.reflect;
@@ -75,6 +83,7 @@ struct DeferredScene
 
     void Destroy()
     {
+        history.Destroy();
         batch.free();
         iterate<i, pipeline&> opaque { if (pipeline.handle != cast<VkPipeline>(0)) { pipeline.Destroy(); }; };
         if (composite.handle != cast<VkPipeline>(0)) { composite.Destroy(); };
@@ -130,6 +139,12 @@ struct DeferredScene
             u.resources.z = entry.surface.normalMap.Index();
             u.resources.w = 1;
         };
+        mat4x4 previous;
+        if (history.Previous(entry.surface.motionId, mesh.geometry.vertices.buffer, entry.model.model, previous))
+        {
+            u.previousMVP = previous * history.previousVP;
+            u.motionInfo = { 1.0 / cast<f32>(buffer.depth.width), 1.0 / cast<f32>(buffer.depth.height), 1.0, 0.0 };
+        };
         pointer p := entry.model;
         gBindings.SetUniforms(UniformSlot.Model, p);
         p := u;
@@ -158,7 +173,10 @@ struct DeferredScene
     void Prepare(View &camera, i32 width, i32 height)
     {
         lit = false;
-        if (!enabled || !ready || batch.size() == 0 || !buffer.Resize(width, height) || !buffer.Begin()) { return; };
+        u64 frame = gGpu.frame.load();
+        if (!enabled || !ready || batch.size() == 0 || !history.Begin(buffer, lighting, width, height, frame) ||
+            !buffer.Resize(width, height) || !buffer.Begin()) { history.Reset(); return; };
+        previousProjection = history.projection;
         UBO_View view = camera.Uniforms(cast<f32>(width) / cast<f32>(height));
         pointer p := view;
         gBindings.SetUniforms(UniformSlot.View, p);
@@ -173,16 +191,24 @@ struct DeferredScene
         };
         gFrames.EndPass();
         if (any) { lit = lighting.Draw(buffer, lights); };
+        if (lit) { history.Record(view, frame); }
+        else { history.Reset(); };
     };
 
     // Restore opaque depth for later forward draws. Preserve submission order for transparency.
     void Draw()
     {
+        if (!lit) { history.Reset(); };
         if (lit)
         {
             UBO_Material u;
             u.tex[0].x = lighting.hdr.index;
             u.tex[0].y = buffer.depth.index;
+            u.tex[0].z = buffer.motion.index;
+            u.tex[0].w = buffer.normalRoughnessAO.index;
+            if (history.available) { u.tex[1] = { history.hdr.index, history.depth.index, history.normals.index, 1 }; };
+            u.tex[2].x = temporalView;
+            u.blendColor = { previousProjection.x, previousProjection.y, historyWeight, 0.0 };
             pointer p := u;
             gBindings.SetUniforms(UniformSlot.Material, p);
             gFrames.BindPipeline(composite);

@@ -7,6 +7,8 @@ struct GBuffer
     GpuTexture normalRoughnessAO;
     GpuTexture emissive;
     GpuTexture depth;
+    GpuTexture motion;
+    bool withMotion;                  // set before Configure and Resize
 
     void Destroy()
     {
@@ -14,17 +16,19 @@ struct GBuffer
         normalRoughnessAO.Destroy();
         emissive.Destroy();
         depth.Destroy();
+        motion.Destroy();
     };
 
     // Call outside a pass. Destroy retires old images after outstanding frames complete.
     bool Resize(i32 width, i32 height)
     {
         if (width < 1 || height < 1) { return false; };
-        if (depth.width == width && depth.height == height) { return true; };
+        if (depth.width == width && depth.height == height && withMotion == (motion.width > 0)) { return true; };
         Destroy();
         if (!albedoMetallic.MakeTarget("albedo + metallic", width, height, PixelFormat.R8G8B8A8_SRGB) ||
             !normalRoughnessAO.MakeTarget("normal + roughness + AO", width, height, PixelFormat.R8G8B8A8_UNORM) ||
             !emissive.MakeTarget("emissive", width, height, PixelFormat.B10G11R11_UFLOAT) ||
+            (withMotion && !motion.MakeTarget("motion", width, height, PixelFormat.R16G16B16A16_SFLOAT)) ||
             !depth.MakeTarget("depth", width, height, PixelFormat.D32_SFLOAT))
         {
             Destroy();
@@ -39,6 +43,7 @@ struct GBuffer
         settings.colors = { PixelFormatFind(PixelFormat.R8G8B8A8_SRGB).format,
                             PixelFormatFind(PixelFormat.R8G8B8A8_UNORM).format,
                             PixelFormatFind(PixelFormat.B10G11R11_UFLOAT).format };
+        if (withMotion) { settings.colors.append(PixelFormatFind(PixelFormat.R16G16B16A16_SFLOAT).format); };
         settings.depth = PixelFormatFind(PixelFormat.D32_SFLOAT).format;
         settings.depthRead = true;
         settings.depthWrite = true;
@@ -54,6 +59,12 @@ struct GBuffer
         targets[1].texture := normalRoughnessAO;
         targets[1].clear = { 0.5, 0.5, 1.0, 1.0 };
         targets[2].texture := emissive;
+        if (withMotion)
+        {
+            ColorTarget velocity;
+            velocity.texture := motion;
+            targets.append(velocity);
+        };
         PassSettings settings;
         return gFrames.BeginMrtPass(targets, depth, settings);
     };

@@ -29,5 +29,28 @@ void SetDeferred(DeferredScene &scene, bool &requested)
             requested = false;
         };
     };
+    ApplyTemporalSettings(scene);
     scene.enabled = requested;
+};
+
+// Copy console settings between frames, never from a running render task.
+i32 gTemporalView;
+f32 gHistoryWeight;
+bool gResetHistory;
+
+void AddTemporalCommands()
+{
+    pointer p := gTemporalView;
+    CmdLineAdd("show.temporal", "0 lit, 1 motion, 2 previous, 3 reprojected, 4 accepted history", p);
+    p := gHistoryWeight;
+    CmdLineAdd("temporal.weight", "previous-frame lighting weight from 0 to 1", p);
+    p := gResetHistory;
+    CmdLineAdd("temporal.reset", "discard previous frame once", p);
+};
+
+void ApplyTemporalSettings(DeferredScene &scene)
+{
+    scene.temporalView = clamp_i32(gTemporalView, 0, 4);
+    scene.historyWeight = clamp_f32(gHistoryWeight, 0.0, 1.0);
+    if (gResetHistory) { scene.history.Reset(); gResetHistory = false; };
 };

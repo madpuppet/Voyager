@@ -238,7 +238,7 @@ call `gFrames.EndPass()`, then use the indices from `Textures()` in the next pas
 The targets use 16 bytes per pixel before allocation overhead. In GLSL include `gbuffer.glsl`, supply a nonzero
 world normal and linear colours to `encodeSurface`, and read the same pixel in each texture for `decodeSurface`.
 Skip cleared depth before calling `reconstructWorld` with viewport-relative UV and the inverse view-projection matrix.
-The example uses an identity view. Motion vectors are future work.
+The example uses an identity view. The static mesh path adds motion vectors as described below.
 
 ### Deferred lighting
 
@@ -358,6 +358,46 @@ Version 2 `.vamdl` files store the normals and generate tangents at load. Voyage
 version 1 caches when source files are present. Packaged version 1 meshes use the normals
 available in their old RGB data. Existing `UBO_Material` passes require no changes.
 Skinned meshes continue to use their original path.
+
+### Motion vectors and temporal history
+
+Run `vizcomp examples\Voyager.vzp run_pbr -- validation=1`. The console controls below are
+also available in `run_model` and `run_scene` with `render.deferred=1`. In the rings demo,
+compare `spin=1` with `spin=0`. Motion should settle to the stationary colour after one frame.
+
+| Command | Opaque surface display |
+| --- | --- |
+| `show.temporal=0` | Lit scene, with optional two-frame blending |
+| `show.temporal=1` | Motion XY in red and green, scaled by 8 and biased by 0.5 |
+| `show.temporal=2` | Last frame's HDR at the current pixel |
+| `show.temporal=3` | Reprojected HDR, with rejected samples in black |
+| `show.temporal=4` | Accepted history in white and rejected history in black |
+| `temporal.weight=0.5` | Equal parts current and accepted previous lighting in mode 0 |
+| `temporal.reset=1` | Discard history once, for example after a camera cut |
+
+The default weight is zero. The blend uses the last raw HDR frame with nearest-pixel sampling.
+It is a diagnostic for reprojection. It has no recursive accumulation, jitter or TAA filter.
+Forward draws, including transparency and UI, still run after this display pass.
+
+Use one `DeferredScene` per view. Before submitting a moving mesh, give `SurfaceSettings.motionId`
+a stable, unique nonzero integer for that instance. IDs survive draw reordering. Zero assumes
+a stationary model and tracks camera motion only. Give a replacement or teleported instance a
+fresh ID. Call `scene.history.Reset()` before preparing a frame after a camera cut or discontinuity.
+On the threaded path change the settings between `Wait` and `Draw`. First frames, skipped frames,
+resizes and forward-only frames invalidate history. A changed vertex buffer invalidates that
+tracked instance. Skinned meshes do not write velocity.
+
+The static mesh G-buffer uses a fourth colour target, `buffer.motion` in RGBA16F. XY holds
+current UV minus previous UV, positive right and down. Subtract it from the current pixel's
+centre UV to find the previous sample. Z is the predicted previous view-space depth of the
+same surface point. W indicates a usable previous transform and depth. The composite also
+rejects samples outside the view, background, depth disagreement over 2% and world-normal dot
+products below 0.85. Similar surfaces at matching depth can still pass these tests.
+
+`history.available` indicates when `history.hdr`, `history.depth` and `history.normals` hold the
+previous frame. These targets swap with the current ones, so fetch their descriptor indices
+each frame. Motion and history together add 20 bytes per pixel (about 40 MiB at 1080p).
+The original three-colour `run_deferred` G-buffer example remains unchanged.
 
 ### Coming from Vahl's render thread
 

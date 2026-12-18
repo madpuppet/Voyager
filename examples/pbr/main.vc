@@ -98,6 +98,7 @@ i32 main(array<string> &args)
     pointer p := gValidation; CmdLineAdd("validation", "check Vulkan calls", p);
     p := gDeferred; CmdLineAdd("render.deferred", "deferred PBR or unlit forward preview", p);
     p := gSpin; CmdLineAdd("spin", "rotate the rings", p);
+    AddTemporalCommands();
     CmdLineParse(args);
     PlatformMakeFolder("build/pbr_data");
     gFileManager.MountFolder("src", "examples/pbr/assets", 1);
@@ -135,6 +136,7 @@ i32 main(array<string> &args)
         UBO_View view = camera.Uniforms(aspect);
         p := view;
         gBindings.SetUniforms(UniformSlot.View, p);
+        ApplyTemporalSettings(scene);
         scene.enabled = gDeferred;
         iterate<i, ring&> gRings
         {
@@ -143,6 +145,7 @@ i32 main(array<string> &args)
             mat4x4 spin = mat_euler(0.4, 0.52 * sinf(time * 0.58 + lane), time * 0.17);
             place.model = mat_scale({ 1.0, 1.0, 0.8 }) * spin * mat_translate({ lane * 2.1, 0.0, 5.8 });
             SurfaceSettings surface;
+            surface.motionId = cast<i64>(i + 1);
             scene.Submit(ring.mesh, place, surface);
         };
         scene.Prepare(camera, w, h);
