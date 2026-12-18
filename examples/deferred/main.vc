@@ -5,6 +5,9 @@ import "core/time.vc";
 i32 gBufferView;
 i32 gRayView;
 bool gRayShadows = true;
+i32 gPointShadows;
+i32 gRaySamples = 2;
+bool gFreezeRays;
 bool gShowShadows;
 bool gGround = true;
 f32 gShadowBias = 0.003;
@@ -51,6 +54,9 @@ i32 main(array<string> &args)
     p := gGpu.requestRays; CmdLineAdd("ray.enable", "request Vulkan ray queries at startup", p);
     p := gRayView; CmdLineAdd("show.rays", "0 raster, 1 ray instance IDs, 2 ray hit distance", p);
     p := gRayShadows; CmdLineAdd("ray.shadows", "trace directional light shadows", p);
+    p := gPointShadows; CmdLineAdd("ray.points", "point shadows: 0 off, 1 full, 2 stochastic", p);
+    p := gRaySamples; CmdLineAdd("ray.samples", "stochastic point shadow rays per pixel, 1 to 8", p);
+    p := gFreezeRays; CmdLineAdd("ray.freeze", "freeze the stochastic sample pattern", p);
     p := gShowShadows; CmdLineAdd("show.shadows", "show direct sun visibility in the lit view", p);
     p := gGround; CmdLineAdd("show.ground", "draw the shadow receiver", p);
     p := gShadowBias; CmdLineAdd("shadow.bias", "world-space normal offset for sun rays", p);
@@ -70,6 +76,9 @@ i32 main(array<string> &args)
     while (ok && !gWindow.PollEvents())
     {
         demo.rays.Select(gRayView);
+        demo.lighting.pointShadows = clamp_i32(gPointShadows, 0, 2);
+        demo.lighting.raySamples = gRaySamples;
+        demo.lighting.freezeRays = gFreezeRays;
         if (demo.rays.mode == 0 && gBufferView == 0) { demo.SetShadows(gRayShadows, gShowShadows); };
         demo.ground = gGround;
         demo.lighting.shadowBias = clamp_f32(gShadowBias, 0.0, 0.1);

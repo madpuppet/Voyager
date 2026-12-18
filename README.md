@@ -341,9 +341,40 @@ For a custom renderer, call `lighting.MakeShadows(fullscreenVS, shadowFS)` with 
 `inspect.vert` and `sun_shadows.frag` on a ray-capable device. After geometry, call
 `lighting.DrawWithShadows(buffer, lights, scene, false)` with your built `RayScene`. Use
 `true` for the visibility mask. Set `lighting.shadowBias` and `lighting.shadowDistance`
-(default 1,000 world units) to suit the scene. Opaque hits block only the directional light.
-Ambient, emission and point lights retain their original contributions. Keep using
+(default 1,000 world units) to suit the scene. By default opaque hits block only the directional light.
+Ambient and emission are independent of both shadow modes. Keep using
 `lighting.Draw(buffer, lights)` when shadows are off or unavailable.
+
+### Point light shadows
+
+Try `vizcomp examples\Voyager.vzp run_deferred -- validation=1 vsync=0 light.sun=0 light.count=64 light.animate=0 ray.points=1`.
+Keep `show.rays=0`, `show.shadows=0`, `show.gbuffer=0` and `show.tiles=0` to see the lighting.
+Rebuild the deferred shaders with the engine. The shared lighting uniform block has grown to 176 bytes.
+
+| Command | Effect |
+|---|---|
+| `ray.points=0` | Unshadowed point lights (default). |
+| `ray.points=1` | Full reference. Trace a finite shadow ray to each contributing point light. |
+| `ray.points=2` | Estimate point lighting using at most `ray.samples` visibility rays per pixel. |
+| `ray.samples=2` | Set the point ray budget from 1 to 8. The default is 2. |
+| `ray.freeze=1` | Hold the sample pattern steady. Use `light.animate=0` separately to stop moving lights. |
+
+The directional toggle `ray.shadows` is independent. The sun ray is outside the point budget.
+`show.shadows=1` still displays only the sun mask. Devices without ray queries retain unshadowed
+point lighting. Compare performance at the same resolution with vsync and validation disabled.
+
+Stochastic mode evaluates the unshadowed contributions of all candidates surviving tile culling.
+It distributes nonzero contributions round-robin among the sample slots. Each slot picks one light
+with probability proportional to its unshadowed luminance, tests visibility and divides its
+contribution by the selection probability. This limits ray count while retaining the work of
+scoring candidates. When the budget covers every contributor the result matches full tracing.
+Otherwise expect visible noise. No temporal accumulation, spatial reuse or denoising is applied.
+The estimate targets linear HDR lighting before clamping and tone mapping.
+
+For a custom renderer, set `lighting.pointShadows`, `lighting.raySamples`, `lighting.freezeRays`
+and `lighting.sunShadows`, then use `DrawWithShadows` with the same TLAS and shadow shader as
+the directional pass. Include all opaque casters in the TLAS. A point shadow segment ends at the
+light, so objects beyond it cannot block it.
 
 ### Static meshes in a deferred scene
 

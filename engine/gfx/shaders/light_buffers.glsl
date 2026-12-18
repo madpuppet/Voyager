@@ -10,6 +10,7 @@ layout(std140, set=1, binding=3) uniform DeferredLights
     vec4 ambient;
     ivec4 textures;
     ivec4 counts;
+    ivec4 rays; // point mode, budget, frame seed, directional shadow toggle
 } Lights;
 
 layout(std430, set=2, binding=0) readonly buffer PointBuffer { DeferredPoint points[]; };

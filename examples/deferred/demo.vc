@@ -24,7 +24,8 @@ struct DeferredDemo
     {
         castShadows = false;
         shadowMask = false;
-        if ((!enabled && !mask) || !rays.EnsureScene()) { return; };
+        lighting.sunShadows = enabled;
+        if ((!enabled && !mask && lighting.pointShadows == 0) || !rays.EnsureScene()) { return; };
         if (!shadowTried)
         {
             shadowTried = true;

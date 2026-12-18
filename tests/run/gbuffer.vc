@@ -157,6 +157,50 @@ void testShadows(DeferredDemo &demo)
     demo.lights.sunRadiance = { 0.0, 0.0, 0.0, 0.0 };
 };
 
+void testPointShadows(DeferredDemo &demo)
+{
+    demo.ground = true;
+    DeferredLights &lights := demo.lights;
+    Screenshot shot;
+    // This segment passes through the bottom left sphere at (-1.67,-1.67,5).
+    vec4 behind = { -2.394, -0.94, 4.825, 5.0 };
+    lights.AddPoint(behind, { 24.0, 0.0, 0.0, 0.0 });
+    check("unshadowed point", captureLights(demo, shot) && is(shot, 0.38, 0.90, 158, 0, 0));
+    demo.lighting.pointShadows = 1;
+    demo.SetShadows(false, false);
+    if (gGpu.rayQueries)
+    {
+        check("point only pipeline", demo.castShadows && !demo.lighting.sunShadows);
+        check("blocked point", captureLights(demo, shot) && is(shot, 0.38, 0.90, 0, 0, 0));
+        // The same sphere beyond the light must not interfere. Only green reaches the floor.
+        lights.AddPoint({ -1.09, -2.25, 5.14, 1.0 }, { 0.0, 0.4, 0.0, 0.0 });
+        check("finite segment", captureLights(demo, shot) && is(shot, 0.38, 0.90, 0, 184, 0));
+        compareLights(demo);
+        demo.lighting.pointShadows = 2;
+        demo.lighting.raySamples = 2;
+        demo.lighting.freezeRays = true;
+        check("budget covers both", captureLights(demo, shot) && is(shot, 0.38, 0.90, 0, 184, 0));
+        demo.lighting.raySamples = 1;
+        compareLights(demo);
+        // Eight identical visible lights sampled with one ray must recover the whole sum.
+        lights.ClearPoints();
+        countup<i> 1..8 { lights.AddPoint({ -0.72, -1.4, 5.19, 2.0 }, { 0.5, 0.0, 0.0, 0.0 }); };
+        check("weighted estimate", captureLights(demo, shot) && is(shot, 0.38, 0.90, 152, 0, 0));
+        lights.ClearPoints();
+        check("empty sample", captureLights(demo, shot) && is(shot, 0.38, 0.90, 0, 0, 0));
+    }
+    else
+    {
+        check("point fallback", !demo.castShadows && captureLights(demo, shot) && is(shot, 0.38, 0.90, 158, 0, 0));
+    };
+    lights.ClearPoints();
+    demo.lighting.pointShadows = 0;
+    demo.lighting.freezeRays = false;
+    demo.lighting.raySamples = 2;
+    demo.SetShadows(false, false);
+    demo.ground = false;
+};
+
 void testTiles(DeferredDemo &demo)
 {
     DeferredLights &lights := demo.lights;
@@ -220,6 +264,7 @@ void test()
         else { check("raster fallback", demo.rays.mode == 0 && !demo.rays.ready); };
         demo.rays.Select(0);
         testShadows(demo);
+        testPointShadows(demo);
         inspect(demo, 1, 63, 170, 231);
         inspect(demo, 2, 188, 188, 0);
         inspect(demo, 3, 170, 170, 170);

@@ -13,6 +13,7 @@ struct LightUniforms
     vec4 ambient;
     texidx4 textures;
     ivec4 counts;                   // point count, width, height, flags (1 tiled, 2 heatmap, 4 sun mask)
+    ivec4 rays;                     // point mode, sample budget, frame seed, sun enabled
 };
 
 struct DeferredLights
@@ -45,6 +46,18 @@ struct DeferredLighting
     Pipeline shadows;
     f32 shadowBias = 0.003;          // world-space normal offset
     f32 shadowDistance = 1000.0;
+    bool sunShadows = true;
+    i32 pointShadows;               // 0 off, 1 full, 2 weighted sampling
+    i32 raySamples = 2;
+    bool freezeRays;
+
+    ivec4 RaySettings(u64 frame)
+    {
+        ivec4 settings = { clamp_i32(pointShadows, 0, 2), clamp_i32(raySamples, 1, 8), 0, 0 };
+        if (!freezeRays) { settings.z = cast<i32>(frame % 16777216); };
+        if (sunShadows) { settings.w = 1; };
+        return settings;
+    };
     array<LightFrame, 2> storage;
     bool tiled = true;
     bool showTiles;
@@ -63,7 +76,7 @@ struct DeferredLighting
         if (!gGpu.rayQueries) { return false; };
         PipelineSettings settings;
         settings.color = PixelFormatFind(PixelFormat.B10G11R11_UFLOAT).format;
-        return shadows.Make("deferred sun shadows", fullscreenVS, shadowFS, settings);
+        return shadows.Make("deferred ray shadows", fullscreenVS, shadowFS, settings);
     };
 
     void Destroy()
@@ -81,7 +94,7 @@ struct DeferredLighting
         return DrawWithShadows(buffer, lights, nullptr, false);
     };
 
-    // Pass a built TLAS for opaque directional shadows. The caller owns the scene.
+    // Pass a built TLAS for opaque directional and point shadows. The caller owns the scene.
     // With mask enabled hdr contains raw visibility, bypassing point lights and exposure.
     bool DrawWithShadows(GBuffer &buffer, DeferredLights &lights, RayScene &scene, bool mask)
     {
@@ -111,12 +124,13 @@ struct DeferredLighting
         lights.counts.y = width;
         lights.counts.z = height;
         LightUniforms header = { lights.inverseVP, lights.eye, lights.sunDirection, lights.sunRadiance,
-                                 lights.ambient, lights.textures, lights.counts };
+                                 lights.ambient, lights.textures, lights.counts, { 0, 0, 0, 0 } };
         header.counts.w = 0;
         if (useTiles) { header.counts.w = 1; };
         if (showTiles && !mask) { header.counts.w += 2; };
         if (trace)
         {
+            header.rays = RaySettings(gGpu.frame.load());
             header.sunDirection.w = max_f32(0.0, shadowBias);
             header.sunRadiance.w = max_f32(0.001, shadowDistance);
             if (mask) { header.counts.w += 4; };
