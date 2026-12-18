@@ -1,0 +1,11 @@
+renderpass: main
+    shader: standard_pbr
+    zread: true
+    zwrite: true
+    pbr:
+        albedo: tiles
+        normal: bevel
+        roughness: polish
+        metallic: inlay
+        ao: grooves
+        emissive: glow

@@ -278,7 +278,7 @@ vizcomp examples\Voyager.vzp run_scene -- render.deferred=1 validation=1
 
 For a check without TrainDefense2, run
 `powershell -ExecutionPolicy Bypass -File tests\run_tests.ps1 deferred_scene`.
-It builds two meshes and two materials, tests a translated camera and normal texture, and checks
+It tests textured static meshes, PBR channels, a translated camera and a normal texture, and checks
 glass on both sides of the opaque surface while switching rendering paths.
 
 To opt a game in, import `render/deferred_scene.vc`. Use one `DeferredScene` per full-viewport,
@@ -297,16 +297,67 @@ through the graphics task. With a render worker, change lights and enable flags 
    The composite writes linear colour, so an LDR target clips highlights above 1.
 3. Call `Destroy()` after stopping the worker and before stopping the GPU.
 
-The deferred path accepts opaque `UBO_Material` passes with both depth testing and writing enabled.
-It uses the mesh's vertex colour, `blendColor`, `tex[0].x`, `smp[0].x` and cull mode. It replaces the
+The deferred path accepts opaque `UBO_Material` and `UBO_PBR` passes with depth testing and writing enabled.
+For `UBO_Material` it uses the mesh's vertex colour, `blendColor`, `tex[0].x`, `smp[0].x` and cull mode. It replaces the
 material shader, so set `SurfaceSettings.forward` for custom effects such as alpha cutouts.
 Other uniform layouts, blended materials and passes without depth writes stay forward.
 Direct calls to `StaticMesh.Draw`, skinned meshes and draw lists keep their existing behaviour.
 
 `SurfaceSettings` supplies roughness, metallic, AO and linear emission. Assign a loaded texture to
 `surface.normalMap` for tangent-space RGB normals, using `format: R8G8B8A8_UNORM` in its `.tex` file.
-The current static vertex format has position, UV and colour. Face normals and tangent axes come
-from screen derivatives, so smooth vertex normals are unavailable. Degenerate UVs use the face normal.
+
+### Smooth static meshes and PBR materials
+
+Run `vizcomp examples\Voyager.vzp run_pbr -- validation=1` from the repository root.
+The three rings use copper, tiled enamel and fluted porcelain. All meshes and maps are
+generated at startup. The demonstration reads the material files and forward shader from
+`examples/pbr/assets`, so it needs no TrainDefense2 installation. Try `spin=0` to pause,
+`render.deferred=0` for an unlit albedo and emission preview, and `render.deferred=1` to relight.
+
+Copy `standard_pbr.shader` into your own source asset folder for the forward preview, or
+provide a shader declaring `UBO_PBR Material;`. Use a `pbr` block in place of the pass's `ubo`.
+The deferred scene reads the same texture references as the material system.
+
+```yaml
+renderpass: main
+    shader: standard_pbr
+    zread: true
+    zwrite: true
+    pbr:
+        albedo: brick_wall
+        normal: brick_wall_n
+        roughness: brick_wall_r
+        metallic: 0.0
+        ao: brick_wall_ao
+        emissive: 0.0, 0.0, 0.0
+```
+
+| Channel | Value or texture | Default |
+| --- | --- | --- |
+| albedo | Linear RGB triple or colour texture | White |
+| normal | Tangent-space RGB texture | Vertex normal |
+| roughness | Decimal or red channel | 0.55 |
+| metallic | Decimal or red channel | 0 |
+| ao | Decimal or red channel | 1 |
+| emissive | Linear HDR RGB triple or colour texture | Black |
+
+Use sRGB files for colour and linear files for data. For RGB normal and scalar maps set
+`format: R8G8B8A8_UNORM` in the matching `.tex` file. A PBR pass uses the default linear
+repeat sampler. Assigning `SurfaceSettings.normalMap` overrides its normal map.
+
+OBJ and FBX imports keep authored normals at full precision. Missing normals use area-weighted
+face normals shared by position, including across UV seams. Supply explicit normals for hard
+edges, including coincident surfaces. Mirrored UV charts split vertices as needed. The vertex
+shader uses the inverse transpose for normals and compensates for reflected transforms.
+Degenerate UVs without a usable tangent fall back to the vertex normal.
+
+The original vertex layout and packed colours remain available to forward shaders. Deferred
+shading ignores colours that encode imported normals and retains procedural vertex colours.
+The additional static mesh stream costs 32 bytes per vertex, including in forward-only games.
+Version 2 `.vamdl` files store the normals and generate tangents at load. Voyager rebuilds
+version 1 caches when source files are present. Packaged version 1 meshes use the normals
+available in their old RGB data. Existing `UBO_Material` passes require no changes.
+Skinned meshes continue to use their original path.
 
 ### Coming from Vahl's render thread
 

@@ -1,0 +1,64 @@
+// Geometry and material compiler checks, independent of a GPU.
+import "assets/assets.vc";
+
+i32 gFailed;
+void check(string &what, bool ok) { if (!ok) { print("FAILED: {}\n", what); gFailed += 1; }; };
+
+void test()
+{
+    array<MeshBasis> frames;
+    ObjModel m;
+    check("read mesh", ReadObj("smooth", "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\nvt 0 0\nvt 1 0\nvt 0 1\nvt 1 1\nf 1/1 2/2 3/3\nf 1/4 4/2 2/3\n", m));
+    BuildMeshBasis(m, frames);
+    check("UV seam smoothing", frames[0].normal.y > 0.7 && frames[0].normal.z > 0.7 && frames[3].normal.z > 0.7);
+    iterate<i, f&> frames
+    {
+        vec3 n = f.normal.xyz();
+        vec3 t = f.tangent.xyz();
+        check("orthonormal", abs_f32(t.dot(n)) < 0.0001 && abs_f32(t.length()-1.0) < 0.0001 && abs_f32(n.length()-1.0) < 0.0001);
+    };
+    ObjModel mirrored;
+    check("mirrored", ReadObj("mirror", "v 0 0 0\nv 1 0 0\nv 0 1 0\nv -1 0 0\nvt 0 0\nvt 1 0\nvt 0 1\nf 1/1 2/2 3/3\nf 1/1 3/3 4/2\n", mirrored));
+    BuildMeshBasis(mirrored, frames);
+    check("split mirrored charts", frames.size() == 6 && frames[0].tangent.w != frames[cast<i32>(mirrored.indices[3])].tangent.w);
+    ObjModel flat;
+    check("missing UVs", ReadObj("plain", "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n", flat));
+    BuildMeshBasis(flat, frames);
+    check("degenerate tangent", frames[0].normal.z > 0.99 && frames[0].tangent.x > 0.99);
+
+    StaticMesh mesh;
+    check("authored", ReadObj("normal", "v 0 0 0\nv 1 0 0\nv 0 1 0\nvn 0.001 0 1\nf 1//1 2//1 3//1\n", mesh.model));
+    mesh.materialName = "paint";
+    BinaryWriter writer;
+    mesh.Write(writer);
+    BinaryReader reader;
+    reader.Open(writer.data);
+    StaticMesh recovered;
+    check("cache", recovered.Read(reader) && reader.IsGood() && reader.Remaining() == 0 && recovered.materialName == "paint");
+    BuildMeshBasis(recovered.model, frames);
+    check("precision", abs_f32(frames[0].normal.x - 0.001) < 0.00001 && frames[0].normal.w == 1.0);
+    writer.data.set_size(writer.data.size() - 40);
+    reader.Open(writer.data);
+    StaticMesh legacy;
+    check("old mesh", legacy.Read(reader) && reader.IsGood() && legacy.model.normals[0].z > 0.99);
+
+    Material material;
+    array<ShadNode> nodes = ShadParse("renderpass: main\n\tshader: standard_pbr\n\tpbr:\n\t\talbedo: clay\n\t\tnormal: grain\n\t\troughness: 0.35\n\t\tmetallic: 0\n\t\tao: cracks\n\t\temissive: 2, 1, 0\n");
+    MaterialPassData pass;
+    check("read pbr", material.ReadPass(nodes[0], "paint", pass));
+    check("bindings", pass.uniforms == "UBO_PBR" && pass.textures.size() == 3);
+    UBO_PBR u;
+    pointer p := u;
+    reader.Open(pass.values);
+    check("values", reader.Read(p) && u.factors.x == 0.35 && u.factors.y == 0.0 && u.emission.x == 2.0);
+    iterate<i, map&> pass.textures { PutNumber(p, map.at, 10+i); };
+    check("maps", u.maps.x == 10 && u.maps.y == 11 && u.extra.x == 12);
+};
+
+i32 main()
+{
+    i32 before = heapAllocations();
+    test();
+    print("{} failed, {} leaked\n", gFailed, heapAllocations() - before);
+    return gFailed;
+};

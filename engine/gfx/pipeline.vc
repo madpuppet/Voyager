@@ -24,6 +24,8 @@ struct PipelineSettings
     bool lines;                        // for PrimType's lines, not its triangles
     array<VkFormat> colors;            // instead of color, in fragment output order. All use the same blend mode.
 
+    bool meshBasis;                    // second vertex stream with normal and tangent vec4s
+
     bool ValidColors(u32 limit)
     {
         if (colors.size() == 0) { return color == VkFormat.VK_FORMAT_UNDEFINED || limit > 0; };
@@ -55,15 +57,30 @@ struct Pipeline
         stages[1].pName = entry.cstr();
 
         VkPipelineVertexInputStateCreateInfo vertices;
-        VkVertexInputBindingDescription source;
+        array<VkVertexInputBindingDescription, 2> sources;
         array<VkVertexInputAttributeDescription> fields;
         bool made = true;
         if (settings.vertex.valid)
         {
             made = FindVertexFields(settings.vertex, fields);
-            source.stride = cast<u32>(settings.vertex.size);
+            sources[0].stride = cast<u32>(settings.vertex.size);
             vertices.vertexBindingDescriptionCount = 1;
-            vertices.pVertexBindingDescriptions := source;
+            vertices.pVertexBindingDescriptions := sources[0];
+            if (settings.meshBasis)
+            {
+                vertices.vertexBindingDescriptionCount = 2;
+                sources[1].binding = 1;
+                sources[1].stride = 32;
+                countup<i> 0..1
+                {
+                    VkVertexInputAttributeDescription attribute;
+                    attribute.binding = 1;
+                    attribute.location = cast<u32>(fields.size());
+                    attribute.offset = cast<u32>(i * 16);
+                    attribute.format = VkFormat.VK_FORMAT_R32G32B32A32_SFLOAT;
+                    fields.append(attribute);
+                };
+            };
             vertices.vertexAttributeDescriptionCount = cast<u32>(fields.size());
             if (fields.size() > 0) { vertices.pVertexAttributeDescriptions := fields[0]; };
         };

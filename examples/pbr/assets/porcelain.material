@@ -1,0 +1,9 @@
+renderpass: main
+    shader: standard_pbr
+    zread: true
+    zwrite: true
+    pbr:
+        albedo: 0.63, 0.81, 0.92
+        normal: flutes
+        roughness: 0.24
+        metallic: 0

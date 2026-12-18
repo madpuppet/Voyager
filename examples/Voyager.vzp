@@ -45,12 +45,14 @@ target run_release : release { flags = --run; };
 target run_debug   : debug   { flags = --run; };
 target run_inspect : inspect { flags = --run; };    // then run_inspector of $(VIZC)\examples\examples.vzp, in another console
 
+target pbr : program { sources = "pbr\main.vc"; output = "..\build\examples\pbr.exe"; };
 target deferred : program { sources = "deferred\main.vc"; output = "..\build\examples\deferred.exe"; };
 target triangle : program { sources = "triangle\main.vc"; output = "..\build\examples\triangle.exe"; };
 target quad     : program { sources = "quad\main.vc";     output = "..\build\examples\quad.exe"; };
 target model    : program { sources = "model\main.vc";    output = "..\build\examples\model.exe"; };
 target scene    : program { sources = "scene\main.vc";    output = "..\build\examples\scene.exe"; };
 target ui       : program { sources = "ui\main.vc";       output = "..\build\examples\ui.exe"; };
+target run_pbr : pbr { flags = --run; };
 target run_deferred : deferred { flags = --run; };
 target run_triangle : triangle { flags = --run; };
 target run_quad     : quad     { flags = --run; };
@@ -58,4 +60,4 @@ target run_model    : model    { flags = --run; };
 target run_scene    : scene    { flags = --run; };
 target run_ui       : ui       { flags = --run; };
 
-target all { depends = release, deferred, triangle, quad, model, scene, ui; };
+target all { depends = release, pbr, deferred, triangle, quad, model, scene, ui; };

@@ -20,6 +20,7 @@ struct SurfaceUniforms
     vec4 emission;
     vec4 eye;
     ivec4 resources;
+    texidx4 maps;                       // roughness, metallic, AO, emissive
 };
 
 struct SceneMesh
@@ -51,6 +52,7 @@ struct DeferredScene
         pass = original;
         PipelineSettings geometry;
         buffer.Configure(geometry);
+        geometry.meshBasis = true;
         geometry.vertex := Vertex_p3f_t2f_c4b.reflect;
         iterate<i, pipeline&> opaque
         {
@@ -98,17 +100,31 @@ struct DeferredScene
         MaterialPass &source := mesh.material.FindPass(pass);
         if (!source.valid) { return false; };
         MaterialPassData &data := mesh.material.data.passes[source.source];
-        if (data.blend != BlendMode.Opaque || !data.depthRead || !data.depthWrite || data.uniforms != "UBO_Material") { return false; };
-        UBO_Material &material := source.values;
-        if (!material.valid) { return false; };
-        // Refresh the material's live texture indices without binding its forward pipeline.
+        if (data.blend != BlendMode.Opaque || !data.depthRead || !data.depthWrite) { return false; };
+        if (data.uniforms != "UBO_Material" && data.uniforms != "UBO_PBR") { return false; };
         iterate<i, t&> source.textures { PutNumber(source.values, t.at, t.texture.Index()); };
         SurfaceUniforms u;
-        u.tint = material.blendColor;
-        u.factors = { entry.surface.roughness, entry.surface.metallic, entry.surface.ao, 0.0 };
-        u.emission = entry.surface.emission;
         u.eye = lights.eye;
-        u.resources = { material.tex[0].x, material.smp[0].x, 0, 0 };
+        if (data.uniforms == "UBO_PBR")
+        {
+            UBO_PBR &pbr := source.values;
+            if (!pbr.valid) { return false; };
+            u.tint = pbr.albedo;
+            u.factors = pbr.factors;
+            u.emission = pbr.emission;
+            u.resources = { pbr.maps.x, 0, pbr.maps.y, 0 };
+            if (pbr.maps.y > 0) { u.resources.w = 1; };
+            u.maps = { pbr.maps.z, pbr.maps.w, pbr.extra.x, pbr.extra.y };
+        }
+        else
+        {
+            UBO_Material &material := source.values;
+            if (!material.valid) { return false; };
+            u.tint = material.blendColor;
+            u.factors = { entry.surface.roughness, entry.surface.metallic, entry.surface.ao, 0.0 };
+            u.emission = entry.surface.emission;
+            u.resources = { material.tex[0].x, material.smp[0].x, 0, 0 };
+        };
         if (entry.surface.normalMap.valid && entry.surface.normalMap.IsLoaded())
         {
             u.resources.z = entry.surface.normalMap.Index();
@@ -120,6 +136,8 @@ struct DeferredScene
         gBindings.SetUniforms(UniformSlot.Material, p);
         gFrames.BindPipeline(opaque[cast<i32>(data.cull)]);
         gFrames.BindGeometry(mesh.geometry);
+        u64 offset = 0;
+        vkCmdBindVertexBuffers(gFrames.commands, 1, 1, mesh.basis.buffer, offset);
         gFrames.DrawIndexed(0, mesh.geometry.indexCount);
         return true;
     };

@@ -8,6 +8,9 @@ void Put(string &name, string &text) { check("write " + name, gFileManager.SaveF
 
 DeferredScene gBatch;
 StaticMesh &gWall;
+StaticMesh &gPbr;
+Texture &gMask;
+bool gPaint;
 StaticMesh &gGlass;
 Texture &gRed;
 Texture &gNormal;
@@ -23,11 +26,14 @@ void Submit()
     gFrames.EndPass();
     gFrames.BeginTexturePass(gNormal.gpu, none, { 1.0, 0.5, 0.5, 1.0 });
     gFrames.EndPass();
+    gFrames.BeginTexturePass(gMask.gpu, none, { 0.25, 0.0, 0.0, 1.0 });
+    gFrames.EndPass();
     UBO_Model place;
     SurfaceSettings settings;
     place.model = mat_translate({ 1.0, 0.0, 2.0 });
     if (gMap) { settings.normalMap := gNormal; };
-    gBatch.Submit(gWall, place, settings);
+    if (gPaint) { gBatch.Submit(gPbr, place, settings); }
+    else { gBatch.Submit(gWall, place, settings); };
     place.model = mat_translate({ 1.0, 0.0, gGlassZ });
     gBatch.Submit(gGlass, place, settings);
     gBatch.PrepareScene(gRenderScenes.FindPass("main"));
@@ -60,6 +66,8 @@ void test()
     gFileManager.MountFolder("data", "build/test_deferred/data", 0);
     gAssets.Start();
     Put("panel.shader", "UBO_Material Material;\nVS_IN Vertex_p3f_t2f_c4b\nVS_TO_FS vec4 tint\nVS_TO_FS vec2 uv\nFS_OUT vec4 result\nVERTEX_SHADER_CODE\nvoid main() { gl_Position = View.proj * View.view * Model.model * vec4(pos,1); uv = texCoord; tint = color; }\nFRAGMENT_SHADER_CODE\nvoid main() { result = tint * Material.blendColor * texture(sampler2D(globalTextures2d[Material.tex[0].x],globalSamplers[Material.smp[0].x]),uv); }\n");
+    Put("paint.shader", "UBO_PBR Material;\nVS_IN Vertex_p3f_t2f_c4b\nVS_TO_FS vec2 uv\nFS_OUT vec4 result\nVERTEX_SHADER_CODE\nvoid main() { gl_Position = View.proj * View.view * Model.model * vec4(pos,1); uv = texCoord; }\nFRAGMENT_SHADER_CODE\nvoid main() { result = Material.albedo * texture(sampler2D(globalTextures2d[Material.maps.x],globalSamplers[0]),uv); }\n");
+    Put("paint.material", "renderpass: main\n\tshader: paint\n\tzread: true\n\tzwrite: true\n\tpbr:\n\t\talbedo: redpanel\n\t\troughness: maskpanel\n\t\tmetallic: maskpanel\n\t\tao: maskpanel\n\t\temissive: 0, 0.25, 0\n");
     Put("wall.material", "renderpass: main\n\tshader: panel\n\tzread: true\n\tzwrite: true\n\tubo: UBO_Material\n\t\tblendColor: 1,1,1,1\n\t\ttex: redpanel\n");
     Put("glass.material", "renderpass: main\n\tshader: panel\n\tblend: blend\n\tzread: true\n\tzwrite: false\n\tubo: UBO_Material\n\t\tblendColor: 0,1,0,0.5\n");
     check("scene", gRenderScenes.LoadText("pass: main\n\tcolorAttachment: swapChainColor\n\t\tclear: 0 0 1 1\n\tdepthAttachment: swapChainDepth\n\t\tclear: 1 0\nscene: only\n\tpass: main\n", "test"));
@@ -68,6 +76,7 @@ void test()
     gRenderScenes.AddComputeTask("main", [] () { Submit(); });
     gRenderScenes.AddGraphicsTask("main", [] () { gBatch.Draw(); });
     gRenderScenes.SetActiveScene("only");
+    gMask := MakeTargetTexture("maskpanel", 4, 4, PixelFormat.R8G8B8A8_UNORM);
     gRed := MakeTargetTexture("redpanel", 4, 4, PixelFormat.R8G8B8A8_UNORM);
     gNormal := MakeTargetTexture("normalpanel", 4, 4, PixelFormat.R8G8B8A8_UNORM);
     array<Vertex_p3f_t2f_c4b> vertices = {
@@ -76,6 +85,7 @@ void test()
         { { 0.75, 0.75, 0.0 }, { 1.0, 1.0 }, 0xFFFFFFFF },
         { { -0.75, 0.75, 0.0 }, { 0.0, 1.0 }, 0xFFFFFFFF } };
     array<u32> indices = { 0, 1, 2, 0, 2, 3 };
+    gPbr := MakeMesh("panelPaint", vertices, indices, "paint");
     gWall := MakeMesh("panelWall", vertices, indices, "wall");
     gGlass := MakeMesh("panelGlass", vertices, indices, "glass");
     gAssets.Wait();
@@ -86,6 +96,9 @@ void test()
     Frame("forward", 255, 0);
     gBatch.enabled = true;
     Frame("deferred with glass behind", 137, 0);
+    gPaint = true;
+    Frame("PBR albedo, metallic, AO and emission", 61, 137);
+    gPaint = false;
     gGlassZ = 1.0;
     Frame("glass in front", 99, 188);
     gGlassZ = 3.0;
@@ -99,6 +112,8 @@ void test()
     Frame("forward again", 255, 0);
     gGpu.WaitIdle();
     gBatch.Destroy();
+    gAssets.Release(gPbr);
+    gAssets.Release(gMask);
     gAssets.Release(gWall);
     gAssets.Release(gGlass);
     gAssets.Release(gRed);

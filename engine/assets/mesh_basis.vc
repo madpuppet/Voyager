@@ -1,0 +1,95 @@
+// Preserve the original vertex stream for forward materials. Smooth missing normals
+// by position across UV seams, but never average a tangent across mirrored charts.
+import "obj.vc";
+
+struct MeshBasis { vec4 normal; vec4 tangent; }; // normal.w flags a normal packed into legacy colour
+struct BasisSum { vec3 normal; vec3 tangent; vec3 bitangent; i32 shared; i32 orientation; i32 twin; };
+
+void BuildMeshBasis(ObjModel &model, array<MeshBasis> &basis)
+{
+    i32 count = model.vertices.size();
+    if (model.normals.size() != count) { model.normals.set_size(count); };
+    array<BasisSum> sums;
+    sums.set_size(count);
+    hashtable<i32> positions;
+    ObjReader hash;
+    iterate<i, v&> model.vertices
+    {
+        Vertex_p3f_t2f_c4b point;
+        point.pos = v.pos;
+        i64 key = hash.VertexKey(point);
+        while (true)
+        {
+            i32 &known := positions.find(key);
+            if (!known.valid) { positions.insert(key, i); sums[i].shared = i; break; };
+            vec3 p = model.vertices[known].pos;
+            if (p.x == v.pos.x && p.y == v.pos.y && p.z == v.pos.z) { sums[i].shared = known; break; };
+            key += 1;
+        };
+    };
+
+    countup<f> 0..model.indices.size() / 3 - 1
+    {
+        i32 start = f * 3;
+        Vertex_p3f_t2f_c4b a = model.vertices[cast<i32>(model.indices[start])];
+        Vertex_p3f_t2f_c4b b = model.vertices[cast<i32>(model.indices[start+1])];
+        Vertex_p3f_t2f_c4b c = model.vertices[cast<i32>(model.indices[start+2])];
+        vec3 edge = b.pos - a.pos;
+        vec3 other = c.pos - a.pos;
+        vec3 face = edge.cross(other);
+        vec2 uv = b.texCoord - a.texCoord;
+        vec2 st = c.texCoord - a.texCoord;
+        f32 det = uv.x * st.y - uv.y * st.x;
+        i32 side = 1;
+        if (det < 0.0) { side = -1; };
+        countup<k> 0..2
+        {
+            i32 i = cast<i32>(model.indices[start+k]);
+            i32 shared = sums[i].shared;
+            sums[shared].normal += face;
+            if (abs_f32(det) < 1e-12 || face.dot(face) < 1e-30) { continue; };
+            if (sums[i].orientation == 0) { sums[i].orientation = side; };
+            if (sums[i].orientation != side)
+            {
+                if (sums[i].twin == 0)
+                {
+                    sums[i].twin = sums.size();
+                    BasisSum twin;
+                    twin.shared = shared;
+                    sums.append(twin);
+                    Vertex_p3f_t2f_c4b copy = model.vertices[i];
+                    vec3 normal = model.normals[i];
+                    model.vertices.append(copy);
+                    model.normals.append(normal);
+                };
+                i = sums[i].twin;
+                model.indices[start+k] = cast<u32>(i);
+            };
+            sums[i].tangent += (edge * st.y - other * uv.y) * (1.0 / det);
+            sums[i].bitangent += (other * uv.x - edge * st.x) * (1.0 / det);
+        };
+    };
+
+    basis.set_size(sums.size());
+    iterate<i, sum&> sums
+    {
+        vec3 n = model.normals[i];
+        f32 packed = 1.0;
+        if (n.dot(n) < 1e-20) { n = sums[sum.shared].normal; packed = 0.0; };
+        if (n.dot(n) < 1e-30) { n = { 0.0, 0.0, 1.0 }; };
+        n = n.normalized();
+        vec3 t = sum.tangent - n * n.dot(sum.tangent);
+        if (t.dot(t) < 1e-20)
+        {
+            vec3 axis = { 1.0, 0.0, 0.0 };
+            if (abs_f32(n.x) > 0.9) { axis = { 0.0, 1.0, 0.0 }; };
+            t = axis - n * n.dot(axis);
+        };
+        t = t.normalized();
+        f32 sign = 1.0;
+        if (n.cross(t).dot(sum.bitangent) < 0.0) { sign = -1.0; };
+        if (sum.tangent.dot(sum.tangent) < 1e-20) { sign = 0.0; };
+        basis[i].normal = { n.x, n.y, n.z, packed };
+        basis[i].tangent = { t.x, t.y, t.z, sign };
+    };
+};
