@@ -83,6 +83,7 @@ struct GpuTexture
     ImageUse use;                      // what the commands recorded so far leave it ready for
     i32 index = -1;                    // in globalTextures2d, and for targets in globalImagesRGB8 or globalImagesR16
     i32 imageIndex = -1;
+    bool renderTarget;                 // made with attachment usage, not just sampled
 
     // A picture to draw with. `pixels` goes from the top left, with no gaps. With `wantMips` the GPU makes smaller versions,
     // if it can for this format. It can be called from any thread.
@@ -147,6 +148,7 @@ struct GpuTexture
         });
         if (!cleared) { Free(); return false; };
         use = ImageUse.ShaderRead;
+        renderTarget = true;
         index = gBindings.AddTexture(view);
         if (storage) { imageIndex = gBindings.AddImage(view, newFormat); };
         if (index < 0 || (storage && imageIndex < 0)) { Free(); return false; };

@@ -51,6 +51,25 @@ struct PassSettings
     f32 maxDepth = 1.0;
 };
 
+// A texture from MakeTarget. load keeps its contents instead of clearing it.
+struct ColorTarget { GpuTexture &texture; vec4 clear; bool load; };
+
+// Check the entire set before recording any transitions. A texture can only occupy one slot.
+bool ValidColorTargets(array<ColorTarget> &colors, GpuTexture &depth, u32 limit)
+{
+    if (colors.size() == 0 || cast<u32>(colors.size()) > limit) { return false; };
+    if (depth.valid && (!depth.renderTarget || !PixelFormatFind(depth.format).depth)) { return false; };
+    iterate<i, slot&> colors
+    {
+        GpuTexture &t := slot.texture;
+        if (!t.valid || !t.renderTarget || PixelFormatFind(t.format).depth) { return false; };
+        if (t.width != colors[0].texture.width || t.height != colors[0].texture.height) { return false; };
+        if (depth.valid && (depth.width != t.width || depth.height != t.height)) { return false; };
+        countup<j> 0..i - 1 { if (t.image == colors[j].texture.image) { return false; }; };
+    };
+    return true;
+};
+
 struct Frames
 {
     VkSwapchainKHR swapchain;
@@ -68,6 +87,8 @@ struct Frames
     ImageUse imageUse;
     GpuTexture &passColor;             // what the pass draws on, if it isn't the window
     GpuTexture &passDepth;
+    array<ColorTarget> passColors;     // multiple offscreen targets, borrowed until EndPass
+    array<VkRenderingAttachmentInfo> attachments;
 
     bool stale;                        // the swapchain no longer fits the window
     i32 madeWidth;                     // the window's size when it was made
@@ -102,6 +123,8 @@ struct Frames
         gConsoleOverlay.Stop();
         gConsole.Stop();
         gGpu.RunLater(true);
+        passColors.free();
+        attachments.free();
         gVertexMemory.Stop();
         gGpuTimers.Stop();
         gBindings.Stop();
@@ -204,10 +227,34 @@ struct Frames
         StartPass(colorView, depthView, size, settings);
     };
 
+    // The order matches PipelineSettings.colors and the fragment output locations.
+    // Each slot controls its own clear/load. PassSettings still controls depth, viewport and scissor.
+    // On failure no pass has begun, so don't call EndPass.
+    bool BeginMrtPass(array<ColorTarget> &colors, GpuTexture &depth, PassSettings &settings)
+    {
+        if (!ValidColorTargets(colors, depth, gGpu.properties.limits.maxColorAttachments)) { return false; };
+        VkImageView depthView;
+        passDepth := depth;
+        if (depth.valid) { depth.Use(commands, ImageUse.DepthAttachment); depthView = depth.view; };
+        attachments.set_size(colors.size());
+        iterate<i, slot&> colors
+        {
+            slot.texture.Use(commands, ImageUse.ColorAttachment);
+            passColors.append(slot);
+            attachments[i] = ColorAttachment(slot.texture.view, !slot.load, slot.clear);
+        };
+        GpuTexture &first := colors[0].texture;
+        VkExtent2D size = { cast<u32>(first.width), cast<u32>(first.height) };
+        StartAttachments(attachments[0], cast<u32>(attachments.size()), depthView, size, settings);
+        return true;
+    };
+
     void EndPass()
     {
         vkCmdEndRendering(commands);
         if (passColor.valid) { passColor.Use(commands, ImageUse.ShaderRead); };
+        iterate<i, slot&> passColors { slot.texture.Use(commands, ImageUse.ShaderRead); };
+        passColors.clear();
         if (passDepth.valid) { passDepth.Use(commands, ImageUse.ShaderRead); };
         passColor := nullptr;
         passDepth := nullptr;
@@ -242,16 +289,28 @@ struct Frames
 
     // ------------------------------------------------------------------ the rest is for the functions above
 
-    void StartPass(VkImageView colorView, VkImageView depthView, VkExtent2D size, PassSettings &settings)
+    VkRenderingAttachmentInfo ColorAttachment(VkImageView colorView, bool clearColor, vec4 clear)
     {
         VkRenderingAttachmentInfo color;
         color.imageView = colorView;
         color.imageLayout = VkImageLayout.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         color.loadOp = VkAttachmentLoadOp.VK_ATTACHMENT_LOAD_OP_LOAD;
-        if (settings.clearColor) { color.loadOp = VkAttachmentLoadOp.VK_ATTACHMENT_LOAD_OP_CLEAR; };
+        if (clearColor) { color.loadOp = VkAttachmentLoadOp.VK_ATTACHMENT_LOAD_OP_CLEAR; };
         color.storeOp = VkAttachmentStoreOp.VK_ATTACHMENT_STORE_OP_STORE;
-        vec4 clear = settings.color;
         color.clearValue.color.float32 = { clear.x, clear.y, clear.z, clear.w };
+        return color;
+    };
+
+    void StartPass(VkImageView colorView, VkImageView depthView, VkExtent2D size, PassSettings &settings)
+    {
+        VkRenderingAttachmentInfo color = ColorAttachment(colorView, settings.clearColor, settings.color);
+        u32 number = 0;
+        if (colorView != cast<VkImageView>(0)) { number = 1; };
+        StartAttachments(color, number, depthView, size, settings);
+    };
+
+    void StartAttachments(VkRenderingAttachmentInfo &colors, u32 number, VkImageView depthView, VkExtent2D size, PassSettings &settings)
+    {
         VkRenderingAttachmentInfo depth;
         depth.imageView = depthView;
         depth.imageLayout = VkImageLayout.VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
@@ -262,7 +321,7 @@ struct Frames
         VkRenderingInfo info;
         info.renderArea.extent = size;
         info.layerCount = 1;
-        if (colorView != cast<VkImageView>(0)) { info.colorAttachmentCount = 1; info.pColorAttachments := color; };
+        if (number > 0) { info.colorAttachmentCount = number; info.pColorAttachments := colors; };
         if (depthView != cast<VkImageView>(0)) { info.pDepthAttachment := depth; };
         vkCmdBeginRendering(commands, info);
         f32 w = cast<f32>(size.width);

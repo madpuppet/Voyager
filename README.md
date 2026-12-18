@@ -121,7 +121,7 @@ if (gFrames.Begin()) { gRenderScenes.Draw(); gFrames.End(); };
 * A texture's `size` counts. `renderscene.py` made every texture the window's size, so TrainDefense2's `bee`, which asks for
   256 by 256, was bigger in Vahl.
 * A depth format that the graphics card doesn't have becomes `D32_SFLOAT`. AMD cards generally lack `D24_UNORM_S8_UINT`.
-* A pass can have one `colorAttachment`.
+* A render scene pass can have one `colorAttachment`. The [low-level Vulkan API](#multiple-render-targets) also supports multiple offscreen targets.
 * A task's handle is its own. In Vahl every pass counted from 1, so removing a task could take one from another pass instead.
 * Each pass is timed by `gGpuTimers`, under its name.
 * `View` is plain fields: `camera.fov`, and `camera.camera = mat_look_at(...)`. A pass without one draws in pixels, from the bottom left.
@@ -134,6 +134,44 @@ if (gFrames.Begin()) { gRenderScenes.Draw(); gFrames.End(); };
 * A font's characters can be on several pages. Vahl drew them all with the first page's material.
 * `show.font` is the global `gShowFontBorders`, for a program to put on its command line.
 * Left out: the `assetserver` scene, and `BFRF_WordWrap`, which did nothing.
+
+### Multiple render targets
+
+Use `gFrames.BeginMrtPass` for a single draw that writes several textures. Existing window, single-colour and depth-only
+passes keep their usual calls. The render scene file format is unchanged.
+
+Create the textures with `MakeTarget`. List their formats in fragment output order when making the graphics pipeline.
+Leave `settings.color` unset when using `settings.colors`. All outputs share the pipeline's blend mode.
+
+```c
+PipelineSettings settings;
+settings.colors = { PixelFormatFind(albedo.format).format, PixelFormatFind(normal.format).format };
+// Use settings in pipeline.Make with fragment shader outputs at locations 0 and 1.
+
+array<ColorTarget> targets;
+targets.set_size(2);
+targets[0].texture := albedo;
+targets[0].clear = { 0.0, 0.0, 0.0, 1.0 };
+targets[1].texture := normal;
+targets[1].clear = { 0.5, 0.5, 1.0, 1.0 };
+
+GpuTexture &none;
+PassSettings pass;
+if (gFrames.BeginMrtPass(targets, none, pass))
+{
+    gFrames.BindPipeline(pipeline);
+    // Bind geometry and draw here.
+    gFrames.EndPass();
+};
+```
+
+Set a slot's `load` to true to preserve its pixels. For depth, pass a depth target in place of `none` and set
+`settings.depth` to its Vulkan format. `PassSettings` controls depth, viewport and scissor. Keep the textures alive
+until `EndPass`, which transitions them back to shader reads.
+
+The pass returns false before recording barriers if the colour list is empty, exceeds `maxColorAttachments`, repeats
+an image, or uses missing, incompatible or differently sized targets. The caller must match pipeline and pass formats.
+See `tests/run/quad.vc` for a two-output draw, sampling both textures and checking the captured pixels.
 
 ### Coming from Vahl's render thread
 

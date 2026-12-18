@@ -22,6 +22,15 @@ struct PipelineSettings
     bool depthRead;
     bool depthWrite;
     bool lines;                        // for PrimType's lines, not its triangles
+    array<VkFormat> colors;            // instead of color, in fragment output order. All use the same blend mode.
+
+    bool ValidColors(u32 limit)
+    {
+        if (colors.size() == 0) { return color == VkFormat.VK_FORMAT_UNDEFINED || limit > 0; };
+        if (color != VkFormat.VK_FORMAT_UNDEFINED || cast<u32>(colors.size()) > limit) { return false; };
+        iterate<i, format> colors { if (format == VkFormat.VK_FORMAT_UNDEFINED) { return false; }; };
+        return true;
+    };
 };
 
 struct Pipeline
@@ -31,6 +40,11 @@ struct Pipeline
 
     bool Make(string &name, array<u8> &vertexCode, array<u8> &fragmentCode, PipelineSettings &settings)
     {
+        if (!settings.ValidColors(gGpu.properties.limits.maxColorAttachments))
+        {
+            Error("invalid or excessive colour attachments for " + name);
+            return false;
+        };
         string entry = "main";
         array<VkPipelineShaderStageCreateInfo, 2> stages;
         stages[0].stage = VkShaderStageFlags.VK_SHADER_STAGE_VERTEX_BIT;
@@ -79,7 +93,18 @@ struct Pipeline
         dynamic.dynamicStateCount = 3;
         dynamic.pDynamicStates := changes[0];
         VkPipelineRenderingCreateInfo rendering;
-        if (settings.color != VkFormat.VK_FORMAT_UNDEFINED)
+        array<VkPipelineColorBlendAttachmentState> targets;
+        if (settings.colors.size() > 0)
+        {
+            // The device doesn't need independentBlend when all states are identical.
+            targets.set_size(settings.colors.size());
+            iterate<i, state&> targets { state = target; };
+            blend.attachmentCount = cast<u32>(targets.size());
+            blend.pAttachments := targets[0];
+            rendering.colorAttachmentCount = blend.attachmentCount;
+            rendering.pColorAttachmentFormats := settings.colors[0];
+        }
+        elif (settings.color != VkFormat.VK_FORMAT_UNDEFINED)
         {
             blend.attachmentCount = 1;
             blend.pAttachments := target;

@@ -1,0 +1,63 @@
+// No GPU required. Exercise the pipeline cache key and pass checks with synthetic handles.
+import "assets/assets.vc";
+
+i32 failures;
+void check(string &name, bool ok) { if (!ok) { print("FAILED: {}\n", name); failures += 1; }; };
+
+i32 main()
+{
+    VkFormat a = VkFormat.VK_FORMAT_R8G8B8A8_UNORM;
+    VkFormat b = VkFormat.VK_FORMAT_R8G8B8A8_SRGB;
+    PipelineSettings first;
+    PipelineSettings other;
+    first.colors = { a, b };
+    other.colors = { a, b };
+    check("matching cache keys", SamePipeline(first, other));
+    other.colors = { b, a };
+    check("order", !SamePipeline(first, other));
+    other.colors = { a };
+    check("count", !SamePipeline(first, other));
+    check("device limit", first.ValidColors(2) && !first.ValidColors(1));
+    other.color = a;
+    check("ambiguous legacy format", !other.ValidColors(2));
+    other.color = VkFormat.VK_FORMAT_UNDEFINED;
+    other.colors = { a, VkFormat.VK_FORMAT_UNDEFINED };
+    check("empty slot", !other.ValidColors(2));
+
+    GpuTexture x;
+    x.renderTarget = true;
+    x.image = cast<VkImage>(1);
+    x.width = 64;
+    x.height = 32;
+    x.format = PixelFormat.R8G8B8A8_UNORM;
+    GpuTexture y = x;
+    y.image = cast<VkImage>(2);
+    GpuTexture z = x;
+    z.image = cast<VkImage>(3);
+    z.format = PixelFormat.D32_SFLOAT;
+    GpuTexture &none;
+    array<ColorTarget> targets;
+    check("empty", !ValidColorTargets(targets, none, 2));
+    targets.set_size(2);
+    targets[0].texture := x;
+    check("missing", !ValidColorTargets(targets, none, 2));
+    targets[1].texture := y;
+    check("valid", ValidColorTargets(targets, none, 2) && ValidColorTargets(targets, z, 2));
+    check("too many", !ValidColorTargets(targets, none, 1));
+    check("wrong depth format", !ValidColorTargets(targets, x, 2));
+    z.height = 1;
+    check("depth size", !ValidColorTargets(targets, z, 2));
+    targets[1].texture := x;
+    check("aliased", !ValidColorTargets(targets, none, 2));
+    targets[1].texture := y;
+    y.format = PixelFormat.D32_SFLOAT;
+    check("depth in colour slot", !ValidColorTargets(targets, none, 2));
+    y.format = PixelFormat.R8G8B8A8_SRGB;
+    y.width = 63;
+    check("colour size", !ValidColorTargets(targets, none, 2));
+    y.width = 64;
+    y.renderTarget = false;
+    check("sampled only", !ValidColorTargets(targets, none, 2));
+    print("{} failed\n", failures);
+    return failures;
+};

@@ -116,6 +116,8 @@ struct Shader : Asset
 
 bool SamePipeline(PipelineSettings &a, PipelineSettings &b)      // for one shader, so the vertices are the same
 {
+    if (a.colors.size() != b.colors.size()) { return false; };
+    iterate<i, format> a.colors { if (format != b.colors[i]) { return false; }; };
     return a.color == b.color && a.depth == b.depth && a.blend == b.blend && a.cull == b.cull && a.depthRead == b.depthRead &&
         a.depthWrite == b.depthWrite && a.lines == b.lines;
 };
