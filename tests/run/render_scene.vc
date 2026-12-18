@@ -85,6 +85,10 @@ void testMistakes()
     testMistake("depth as colour", depth + "pass: p\n\tcolorAttachment: d\n");
     testMistake("colour as depth", texture + "pass: p\n\tdepthAttachment: t\n");
     testMistake("two colours", texture + "pass: p\n\tcolorAttachment: t\n\tcolorAttachment: swapChainColor\n");
+    testMistake("window first", texture + "pass: p\n\tcolorAttachment: swapChainColor\n\tcolorAttachment: t\n");
+    testMistake("duplicate colour", texture + "pass: p\n\tcolorAttachment: t\n\tcolorAttachment: T\n");
+    testMistake("two depths", depth + "pass: p\n\tdepthAttachment: d\n\tdepthAttachment: d\n");
+    testMistake("different colours", texture + "texture: u\n\tformat: R8G8B8A8_UNORM\npass: p\n\tcolorAttachment: t\n\tcolorAttachment: u\n");
     testMistake("different sizes", texture + depth + "pass: p\n\tcolorAttachment: t\n\tdepthAttachment: d\n");
     testMistake("a size and the window", depth + "pass: p\n\tcolorAttachment: swapChainColor\n\tdepthAttachment: d\n");
     testMistake("no viewport", texture + "pass: p\n\tcolorAttachment: t\n\tviewport: 0 0 1\n");
@@ -128,6 +132,56 @@ void AddSquare(DrawList &list, Material &material, f32 z, u32 color)            
 {
     list.UseMaterial(material);
     list.AddQuad({ -0.5, -0.5, 1.0, 1.0 }, z, color);
+};
+
+// The scene declares textures in the opposite order to the shader outputs.
+void testMrt()
+{
+    string source = "texture: small\n\tformat: R8G8B8A8_SRGB\ntexture: scene\n\tformat: R8G8B8A8_UNORM\n" +
+        "pass: pair\n\tcolorAttachment: scene\n\t\tclear: 0 0 1 1\n\tdepthAttachment: swapChainDepth\n\t\tclear: 1\n" +
+        "\tcolorAttachment: small\n\t\tclear: 1 1 0 1\n" +
+        "pass: keep\n\tcolorAttachment: scene\n\tcolorAttachment: small\n\t\tclear: 0 1 1 1\n" +
+        "pass: ui\n\tcolorAttachment: swapChainColor\n" +
+        "scene: both\n\tpass: pair\n\tpass: ui\nscene: again\n\tpass: keep\n\tpass: ui\n";
+    Put("mrt.shad", source);
+    Put("mrt.shader", "FS_OUT vec4 first\n" + gShaderStart + "ortho" + gShaderEnd + "; first = vec4(1,0,0,1); }\n");
+    Put("mrt.material", "renderpass: pair\n\tshader: mrt\n\tubo: UBO_Flat\n\t\tcolor: 0, 1, 0, 1\n");
+    if (!gRenderScenes.Load("src:mrt.shad")) { check("MRT scene", false); return; };
+    RenderPass &layout := gRenderPasses[FindRenderPass("pair")];
+    check("ordered formats", layout.colors.size() == 2 && layout.colors[0] == VkFormat.VK_FORMAT_R8G8B8A8_UNORM &&
+        layout.colors[1] == VkFormat.VK_FORMAT_R8G8B8A8_SRGB && layout.depth == VkFormat.VK_FORMAT_D32_SFLOAT);
+    gFlat := GetMaterial("mrt");
+    gShow := GetMaterial("show");
+    gShowSmall := GetMaterial("showsmall");
+    gAssets.Wait();
+    check("MRT materials", gFlat.IsLoaded() && gShow.IsLoaded() && gShowSmall.IsLoaded());
+    gRenderScenes.AddGraphicsTask("pair", [] ()
+    {
+        gDraw.UseMaterial(gFlat);
+        gDraw.AddQuad({ 16.0, 16.0, 32.0, 32.0 }, 0.0, 0xFFFFFFFF);
+    });
+    gRenderScenes.AddGraphicsTask("ui", [] ()
+    {
+        gDraw.UseMaterial(gShow);
+        gDraw.AddQuad({ 0.0, 0.0, 32.0, 64.0 }, 0.0, 0xFFFFFFFF);
+        gDraw.UseMaterial(gShowSmall);
+        gDraw.AddQuad({ 32.0, 0.0, 32.0, 64.0 }, 0.0, 0xFFFFFFFF);
+    });
+    check("draw both", gRenderScenes.SetActiveScene("both"));
+    Frame();
+    Seen("first output", 16, 32, 255, 0, 0);
+    Seen("second output", 48, 32, 0, 255, 0);
+    Seen("first clear", 2, 2, 0, 0, 255);
+    Seen("second clear", 34, 2, 255, 255, 0);
+    check("reuse both", gRenderScenes.SetActiveScene("again"));
+    Frame();
+    Seen("first preserved", 16, 32, 255, 0, 0);
+    Seen("second cleared again", 48, 32, 0, 255, 255);
+    gAssets.Release(gFlat);
+    gAssets.Release(gShow);
+    gAssets.Release(gShowSmall);
+    gRenderScenes.Stop();
+    check("MRT cleanup", gAssets.assets.size() == 0);
 };
 
 void testPasses()
@@ -402,6 +456,7 @@ void test()
     WriteFiles();
     testView();
     testMistakes();
+    testMrt();
     testPasses();
     testTasks();
     testLists();

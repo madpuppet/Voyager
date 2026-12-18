@@ -6,6 +6,7 @@ struct RenderPass
     string name;
     VkFormat color;                    // what it draws on, as in PipelineSettings
     VkFormat depth;
+    array<VkFormat> colors;            // ordered formats for MRT, otherwise empty
 };
 array<RenderPass> gRenderPasses;
 i32 gDrawPass = -1;                    // the one being drawn, which a DrawList draws in. gRenderScenes sets it

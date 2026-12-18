@@ -329,7 +329,13 @@ struct Material : Asset
                 return false;
             };
             PipelineSettings settings;
-            if (pass.pass >= 0) { settings.color = gRenderPasses[pass.pass].color; settings.depth = gRenderPasses[pass.pass].depth; };
+            if (pass.pass >= 0)
+            {
+                RenderPass &layout := gRenderPasses[pass.pass];
+                settings.color = layout.color;
+                settings.colors = layout.colors;
+                settings.depth = layout.depth;
+            };
             settings.blend = from.blend;
             settings.cull = from.cull;
             settings.depthRead = from.depthRead;

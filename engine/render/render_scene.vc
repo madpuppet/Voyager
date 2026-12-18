@@ -4,7 +4,7 @@
 //         format: R8G8B8A8_UNORM              a PixelFormat
 //         size: 256 256                       without it, it's always the window's size
 //     pass: main
-//         colorAttachment: sceneColor         one of the textures, or swapChainColor for the window
+//         colorAttachment: sceneColor         repeat for more outputs, or use swapChainColor alone
 //             clear: 0 0.7 1 0                without it, what's there is kept
 //         depthAttachment: sceneDepth         swapChainDepth is always there
 //             clear: 1 0
@@ -43,11 +43,15 @@ struct SceneTexture
     Texture &texture;
 };
 
+// Parsed in fragment output order. Resolve texture indices once, after validating the pass.
+struct SceneColor { i32 index; vec4 clear; bool load = true; };
+
 struct ScenePass
 {
     string name;
     i32 pass;                          // from AddRenderPass
-    i32 color = -1;                    // in gRenderScenes.textures
+    i32 color = -1;                    // first colour in gRenderScenes.textures, also gives the viewport size
+    array<ColorTarget> targets;        // only populated for multiple colour attachments
     i32 depth = -1;
     PassSettings settings;
     View &view;
@@ -178,6 +182,15 @@ struct RenderScenes
         gBindings.SetUniforms(UniformSlot.View, p);
         RunTasks(index, true);
         if (window) { gFrames.BeginWindowPass(depth, pass.settings); }
+        elif (pass.targets.size() > 0)
+        {
+            if (!gFrames.BeginMrtPass(pass.targets, depth, pass.settings))
+            {
+                gProfiler.EndGpu();
+                Error("invalid colour targets for pass " + pass.name);
+                return;
+            };
+        }
         else { gFrames.BeginTexturePassWith(color, depth, pass.settings); };
         gDrawPass = pass.pass;
         RunTasks(index, false);
@@ -271,6 +284,7 @@ struct RenderScenes
         {
             if (!node.IsName("pass")) { continue; };
             ScenePass pass;
+            array<SceneColor> colors;
             pass.name = node.Text(0);
             pass.settings.clearColor = false;
             pass.settings.clearDepth = false;
@@ -283,7 +297,7 @@ struct RenderScenes
                 ShadNode values = SplitValues(line);
                 if (line.IsName("colorAttachment") || line.IsName("depthAttachment"))
                 {
-                    if (!ReadAttachment(line, pass, path)) { return false; };
+                    if (!ReadAttachment(line, pass, colors, path)) { return false; };
                 }
                 elif (line.IsName("viewport")) { pass.settings.viewport = values.Rect(0); }
                 elif (line.IsName("scissor")) { pass.settings.scissor = values.Rect(0); }
@@ -292,21 +306,23 @@ struct RenderScenes
             };
             rect part = pass.settings.viewport;
             if (part.w <= 0.0 || part.h <= 0.0) { return Mistake(path, pass.name + "'s viewport has no size"); };
-            if (!AddPass(pass, path)) { return false; };
+            if (!AddPass(pass, colors, path)) { return false; };
         };
         if (FindPass("_systemui") >= 0) { return true; };
         ScenePass system;
         system.name = "_systemui";
-        system.color = 0;
-        system.settings.clearColor = false;
-        return AddPass(system, path);
+        array<SceneColor> window;
+        SceneColor slot;
+        slot.index = 0;
+        window.append(slot);
+        return AddPass(system, window, path);
     };
 
-    bool ReadAttachment(ShadNode &node, ScenePass &pass, string &path)
+    bool ReadAttachment(ShadNode &node, ScenePass &pass, array<SceneColor> &colors, string &path)
     {
         string name = node.Text(0);
         bool isDepth = node.IsName("depthAttachment");
-        if ((isDepth && pass.depth >= 0) || (!isDepth && pass.color >= 0))
+        if (isDepth && pass.depth >= 0)
         {
             return Mistake(path, string.format("{} can only have one {}", pass.name, node.field));
         };
@@ -322,34 +338,73 @@ struct RenderScenes
         {
             return Mistake(path, string.format("{} can't have '{}' as its {}", pass.name, name, node.field));
         };
-        if (isDepth) { pass.depth = found; } else { pass.color = found; };
+        SceneColor slot;
+        slot.index = found;
+        if (isDepth) { pass.depth = found; }
+        else
+        {
+            if (colors.size() > 0 && (textures[found].window || textures[colors[0].index].window))
+            {
+                return Mistake(path, pass.name + " can't combine swapChainColor with another colour attachment");
+            };
+            iterate<i, other&> colors
+            {
+                if (other.index == found) { return Mistake(path, pass.name + " repeats colour attachment " + name); };
+            };
+            if (cast<u32>(colors.size()) >= gGpu.properties.limits.maxColorAttachments)
+            {
+                return Mistake(path, pass.name + " exceeds the device colour attachment limit");
+            };
+        };
         iterate<c, line&> node.children
         {
             if (!line.IsName("clear")) { return Mistake(path, string.format("an attachment has no '{}'", line.field)); };
             ShadNode values = SplitValues(line);
             if (isDepth) { pass.settings.clearDepth = true; pass.settings.depth = values.F32(0); }
-            else { pass.settings.clearColor = true; pass.settings.color = values.Vec4(0); };
+            else { slot.load = false; slot.clear = values.Vec4(0); };
         };
+        if (!isDepth) { colors.append(slot); };
         return true;
     };
 
-    bool AddPass(ScenePass &pass, string &path)
+    bool AddPass(ScenePass &pass, array<SceneColor> &colors, string &path)
     {
-        if (pass.color < 0 && pass.depth < 0) { return Mistake(path, pass.name + " has nothing to draw on"); };
+        if (colors.size() == 0 && pass.depth < 0) { return Mistake(path, pass.name + " has nothing to draw on"); };
         VkFormat color;
         VkFormat depth;
+        array<VkFormat> formats;
         if (pass.depth >= 0) { depth = PixelFormatFind(textures[pass.depth].format).format; };
-        if (pass.color >= 0)
+        if (colors.size() > 0) { pass.color = colors[0].index; };
+        iterate<i, slot&> colors
         {
-            SceneTexture &t := textures[pass.color];
-            color = PixelFormatFind(t.format).format;
-            if (t.window) { color = gFrames.format; };
-            if (pass.depth >= 0 && (t.width != textures[pass.depth].width || t.height != textures[pass.depth].height))
+            SceneTexture &t := textures[slot.index];
+            i32 reference = pass.color;
+            if (pass.depth >= 0) { reference = pass.depth; };
+            // Compare declared sizes. A fixed texture and a window-sized one can part ways on resize.
+            if (t.width != textures[reference].width || t.height != textures[reference].height)
             {
                 return Mistake(path, pass.name + "'s attachments aren't the same size");
             };
+            if (colors.size() == 1)
+            {
+                color = PixelFormatFind(t.format).format;
+                if (t.window) { color = gFrames.format; };
+                pass.settings.clearColor = !slot.load;
+                pass.settings.color = slot.clear;
+            }
+            else
+            {
+                // Resize replaces the GpuTexture in place. Keep a reference, never a cached VkImageView.
+                ColorTarget target;
+                target.texture := t.texture.gpu;
+                target.load = slot.load;
+                target.clear = slot.clear;
+                pass.targets.append(target);
+                formats.append(PixelFormatFind(t.format).format);
+            };
         };
         pass.pass = AddRenderPass(pass.name, color, depth);
+        gRenderPasses[pass.pass].colors = formats;
         passes.append(pass);
         return true;
     };

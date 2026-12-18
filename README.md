@@ -121,7 +121,7 @@ if (gFrames.Begin()) { gRenderScenes.Draw(); gFrames.End(); };
 * A texture's `size` counts. `renderscene.py` made every texture the window's size, so TrainDefense2's `bee`, which asks for
   256 by 256, was bigger in Vahl.
 * A depth format that the graphics card doesn't have becomes `D32_SFLOAT`. AMD cards generally lack `D24_UNORM_S8_UINT`.
-* A render scene pass can have one `colorAttachment`. The [low-level Vulkan API](#multiple-render-targets) also supports multiple offscreen targets.
+* Repeat `colorAttachment` to [draw to several textures](#multiple-render-targets) in one pass.
 * A task's handle is its own. In Vahl every pass counted from 1, so removing a task could take one from another pass instead.
 * Each pass is timed by `gGpuTimers`, under its name.
 * `View` is plain fields: `camera.fov`, and `camera.camera = mat_look_at(...)`. A pass without one draws in pixels, from the bottom left.
@@ -137,8 +137,42 @@ if (gFrames.Begin()) { gRenderScenes.Draw(); gFrames.End(); };
 
 ### Multiple render targets
 
-Use `gFrames.BeginMrtPass` for a single draw that writes several textures. Existing window, single-colour and depth-only
-passes keep their usual calls. The render scene file format is unchanged.
+In a render scene, list offscreen textures in the same order as the fragment outputs in the material's shader.
+Voyager configures the pipeline from their formats. Existing single-colour, window and depth-only passes still work.
+
+```yaml
+texture: baseColor
+    format: R8G8B8A8_SRGB
+texture: surface
+    format: R8G8B8A8_UNORM
+
+pass: main
+    colorAttachment: baseColor
+        clear: 0 0 0 1
+    colorAttachment: surface
+        clear: 0.5 0.5 1 0
+    depthAttachment: swapChainDepth
+        clear: 1
+```
+
+For example, in a `.shader` used by a material with `renderpass: main`, declare these before `VERTEX_SHADER_CODE`:
+
+```glsl
+FS_OUT vec4 outBaseColor
+FS_OUT vec4 outSurface
+```
+
+Write both values in the fragment shader. The first goes to `baseColor` and the second to `surface`.
+A later pass can sample each texture by name. See `testMrt` in `tests/run/render_scene.vc` for a complete example.
+
+* Each attachment without a `clear` keeps its previous contents. This is independent for every colour and depth.
+* Use distinct textures with the same declared size, including depth. Omit all sizes to track the window.
+* Only one depth attachment is allowed. `swapChainColor` must be the only colour attachment in its pass.
+* The device's `maxColorAttachments` limits the number of colour outputs. All outputs share one blend mode.
+
+#### Low-level Vulkan API
+
+Use `gFrames.BeginMrtPass` to draw to several textures without a render scene.
 
 Create the textures with `MakeTarget`. List their formats in fragment output order when making the graphics pipeline.
 Leave `settings.color` unset when using `settings.colors`. All outputs share the pipeline's blend mode.
