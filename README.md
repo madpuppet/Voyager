@@ -263,6 +263,9 @@ Without `MakeTiles`, with `lighting.tiled = false`, or if the masks exceed the d
 buffer range, each shaded pixel visits the full list.
 
 Try `vizcomp examples\Voyager.vzp run_deferred -- validation=1 light.count=512`.
+The demo displays FPS and average frame time every half second while the console is closed.
+Use `show.fps=0` to hide the counter and `show.fps=1` to restore it. Launch with `vsync=0`
+to compare lighting performance without waiting for display refresh.
 The demo defaults to the two original lights. Set `light.animate=0` to freeze the additional lights.
 With `show.gbuffer=0`, switch between `light.tiled=0` and `light.tiled=1` to compare the lit image.
 Use `show.tiles=1` to see candidate counts on visible surfaces (blue at zero, green at 15, red

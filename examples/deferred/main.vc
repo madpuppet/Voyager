@@ -43,6 +43,7 @@ i32 main(array<string> &args)
     p := gLightCount; CmdLineAdd("light.count", "number of points, 0 to 4096", p);
     p := gAnimateLights; CmdLineAdd("light.animate", "move additional point lights", p);
     AddTileCommands();
+    gConsoleOverlay.AddFpsCommand();
     CmdLineParse(args);
     PlatformMakeFolder("build/local");
     gFileManager.MountFolder("local", "build/local", 2);
