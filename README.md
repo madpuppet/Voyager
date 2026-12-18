@@ -253,7 +253,7 @@ with the inverse view-projection matrix, world-space eye, direction towards the 
 diffuse ambient colour. Use linear RGB. Call `ClearPoints` before rebuilding the light list.
 `AddPoint` takes world XYZ and range in one vec4, and RGB intensity in another. It returns false for a
 nonpositive range or a full list (4,096 points). Rebuild the lighting shader with the engine so
-its storage buffer bindings match. The pass does not cast shadows.
+its storage buffer bindings match. Use the optional shadow pass below for directional shadows.
 
 For tiled lighting call `lighting.MakeTiles(code)` with the compiled `light_tiles.comp` after `Make`.
 Each 16×16 tile uses the depth buffer to bound its visible surfaces in world space. A compute pass
@@ -289,7 +289,7 @@ Existing examples and games continue to use their original rendering paths.
 ### Vulkan ray queries
 
 Run `vizcomp examples\Voyager.vzp run_deferred -- validation=1 show.rays=1` from the repository root.
-The console reports whether ray queries are available. The first ray view builds one indexed sphere
+The console reports whether ray queries are available. The ray views and the shadow pass share one indexed sphere
 and nine instances. Each pixel traces a primary ray from the near plane to the far plane. These
 views bypass the G-buffer and lighting passes.
 
@@ -300,9 +300,8 @@ views bypass the G-buffer and lighting passes.
 | `show.rays=0` | Return to the selected raster view. |
 
 Launch with `ray.enable=0 show.rays=1` to exercise raster fallback. This also happens automatically
-if the device lacks support. The ray shader is loaded only when a supported device enters a ray view.
-The normal lighting path is unchanged. This phase implements static scene queries only. Shadows,
-animated geometry and per-frame updates are future work.
+if the device lacks support. Only supported devices load the ray shaders.
+The scene uses static geometry and transforms.
 
 To use the API in a game, import `gfx/ray_query.vc` and include `native/ray_query.c` in the native
 build (already covered by Voyager's `native\*.c`). Rebuild any separately cached native library.
@@ -318,6 +317,33 @@ build (already covered by Voyager's `native\*.c`). Rebuild any separately cached
    at set 3, binding 0 in a fragment or compute shader. See `examples/deferred/ray_hits.frag`.
 5. Call `scene.Destroy()` before destroying the referenced BLAS objects with `blas.Destroy()`.
    Rebuild the structures if mesh data or transforms change.
+
+### Directional ray-traced shadows
+
+Run `vizcomp examples\Voyager.vzp run_deferred -- validation=1 light.points=0` to isolate the sun.
+The demo enables shadows by default when ray queries are available. A matte floor receives shadows
+from the nine spheres. It is below every sphere and the sun is above them, so only the spheres
+need to be in the TLAS. The two primary ray views still show spheres against black.
+
+| Command | Effect |
+|---|---|
+| `ray.shadows=0` / `1` | Compare direct sunlight without and with hard shadows. |
+| `show.shadows=1` | Show raw sun visibility. White faces the sun and is unoccluded. Occluded surfaces, back faces and the background are black. |
+| `show.shadows=0` | Restore the selected lighting or tile view. |
+| `show.ground=0` / `1` | Hide or show the floor independently of the shadow toggle. |
+| `shadow.bias=0.003` | Set the normal offset in world units. Increase to reduce self-intersections or decrease if shadows separate from contact points. |
+
+Use `show.rays=0` and `show.gbuffer=0` for the shadow controls. The visibility mask overrides
+`ray.shadows` and `show.tiles` and bypasses tone mapping and exposure. For a comparison with
+the original tiled lighting demo, use `ray.shadows=0 show.ground=0` at launch.
+
+For a custom renderer, call `lighting.MakeShadows(fullscreenVS, shadowFS)` with the compiled
+`inspect.vert` and `sun_shadows.frag` on a ray-capable device. After geometry, call
+`lighting.DrawWithShadows(buffer, lights, scene, false)` with your built `RayScene`. Use
+`true` for the visibility mask. Set `lighting.shadowBias` and `lighting.shadowDistance`
+(default 1,000 world units) to suit the scene. Opaque hits block only the directional light.
+Ambient, emission and point lights retain their original contributions. Keep using
+`lighting.Draw(buffer, lights)` when shadows are off or unavailable.
 
 ### Static meshes in a deferred scene
 

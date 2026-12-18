@@ -4,6 +4,10 @@ import "core/time.vc";
 
 i32 gBufferView;
 i32 gRayView;
+bool gRayShadows = true;
+bool gShowShadows;
+bool gGround = true;
+f32 gShadowBias = 0.003;
 f32 gSun = 3.0;
 f32 gExposure = 1.0;
 bool gPoints = true;
@@ -46,6 +50,10 @@ i32 main(array<string> &args)
     gGpu.requestRays = true;
     p := gGpu.requestRays; CmdLineAdd("ray.enable", "request Vulkan ray queries at startup", p);
     p := gRayView; CmdLineAdd("show.rays", "0 raster, 1 ray instance IDs, 2 ray hit distance", p);
+    p := gRayShadows; CmdLineAdd("ray.shadows", "trace directional light shadows", p);
+    p := gShowShadows; CmdLineAdd("show.shadows", "show direct sun visibility in the lit view", p);
+    p := gGround; CmdLineAdd("show.ground", "draw the shadow receiver", p);
+    p := gShadowBias; CmdLineAdd("shadow.bias", "world-space normal offset for sun rays", p);
     AddTileCommands();
     gConsoleOverlay.AddFpsCommand();
     CmdLineParse(args);
@@ -62,6 +70,9 @@ i32 main(array<string> &args)
     while (ok && !gWindow.PollEvents())
     {
         demo.rays.Select(gRayView);
+        if (demo.rays.mode == 0 && gBufferView == 0) { demo.SetShadows(gRayShadows, gShowShadows); };
+        demo.ground = gGround;
+        demo.lighting.shadowBias = clamp_f32(gShadowBias, 0.0, 0.1);
         if (!gFrames.Begin()) { sleep_ms(10); continue; };
         demo.exposure = gExposure;
         demo.lights.sunDirection = { -0.55, 0.8, -0.65, 0.0 };

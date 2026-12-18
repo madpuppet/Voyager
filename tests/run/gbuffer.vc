@@ -118,6 +118,45 @@ void compareLights(DeferredDemo &demo)
     };
 };
 
+void testShadows(DeferredDemo &demo)
+{
+    // At 400x300 the ray through (0.38, 0.90) hits the floor between two
+    // spheres. The bottom left sphere blocks its path to the sun.
+    demo.ground = true;
+    demo.lights.sunDirection = { -0.55, 0.8, -0.65, 0.0 };
+    demo.lights.sunRadiance = { 3.0, 3.0, 3.0, 0.0 };
+    demo.SetShadows(true, true);
+    Screenshot shot;
+    if (gGpu.rayQueries)
+    {
+        check("shadow pipeline", demo.castShadows && demo.shadowMask);
+        demo.exposure = 0.0;
+        if (captureLights(demo, shot))
+        {
+            check("occluded floor", is(shot, 0.38, 0.90, 0, 0, 0));
+            check("visible floor", is(shot, 0.10, 0.90, 255, 255, 255));
+            check("no self shadow", is(shot, 0.5, 0.5, 255, 255, 255));
+            check("mask background", is(shot, 0.02, 0.02, 0, 0, 0));
+        }
+        else { check("shadow capture", false); };
+        demo.exposure = 1.0;
+        demo.SetShadows(true, false);
+        check("direct sun blocked", captureLights(demo, shot) && is(shot, 0.38, 0.90, 0, 0, 0));
+        demo.lights.ambient = { 0.25, 0.25, 0.25, 0.0 };
+        check("ambient survives", captureLights(demo, shot) && is(shot, 0.38, 0.90, 90, 90, 90));
+        demo.lights.ambient = { 0.0, 0.0, 0.0, 0.0 };
+        demo.lights.AddPoint({ -0.72, -1.4, 5.19, 2.0 }, { 4.0, 0.0, 0.0, 0.0 });
+        check("point survives", captureLights(demo, shot) && is(shot, 0.38, 0.90, 152, 0, 0));
+        compareLights(demo);
+        demo.lights.ClearPoints();
+    }
+    else { check("no shadow support", !demo.castShadows && !demo.shadowMask); };
+    demo.SetShadows(false, false);
+    check("sun restored", captureLights(demo, shot) && is(shot, 0.38, 0.90, 131, 131, 131));
+    demo.ground = false;
+    demo.lights.sunRadiance = { 0.0, 0.0, 0.0, 0.0 };
+};
+
 void testTiles(DeferredDemo &demo)
 {
     DeferredLights &lights := demo.lights;
@@ -180,6 +219,7 @@ void test()
         }
         else { check("raster fallback", demo.rays.mode == 0 && !demo.rays.ready); };
         demo.rays.Select(0);
+        testShadows(demo);
         inspect(demo, 1, 63, 170, 231);
         inspect(demo, 2, 188, 188, 0);
         inspect(demo, 3, 170, 170, 170);

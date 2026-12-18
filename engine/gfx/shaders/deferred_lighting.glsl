@@ -43,6 +43,22 @@ vec3 pointLight(int i, Surface s, vec3 world, vec3 V)
     return directLight(s, V, unitDirection(delta), incident);
 }
 
+#ifdef SUN_SHADOWS
+layout(set=3, binding=0) uniform accelerationStructureEXT shadowScene;
+
+float sunVisibility(vec3 world, vec3 normal, vec3 L)
+{
+    if (dot(normal, L) <= 0.0) return 0.0;
+    vec3 origin = world + normal * Lights.sunDirection.w;
+    rayQueryEXT ray;
+    rayQueryInitializeEXT(ray, shadowScene,
+        gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT,
+        0xff, origin, 0.0, L, Lights.sunRadiance.w);
+    while (rayQueryProceedEXT(ray)) {}
+    return rayQueryGetIntersectionTypeEXT(ray, true) == gl_RayQueryCommittedIntersectionNoneEXT ? 1.0 : 0.0;
+}
+#endif
+
 vec3 deferredLighting()
 {
     ivec4 ids = Lights.textures;
@@ -53,7 +69,18 @@ vec3 deferredLighting()
     Surface s = decodeSurface(surfacePixel(ids.x), surfacePixel(ids.y), surfacePixel(ids.z).rgb);
     vec3 V = unitDirection(Lights.eye.xyz - world);
     vec3 sum = s.emissive + Lights.ambient.rgb * s.albedo * (1.0 - s.metallic) * s.ao;
-    sum += directLight(s, V, unitDirection(Lights.sunDirection.xyz), Lights.sunRadiance.rgb);
+    vec3 L = unitDirection(Lights.sunDirection.xyz);
+    vec3 sun = Lights.sunRadiance.rgb;
+#ifdef SUN_SHADOWS
+    bool mask = (Lights.counts.w & 4) != 0;
+    if (mask || any(greaterThan(sun, vec3(0))))
+    {
+        float visible = sunVisibility(world, s.normal, L);
+        if (mask) return vec3(visible);
+        sun *= visible;
+    }
+#endif
+    sum += directLight(s, V, L, sun);
     bool heat = (Lights.counts.w & 2) != 0;
     int candidates = 0;
     if ((Lights.counts.w & 1) == 0)

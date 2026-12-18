@@ -13,6 +13,30 @@ struct DeferredDemo
     Pipeline geometry;
     Pipeline inspection;
     RayDemo rays;
+    bool ground;
+    bool shadowTried;
+    bool shadowReady;
+    bool castShadows;
+    bool shadowMask;
+
+    // Call between frames. The ray views and shadow pass share a static TLAS.
+    void SetShadows(bool enabled, bool mask)
+    {
+        castShadows = false;
+        shadowMask = false;
+        if ((!enabled && !mask) || !rays.EnsureScene()) { return; };
+        if (!shadowTried)
+        {
+            shadowTried = true;
+            array<u8> vs;
+            array<u8> fs;
+            shadowReady = LoadShader("inspect.vert", vs) && LoadShader("sun_shadows.frag", fs) &&
+                          lighting.MakeShadows(vs, fs);
+            if (!shadowReady) { gConsole.Print("Shadow pipeline unavailable. Using unshadowed lighting."); };
+        };
+        castShadows = shadowReady;
+        shadowMask = shadowReady && mask;
+    };
 
     bool Make()
     {
@@ -32,6 +56,10 @@ struct DeferredDemo
 
     void Destroy()
     {
+        shadowTried = false;
+        shadowReady = false;
+        castShadows = false;
+        shadowMask = false;
         rays.Destroy();
         lighting.Destroy();
         inspection.Destroy();
@@ -53,9 +81,17 @@ struct DeferredDemo
             pointer view := camera;
             gBindings.SetUniforms(UniformSlot.View, view);
             gFrames.BindPipeline(geometry);
-            gFrames.Draw(0, 9 * 64 * 32 * 6);
+            i32 vertices = 9 * 64 * 32 * 6;
+            if (ground) { vertices += 6; };
+            gFrames.Draw(0, vertices);
             gFrames.EndPass();
-            if (mode == 0 && !lighting.Draw(buffer, lights)) { return false; };
+            if (mode == 0)
+            {
+                RayScene &scene;
+                if (castShadows) { scene := rays.scene; };
+                if (!lighting.DrawWithShadows(buffer, lights, scene, shadowMask)) { return false; };
+                if (shadowMask) { mode = 9; };
+            };
         };
         Inspection inspect;
         inspect.inverseVP = lights.inverseVP;

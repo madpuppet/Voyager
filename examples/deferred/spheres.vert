@@ -10,6 +10,15 @@ void main()
                                      ivec2(1,1), ivec2(0,1), ivec2(0,0));
     int cell = gl_VertexIndex / 6;
     sphere = cell / (64 * 32);
+    // Optional receiver after the nine spheres. The sun is above it, so
+    // the plane cannot occlude the scene and needs no entry in the TLAS.
+    if (sphere == 9)
+    {
+        vec2 p = vec2(corners[gl_VertexIndex % 6]);
+        normal = vec3(0,1,0);
+        gl_Position = View.proj * vec4(mix(-24.0,24.0,p.x), -2.4, mix(1.0,10.0,p.y), 1);
+        return;
+    }
     ivec2 grid = ivec2(cell % 64, (cell / 64) % 32) + corners[gl_VertexIndex % 6];
     vec2 angle = (vec2(grid) - vec2(32,16)) * (3.14159265 / 32.0);
     normal = vec3(sin(angle.x) * cos(angle.y), sin(angle.y), -cos(angle.x) * cos(angle.y));

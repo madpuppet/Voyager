@@ -18,6 +18,11 @@ void main()
     ivec4 ids = Inspect.textures;
     int mode = Inspect.options.x;
     vec2 uv = gl_FragCoord.xy / vec2(Inspect.options.yz);
+    if (mode == 9)
+    {
+        colour = vec4(readPixel(Inspect.options.w).rgb, 1);
+        return;
+    }
     float depth = readPixel(ids.w).r;
     if (depth >= 1.0)
     {

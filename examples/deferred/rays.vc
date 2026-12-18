@@ -42,11 +42,13 @@ struct RayDemo
     RayStructure sphere;
     RayScene scene;
     Pipeline pipeline;
+    bool sceneTried;
+    bool sceneReady;
     bool tried;
     bool ready;
     i32 mode;
 
-    bool Make()
+    bool BuildScene()
     {
         if (!gGpu.rayQueries) { return false; };
         array<vec3> vertices;
@@ -64,7 +66,22 @@ struct RayDemo
             vec3 center = { cast<f32>(i % 3 - 1) * 1.67, cast<f32>(1 - i / 3) * 1.67, 5.0 };
             instances.append(MakeRayInstance(sphere, mat_translate(center), cast<u32>(i)));
         };
-        if (!scene.Make(instances)) { return false; };
+        return scene.Make(instances);
+    };
+
+    bool EnsureScene()
+    {
+        if (!sceneTried)
+        {
+            sceneTried = true;
+            sceneReady = BuildScene();
+            if (!sceneReady) { gConsole.Print("Ray queries unavailable or scene setup failed. Keeping raster rendering."); };
+        };
+        return sceneReady;
+    };
+
+    bool Make()
+    {
         array<u8> vs;
         array<u8> fs;
         PipelineSettings display;
@@ -76,12 +93,12 @@ struct RayDemo
     void Select(i32 requested)
     {
         mode = 0;
-        if (requested < 1 || requested > 2) { return; };
+        if (requested < 1 || requested > 2 || !EnsureScene()) { return; };
         if (!tried)
         {
             tried = true;
             ready = Make();
-            if (!ready) { gConsole.Print("Ray queries unavailable or setup failed. Keeping raster rendering."); };
+            if (!ready) { gConsole.Print("Could not load the ray intersection view."); };
         };
         if (ready) { mode = requested; };
     };
@@ -91,6 +108,8 @@ struct RayDemo
         if (ready) { pipeline.Destroy(); };
         scene.Destroy();
         sphere.Destroy();
+        sceneTried = false;
+        sceneReady = false;
         ready = false;
         tried = false;
         mode = 0;
