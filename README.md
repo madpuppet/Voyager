@@ -412,6 +412,37 @@ reservoir normalization weight share an RGBA32F target to avoid compounding FP16
 Both frames together cost 48 bytes per pixel (about 95 MiB at 1080p). Call
 `lighting.reservoir.Release()` to free them early.
 
+### Adaptive point denoising
+
+Rebuild the engine and deferred shaders together, including `adaptive.frag`. For the 512-light
+motion test on a fast display, run
+
+```powershell
+vizcomp examples\Voyager.vzp run_deferred -- vsync=0 fps.limit=60 show.gpu=1 light.sun=0 light.count=512 light.animate=1 camera.pan=1 ray.points=2 ray.temporal=1 ray.history=1 ray.filter=1 ray.filter.history=32 ray.adaptive=1
+```
+
+* `ray.adaptive=1` adds a second pass to temporal point lighting when filtering is on and
+  the filter cap exceeds one. The lighting timer includes both passes. The first pass still
+  traces at most one point shadow ray per contributing pixel. Sun rays are separate.
+* `show.reservoir=3` shows the actual per-pixel radiance count divided by 64. F32 in the
+  overlay is the maximum. Fresh pixels start at one. Moving glossy surfaces use shorter
+  histories than rough surfaces. The filter uses measured frame time, motion in pixels per
+  second and changes in local brightness. Compare with `ray.adaptive=0` and
+  `ray.filter.history=8` for the fixed H1 F8 baseline. Switching modes resets history.
+* `ray.compare=1` freezes light animation for paired HDR measurements. Set `camera.pan=0`
+  for a stationary comparison. Check moving highlights again with `ray.compare=0`.
+
+After the reservoir validation step, the filter checks depth and normals at four previous
+pixels before interpolating their radiance. It uses a 3×3 neighbourhood of current point
+samples to limit stale highlights and smooth short histories. Depth, normal, roughness,
+metallic and albedo differences restrict blending across edges. Reservoir IDs and weights,
+sun, ambient and emission stay separate. These filters can change local brightness.
+
+For a custom renderer, call `lighting.reservoir.MakeAdaptive` with the fullscreen vertex
+and adaptive fragment shaders after `Make`, then set `lighting.reservoir.adaptive`.
+The three scratch targets add 28 bytes per pixel (about 55 MiB at 1080p) on first use.
+They stay allocated for toggling until resize, `Release()` or shutdown.
+
 ### Measuring point lighting
 
 Run `vizcomp examples\Voyager.vzp run_deferred -- vsync=0 light.sun=0 light.count=512 ray.samples=1 ray.compare=1`.
@@ -595,6 +626,18 @@ gRenderThread.Stop();
 * `DrawLists` is a pair of `DrawList`s: one is filled on any thread while the other is drawn.
 * An asset that's released isn't freed until the frames that could still use it have been drawn.
 * What's on the screen is a frame behind what it would be without the thread, as it was in Vahl.
+
+### Frame rate limit
+
+All applications using `gFrames` can set `fps.limit=60` at launch or in the console.
+Enter `fps.limit` to read the cap, `fps.limit=30` or `fps.limit=120` to change it and
+`fps.limit=0` to remove it (default). Negative values also disable the limiter.
+Applications that parse launch arguments should call `CmdLineParse` before `gFrames.Start()`.
+
+The limiter waits before acquiring the next frame, outside GPU timers. Vsync, GPU load
+and scheduling can further reduce the achieved rate. Use `vsync=0` where available to
+test the cap independently of display refresh. The deferred demo shows the requested cap
+on the GPU line and the measured frame rate above it.
 
 ### Coming from Vahl's console and profiler
 

@@ -59,7 +59,7 @@ vec3 temporalPoints(Surface s, vec3 world, vec3 V, float depth)
     // Visibility is always current. Filter only the point term.
     float visible = pointVisibility(pick.light, world, s.normal);
     vec3 estimate = clamp(pick.rgb * (visible * W), vec3(0), vec3(64000));
-    if (filterCount > 1)
+    if (filterCount > 1 && (Lights.counts.w & 8) == 0)
         estimate = history.rgb + (estimate - history.rgb) / float(filterCount);
     historyOut = vec4(estimate, W);
     if (Lights.reuse.w == 1.0) return vec3(float(count) / Lights.reuse.z);

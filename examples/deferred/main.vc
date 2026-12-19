@@ -11,6 +11,7 @@ bool gFreezeRays;
 bool gCompare;
 bool gTemporalPoints;
 bool gPointFilter = true;
+bool gAdaptive;
 bool gResetPoints;
 i32 gHistoryLimit = 8;
 i32 gFilterLimit = 16;
@@ -68,6 +69,7 @@ i32 main(array<string> &args)
     p := gRaySamples; CmdLineAdd("ray.samples", "stochastic point shadow rays per pixel, 1 to 8", p);
     p := gFreezeRays; CmdLineAdd("ray.freeze", "freeze the stochastic sample pattern", p);
     p := gTemporalPoints; CmdLineAdd("ray.temporal", "reuse one point sample per pixel in mode 2", p);
+    p := gAdaptive; CmdLineAdd("ray.adaptive", "motion-aware point denoising in temporal mode", p);
     p := gPointFilter; CmdLineAdd("ray.filter", "accumulate valid temporal point lighting", p);
     p := gFilterLimit; CmdLineAdd("ray.filter.history", "point radiance filter count, 1 to 64", p);
     p := gHistoryLimit; CmdLineAdd("ray.history", "maximum reservoir count, 1 to 64", p);
@@ -101,6 +103,7 @@ i32 main(array<string> &args)
         demo.lighting.raySamples = gRaySamples;
         ReservoirHistory &history := demo.lighting.reservoir;
         history.enabled = gTemporalPoints;
+        history.adaptive = gAdaptive;
         history.filter = gPointFilter;
         history.filterLimit = clamp_i32(gFilterLimit, 1, 64);
         history.limit = clamp_i32(gHistoryLimit, 1, 64);
@@ -143,6 +146,7 @@ i32 main(array<string> &args)
             {
                 label += string.format(" x1 H{}", history.limit);
                 if (history.filter) { label += string.format(" F{}", history.filterLimit); };
+                if (history.UseAdaptive()) { label += " adaptive"; };
                 if (history.debugView > 0) { label += " debug"; };
             }
             elif (mode == 2) { label += string.format(" x{}", clamp_i32(gRaySamples, 1, 8)); };
@@ -150,6 +154,8 @@ i32 main(array<string> &args)
             if (demo.shadowMask) { label += " mask"; }
             elif (gShowTiles) { label += " heat"; }
             elif (gRayShadows && demo.castShadows && sun > 0.0) { label += " sun"; };
+            i32 cap = gFramePacing.limit.load();
+            if (cap > 0) { label += string.format(" cap{}", cap); };
             demo.stats.Begin(label);
         }
         else { demo.stats.Begin(""); };

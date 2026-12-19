@@ -21,6 +21,7 @@ struct DeferredDemo
     bool castShadows;
     bool shadowMask;
     bool reservoirTried;
+    bool adaptiveTried;
     f32 cameraX;
     mat4x4 previousVP;
 
@@ -51,6 +52,18 @@ struct DeferredDemo
                 gConsole.Print("Temporal pipeline unavailable. Using regular point shadows.");
             };
         };
+        if (lighting.reservoir.enabled && lighting.reservoir.adaptive && !adaptiveTried &&
+            lighting.reservoir.pipeline.handle != cast<VkPipeline>(0))
+        {
+            adaptiveTried = true;
+            array<u8> vs;
+            array<u8> fs;
+            if (!LoadShader("inspect.vert", vs) || !LoadShader("adaptive.frag", fs) ||
+                !lighting.reservoir.MakeAdaptive(vs, fs))
+            {
+                gConsole.Print("Adaptive filter unavailable. Using fixed point history.");
+            };
+        };
         castShadows = shadowReady;
         shadowMask = shadowReady && mask;
     };
@@ -74,6 +87,7 @@ struct DeferredDemo
 
     void Destroy()
     {
+        adaptiveTried = false;
         reservoirTried = false;
         shadowTried = false;
         shadowReady = false;

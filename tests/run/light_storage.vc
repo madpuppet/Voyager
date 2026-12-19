@@ -6,6 +6,24 @@ void check(string &name, bool ok) { if (!ok) { print("FAILED: {}\n", name); fail
 
 void test()
 {
+    gCmdLineArgs.append({ "fps.limit", "60", false });
+    gConsole.Start();
+    gFramePacing.Start();
+    check("startup limit", gCmdLineArgs[0].used && gFramePacing.limit.load() == 60);
+    gConsole.Run("fps.limit=120");
+    check("runtime limit", gFramePacing.limit.load() == 120);
+    gConsole.Run("fps.limit=0");
+    check("uncap", gFramePacing.limit.load() == 0);
+    gConsole.Stop();
+    gCmdLineArgs.free();
+    FramePacing clock;
+    check("uncapped", clock.Schedule(100, 120000, 0) == 0);
+    check("first frame", clock.Schedule(100, 120000, 60) == 0);
+    check("60 fps", clock.Schedule(500, 120000, 60) == 1600);
+    check("oversleep", clock.Schedule(2140, 120000, 60) == 1960);
+    check("stall", clock.Schedule(20000, 120000, 60) == 0);
+    check("change rate", clock.Schedule(20100, 120000, 120) == 0 && clock.Schedule(20200, 120000, 120) == 900);
+    check("disable", clock.Schedule(20300, 120000, 0) == 0);
     check("std430 stride", DeferredPoint.reflect.size == 32);
     check("std140 header", LightUniforms.reflect.size == 208);
     ReservoirHistory history;

@@ -12,7 +12,7 @@ struct LightUniforms
     vec4 sunRadiance;
     vec4 ambient;
     texidx4 textures;
-    ivec4 counts;                   // point count, width, height, flags (1 tiled, 2 heatmap, 4 sun mask)
+    ivec4 counts;                   // point count, width, height, flags (1 tiled, 2 heatmap, 4 sun mask, 8 adaptive)
     ivec4 rays;                     // point mode, sample budget, frame seed, sun enabled
     ivec4 history;
     vec4 reuse;
@@ -149,6 +149,7 @@ struct DeferredLighting
         {
             if (!reservoir.Resize(width, height)) { return false; };
             ReservoirFrame &old := reservoir.frames[1 - reservoir.next];
+            if (reservoir.UseAdaptive()) { header.counts.w += 8; };
             header.rays.y = 1;
             header.history = { old.state.index, old.radiance.index, buffer.motion.index, 0 };
             if (reservoir.CanReuse(gGpu.frame.load(), scene.top.handle, count)) { header.history.w = reservoir.FilterCountLimit(); };
@@ -193,6 +194,22 @@ struct DeferredLighting
         };
         gFrames.Draw(0, 3);
         gFrames.EndPass();
+        // Keep the resolve inside the lighting timer and before paired HDR readback.
+        if (temporal && reservoir.UseAdaptive())
+        {
+            header.rays = { reservoir.base.index, reservoir.raw.state.index, reservoir.raw.radiance.index,
+                            cast<i32>(clamp_f32(gFramePacing.seconds, 0.000001, 1.0) * 1000000.0) };
+            gBindings.SetUniforms(UniformSlot.Material, p);
+            if (!reservoir.frames[reservoir.next].Begin(hdr))
+            {
+                if (measure) { gGpuTimers.End(); };
+                reservoir.Reset();
+                return false;
+            };
+            gFrames.BindPipeline(reservoir.resolve);
+            gFrames.Draw(0, 3);
+            gFrames.EndPass();
+        };
         if (temporal) { reservoir.Commit(gGpu.frame.load(), scene.top.handle, count); };
         if (measure) { gGpuTimers.End(); };
         return true;

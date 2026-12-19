@@ -186,6 +186,8 @@ vec3 deferredLighting()
     }
 #ifdef TEMPORAL_RESERVOIR
     vec3 pointsRGB = temporalPoints(s, world, V, depth);
+    // In two-pass mode the first attachment carries only current non-point light.
+    if ((Lights.counts.w & 8) != 0) return clamp(sum, vec3(0), vec3(64000));
     if (Lights.reuse.w > 0.0) return pointsRGB;
     sum += pointsRGB;
 #elif defined(RAY_SHADOWS)

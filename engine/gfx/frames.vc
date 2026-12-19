@@ -12,6 +12,7 @@
 //         gFrames.End();
 //     };
 import "gpu.vc";
+import "frame_pacing.vc";
 import "texture.vc";
 import "bindings.vc";
 import "pipeline.vc";
@@ -114,6 +115,7 @@ struct Frames
         stale = true;
         if (!ChooseFormat() || !gBindings.Start() || !gGpuTimers.Start()) { return false; };
         gConsole.Start();
+        gFramePacing.Start();
         return true;
     };
 
@@ -146,6 +148,7 @@ struct Frames
     {
         FrameData &f := frames[index];
         if (gWindow.PixelWidth() == 0 || gWindow.PixelHeight() == 0) { return false; };
+        gFramePacing.Wait();
         if (!VkOk(vkWaitForFences(gGpu.device, 1, f.done, VK_TRUE, 10000000000), "vkWaitForFences")) { return false; };
 
         gGpu.RunLater(false);
@@ -163,6 +166,7 @@ struct Frames
             break;
         };
         if (!acquired) { return false; };
+        gFramePacing.Acquired();
 
         vkResetFences(gGpu.device, 1, f.done);                                  // only now that End will signal it again
         vkResetCommandPool(gGpu.device, f.pool, cast<VkCommandPoolResetFlags>(0));

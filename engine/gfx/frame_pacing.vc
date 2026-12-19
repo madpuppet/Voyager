@@ -1,0 +1,75 @@
+// The window thread publishes the cap. Only the render thread owns the clock.
+import "debug/console.vc";
+
+struct FramePacing
+{
+    atomic<i32> limit;
+    i32 active;
+    i64 deadline;
+    i64 last;
+    f32 seconds = 0.016666667;
+
+    void Set(i32 rate) { limit.store(max_i32(rate, 0)); };
+
+    void Start()
+    {
+        active = 0;
+        deadline = 0;
+        last = 0;
+        seconds = 0.016666667;
+        Set(0);
+        iterate<i, arg&> gCmdLineArgs
+        {
+            if (arg.name.equals_ignore_case("fps.limit"))
+            {
+                arg.used = true;
+                Set(arg.value.to_i32());
+            };
+        };
+        if (gConsole.started)
+        {
+            gConsole.AddCommand("fps.limit", "maximum frames per second, 0 uncapped", [] (string &param)
+            {
+                if (param.size() > 0) { gFramePacing.Set(param.to_i32()); };
+                gConsole.Print(string.format("fps.limit={}", gFramePacing.limit.load()));
+            });
+        };
+    };
+
+    // Keep the scheduled cadence across small sleep overruns. After a missed
+    // interval, start a new schedule instead of sending catch-up frames.
+    i64 Schedule(i64 now, i64 frequency, i32 rate)
+    {
+        if (rate <= 0) { active = 0; deadline = 0; return 0; };
+        i64 period = frequency / cast<i64>(rate);
+        if (period < 1) { period = 1; };
+        if (active != rate || now >= deadline + period)
+        {
+            active = rate;
+            deadline = now;
+        };
+        i64 wait = deadline - now;
+        deadline += period;
+        if (wait < 0) { return 0; };
+        return wait;
+    };
+
+    void Wait()
+    {
+        i64 frequency = timer_ticks_per_second();
+        i64 wait = Schedule(timer_now(), frequency, limit.load());
+        if (wait > 0)
+        {
+            SDL_DelayPrecise(cast<u64>(cast<f64>(wait) * 1000000000.0 / cast<f64>(frequency)));
+        };
+    };
+
+    void Acquired()
+    {
+        i64 now = timer_now();
+        if (last != 0) { seconds = cast<f32>(cast<f64>(now - last) / cast<f64>(timer_ticks_per_second())); };
+        last = now;
+    };
+};
+
+FramePacing gFramePacing;

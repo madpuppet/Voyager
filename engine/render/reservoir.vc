@@ -7,12 +7,34 @@ struct ReservoirFrame
     GpuTexture state;
     GpuTexture radiance;
 
+    bool Make(i32 w, i32 h)
+    {
+        return state.MakeTarget("point reservoir", w, h, PixelFormat.R16G16B16A16_SFLOAT) &&
+               radiance.MakeTarget("point history", w, h, PixelFormat.R32G32B32A32_SFLOAT);
+    };
+
+    bool Begin(GpuTexture &hdr)
+    {
+        array<ColorTarget> targets;
+        targets.set_size(3);
+        targets[0].texture := hdr;
+        targets[1].texture := state;
+        targets[2].texture := radiance;
+        GpuTexture &none;
+        PassSettings settings;
+        return gFrames.BeginMrtPass(targets, none, settings);
+    };
     void Destroy() { state.Destroy(); radiance.Destroy(); };
 };
 
 struct ReservoirHistory
 {
     Pipeline pipeline;
+    Pipeline resolve;
+    bool adaptive;
+    bool wasAdaptive;
+    GpuTexture base;
+    ReservoirFrame raw;
     array<ReservoirFrame, 2> frames;
     bool enabled;
     bool filter = true;
@@ -51,33 +73,46 @@ struct ReservoirHistory
     void Release()
     {
         Reset();
+        base.Destroy();
+        raw.Destroy();
         iterate<i, slot&> frames { slot.Destroy(); };
     };
 
     void Destroy()
     {
         Release();
+        if (resolve.handle != cast<VkPipeline>(0)) { resolve.Destroy(); };
         if (pipeline.handle != cast<VkPipeline>(0)) { pipeline.Destroy(); };
     };
 
-    bool Make(array<u8> &vs, array<u8> &fs)
+    bool Make(array<u8> &vs, array<u8> &fs) { return MakePass(pipeline, vs, fs, "temporal point shadows"); };
+    bool MakeAdaptive(array<u8> &vs, array<u8> &fs) { return MakePass(resolve, vs, fs, "adaptive point filter"); };
+
+    bool MakePass(Pipeline &pass, array<u8> &vs, array<u8> &fs, string &name)
     {
         if (!gGpu.rayQueries) { return false; };
         PipelineSettings settings;
         VkFormat half4 = PixelFormatFind(PixelFormat.R16G16B16A16_SFLOAT).format;
         settings.colors = { PixelFormatFind(PixelFormat.B10G11R11_UFLOAT).format, half4,
                             PixelFormatFind(PixelFormat.R32G32B32A32_SFLOAT).format };
-        return pipeline.Make("temporal point shadows", vs, fs, settings);
+        return pass.Make(name, vs, fs, settings);
     };
 
     bool Resize(i32 w, i32 h)
     {
-        if (frames[0].state.width == w && frames[0].state.height == h) { return true; };
-        Release();
-        iterate<i, slot&> frames
+        if (frames[0].state.width != w || frames[0].state.height != h)
         {
-            if (!slot.state.MakeTarget("point reservoir", w, h, PixelFormat.R16G16B16A16_SFLOAT) ||
-                !slot.radiance.MakeTarget("point history", w, h, PixelFormat.R32G32B32A32_SFLOAT))
+            Release();
+            iterate<i, slot&> frames
+            {
+                if (!slot.Make(w, h)) { Release(); return false; };
+            };
+        };
+        bool use = UseAdaptive();
+        if (wasAdaptive != use) { Reset(); wasAdaptive = use; };
+        if (use && base.width == 0)
+        {
+            if (!base.MakeTarget("non-point light", w, h, PixelFormat.B10G11R11_UFLOAT) || !raw.Make(w, h))
             {
                 Release();
                 return false;
@@ -86,15 +121,14 @@ struct ReservoirHistory
         return true;
     };
 
+    bool UseAdaptive()
+    {
+        return adaptive && filter && filterLimit > 1 && resolve.handle != cast<VkPipeline>(0);
+    };
+
     bool Begin(GpuTexture &hdr)
     {
-        array<ColorTarget> targets;
-        targets.set_size(3);
-        targets[0].texture := hdr;
-        targets[1].texture := frames[next].state;
-        targets[2].texture := frames[next].radiance;
-        GpuTexture &none;
-        PassSettings settings;
-        return gFrames.BeginMrtPass(targets, none, settings);
+        if (UseAdaptive()) { return raw.Begin(base); };
+        return frames[next].Begin(hdr);
     };
 };
