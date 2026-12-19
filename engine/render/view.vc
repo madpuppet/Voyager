@@ -21,3 +21,26 @@ struct View
         return u;
     };
 };
+
+// CPU matrices multiply row vectors. Pull Vulkan's six clip inequalities back
+// into mesh space so rotations, reflections and non-uniform scales stay conservative.
+bool OutsideClipPlane(vec4 plane, vec3 centre, vec3 radius)
+{
+    f32 distance = plane.x * centre.x + plane.y * centre.y + plane.z * centre.z + plane.w;
+    f32 reach = abs_f32(plane.x) * radius.x + abs_f32(plane.y) * radius.y + abs_f32(plane.z) * radius.z;
+    return distance + reach < -0.0001;
+};
+
+bool MeshInFrustum(volume &bounds, mat4x4 &model, mat4x4 &viewProjection)
+{
+    mat4x4 m = model * viewProjection;
+    vec3 r = bounds.size * 0.5;
+    vec3 c = bounds.min + r;
+    vec4 z = { m[0].z, m[1].z, m[2].z, m[3].z };
+    vec4 w = { m[0].w, m[1].w, m[2].w, m[3].w };
+    if (OutsideClipPlane(z, c, r) || OutsideClipPlane(w - z, c, r)) { return false; };
+    vec4 x = { m[0].x, m[1].x, m[2].x, m[3].x };
+    if (OutsideClipPlane(w + x, c, r) || OutsideClipPlane(w - x, c, r)) { return false; };
+    vec4 y = { m[0].y, m[1].y, m[2].y, m[3].y };
+    return !OutsideClipPlane(w + y, c, r) && !OutsideClipPlane(w - y, c, r);
+};

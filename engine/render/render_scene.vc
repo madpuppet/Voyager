@@ -64,6 +64,7 @@ struct SceneTask { i32 handle; i32 pass; bool compute; bool enabled; thread_func
 
 struct RenderScenes
 {
+    UBO_View drawView;                 // exact matrices for the current pass, during its tasks
     array<SceneTexture> textures;
     array<ScenePass> passes;
     array<Scene> scenes;
@@ -177,6 +178,7 @@ struct RenderScenes
         View &view := pixels;
         if (pass.view.valid) { view := pass.seen; };
         UBO_View seen = view.Uniforms(w / h);
+        drawView = seen;
         pointer p := seen;
         gProfiler.BeginGpu(pass.name);
         gBindings.SetUniforms(UniformSlot.View, p);

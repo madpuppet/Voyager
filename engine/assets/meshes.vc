@@ -33,6 +33,33 @@ struct StaticMesh : Asset
     // Draws it once for each of these, with another material, or with its own if that's nullptr.
     bool DrawInstances(i32 pass, array<UBO_Model> &models, Material &other) { array<MeshPart> all; return DrawParts(pass, models, all, other); };
 
+    // Whole meshes only. Returns the actual number of draws, including the single-model fallback.
+    i32 DrawBatched(i32 pass, array<UBO_Model> &models, bool instancing)
+    {
+        if (models.size() == 0 || !info.IsLoaded() || !material.valid) { return 0; };
+        MaterialPass &selected := material.FindPass(pass);
+        if (!selected.valid) { return 0; };
+        if (!instancing || !selected.shader.data.instanced || selected.pipeline.settings.blend != BlendMode.Opaque)
+        {
+            if (DrawInstances(pass, models, nullptr)) { return models.size(); };
+            return 0;
+        };
+        if (!material.Bind(pass)) { return 0; };
+        gFrames.BindGeometry(geometry);
+        i32 draws = 0;
+        i32 first = 0;
+        while (first < models.size())
+        {
+            i32 count = min_i32(kModelsPerDraw, models.size() - first);
+            rawptr start := models[first];
+            gBindings.UploadUniforms(UniformSlot.Model, start, count * UBO_Model.reflect.size);
+            gFrames.DrawIndexedInstanced(0, geometry.indexCount, count);
+            first += count;
+            draws += 1;
+        };
+        return draws;
+    };
+
     // The same, but only a part of it for each. Those that `parts` hasn't enough for are drawn whole.
     bool DrawParts(i32 pass, array<UBO_Model> &models, array<MeshPart> &parts, Material &other)
     {

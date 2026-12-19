@@ -1,0 +1,41 @@
+// CPU checks for the Vulkan clip convention and instanced shader contract.
+import "render/render_scene.vc";
+
+i32 failures;
+void check(string &name, bool ok) { if (!ok) { print("FAILED: {}\n", name); failures += 1; }; };
+
+bool visible(volume &box, mat4x4 model, mat4x4 &vp) { return MeshInFrustum(box, model, vp); };
+
+void test()
+{
+    volume box = { { -0.5, -0.5, -0.5 }, { 1.0, 1.0, 1.0 } };
+    mat4x4 vp = mat_perspective(1.5707963, 1.0, 1.0, 10.0);
+    check("inside", visible(box, mat_translate({0,0,3}), vp));
+    check("near", !visible(box, mat_translate({0,0,0}), vp));
+    check("behind", !visible(box, mat_translate({0,0,-4}), vp));
+    check("far", !visible(box, mat_translate({0,0,11}), vp));
+    check("left", !visible(box, mat_translate({-5,0,3}), vp));
+    check("right", !visible(box, mat_translate({5,0,3}), vp));
+    check("top", !visible(box, mat_translate({0,5,3}), vp));
+    check("bottom", !visible(box, mat_translate({0,-5,3}), vp));
+    check("near contact", visible(box, mat_translate({0,0,0.5}), vp));
+    check("far contact", visible(box, mat_translate({0,0,10.5}), vp));
+    mat4x4 stretched = mat_scale({-6,1,1}) * mat_rotate({0,0,1}, 1.5707963);
+    check("rotated overlap", visible(box, stretched * mat_translate({0,5,3}), vp));
+    check("rotated outside", !visible(box, stretched * mat_translate({5,0,3}), vp));
+    check("stride", UBO_Model.reflect.size == 80 && kModelsPerDraw * UBO_Model.reflect.size <= 16384);
+    ShaderParser parser;
+    string code = "INSTANCED_MODEL\nVERTEX_SHADER_CODE\nvoid main() {}\nFRAGMENT_SHADER_CODE\nvoid main() {}\n";
+    check("opt in", parser.Parse(code) && parser.instanced);
+    check("vertex", ShaderHeader(false, true, true).find("gl_InstanceIndex") >= 0);
+    check("fragment", ShaderHeader(false, true, false).find("gl_InstanceIndex") < 0);
+    check("legacy", ShaderHeader(false, false, true).find("UBO_Model") >= 0);
+};
+
+i32 main()
+{
+    i32 before = heapAllocations();
+    test();
+    print("{} failed, {} leaked\n", failures, heapAllocations() - before);
+    return failures;
+};

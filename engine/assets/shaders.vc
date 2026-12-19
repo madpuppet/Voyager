@@ -12,8 +12,11 @@ import "assets.vc";
 import "gfx/glsl.vc";
 import "gfx/pipeline.vc";
 
+// INSTANCED_MODEL makes Model vertex-only. Pass per-instance values through VS_TO_FS.
+i32 kModelsPerDraw = 128;              // 128 * 80 bytes fits the minimum Vulkan uniform range
 struct ShaderData
 {
+    bool instanced;
     bool compute;
     string uniforms;                   // the material's struct
     string vertex;                     // the vertex struct, or empty
@@ -42,6 +45,7 @@ struct Shader : Asset
         string &text := files[0].data;
         if (!parser.Parse(text)) { return false; };
         data.compute = parser.code[cast<i32>(ShaderPart.Compute)].size() > 0;
+        data.instanced = parser.instanced;
         data.uniforms = parser.uniforms;
         data.vertex = parser.vertex;
         data.declared = ShaderDeclaredHash(data);
@@ -127,7 +131,7 @@ AssetKind ShaderKind()
     AssetKind kind;
     kind.name = "Shader";
     kind.ext = ".vashdr";
-    kind.version = 100;                // Vahl's are for its own descriptor sets
+    kind.version = 101;                // ShaderData now records the model array contract
     kind.sources = { ".shader" };
     kind.make = [] () { Shader &s := new Shader; Asset a := s; return a; };
     return kind;
@@ -137,8 +141,10 @@ Shader &GetShader(string &name) { Shader &s := gAssets.Get("Shader", name, false
 
 //========== Building ===========================================
 
-// The same for every shader. bindings.glsl is this for shaders that aren't .shader files.
-string ShaderArrays(bool compute)
+// Preserve the single-model header for callers generating ordinary shaders.
+string ShaderArrays(bool compute) { return ShaderHeader(compute, false, false); };
+
+string ShaderHeader(bool compute, bool instanced, bool vertexStage)
 {
     string text = "#version 450\n#extension GL_EXT_nonuniform_qualifier : require\n" +
         "layout(set = 0, binding = 0) uniform texture2D globalTextures2d[1024];\nlayout(set = 0, binding = 1) uniform sampler globalSamplers[32];\n";
@@ -147,12 +153,17 @@ string ShaderArrays(bool compute)
         text += "layout(set = 0, binding = 2, rgba8) uniform image2D globalImagesRGB8[512];\n";
         text += "layout(set = 0, binding = 3, r16) uniform image2D globalImagesR16[512];\n";
     };
-    return text + GlslUniforms(UBO_Global.reflect, "Global", 0) + GlslUniforms(UBO_View.reflect, "View", 1) + GlslUniforms(UBO_Model.reflect, "Model", 2);
+    text += GlslUniforms(UBO_Global.reflect, "Global", 0) + GlslUniforms(UBO_View.reflect, "View", 1);
+    if (!instanced) { return text + GlslUniforms(UBO_Model.reflect, "Model", 2); };
+    if (!vertexStage) { return text; };
+    return text + "struct VoyagerModel { mat4 model; ivec4 data; };\n" +
+        "layout(std140, set = 1, binding = 2) uniform VoyagerModels { VoyagerModel voyagerModels[" +
+        string.format("{}", kModelsPerDraw) + "]; };\n#define Model voyagerModels[gl_InstanceIndex]\n";
 };
 
 i64 ShaderDeclaredHash(ShaderData &data)
 {
-    string text = ShaderArrays(data.compute);
+    string text = ShaderHeader(data.compute, data.instanced, true);
     reflect_type &uniforms := FindStruct(data.uniforms);
     reflect_type &vertex := FindStruct(data.vertex);
     if (uniforms.valid) { text += GlslUniforms(uniforms, "", 3); };
@@ -164,6 +175,7 @@ enum ShaderPart { Common, Vertex, Fragment, Compute };
 
 struct ShaderParser
 {
+    bool instanced;
     string name;                       // of the file, for errors
     string uniforms;
     string vertex;
@@ -204,6 +216,9 @@ struct ShaderParser
                 case "VERTEX_SHADER_CODE": part = cast<i32>(ShaderPart.Vertex); StartPart(part, number + 1); continue;
                 case "FRAGMENT_SHADER_CODE": part = cast<i32>(ShaderPart.Fragment); StartPart(part, number + 1); continue;
                 case "COMPUTE_SHADER_CODE": part = cast<i32>(ShaderPart.Compute); StartPart(part, number + 1); continue;
+                case "INSTANCED_MODEL":
+                    if (part != 0 || instanced) { return Fail(number, "declare INSTANCED_MODEL once before the stages"); };
+                    instanced = true;
                 case "VS_IN":
                     reflect_type &found := FindStruct(second);
                     if (!found.valid) { return Fail(number, "the program has no vertex struct called " + second); };
@@ -244,6 +259,7 @@ struct ShaderParser
         {
             return Fail(number, "a shader needs both VERTEX_SHADER_CODE and FRAGMENT_SHADER_CODE, or just COMPUTE_SHADER_CODE");
         };
+        if (compute && instanced) { return Fail(number, "INSTANCED_MODEL requires a vertex shader"); };
         if (compute && threads.size() == 0) { return Fail(number, "a compute shader needs THREADS, such as THREADS 16 16 1"); };
         return true;
     };
@@ -259,7 +275,7 @@ struct ShaderParser
 
     bool Compile(ShaderPart part, array<u8> &spirv)
     {
-        string text = ShaderArrays(part == ShaderPart.Compute) + material;
+        string text = ShaderHeader(part == ShaderPart.Compute, instanced, part == ShaderPart.Vertex) + material;
         string stage;
         switch (part)
         {

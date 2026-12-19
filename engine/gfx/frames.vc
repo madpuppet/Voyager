@@ -282,8 +282,13 @@ struct Frames
     };
     void DrawIndexed(i32 first, i32 count)
     {
+        DrawIndexedInstanced(first, count, 1);
+    };
+    void DrawIndexedInstanced(i32 first, i32 count, i32 instances)
+    {
+        if (instances <= 0) { return; };
         gBindings.BindUniforms();
-        vkCmdDrawIndexed(commands, cast<u32>(count), 1, cast<u32>(first), 0, 0);
+        vkCmdDrawIndexed(commands, cast<u32>(count), cast<u32>(instances), cast<u32>(first), 0, 0);
     };
     void Dispatch(i32 x, i32 y, i32 z)                                          // runs a compute shader, outside a pass
     {

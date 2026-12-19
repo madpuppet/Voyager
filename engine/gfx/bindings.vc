@@ -180,6 +180,13 @@ struct Bindings
     {
         i32 size = cast<i32>(data.type.size);
         if (size > 16384) { Error(string.format("{} is too big for uniforms, which can be 16 KB", data.type.name)); return; };
+        UploadUniforms(slot, cast<rawptr>(PointerAddress(data)), size);
+    };
+
+    // Upload only live records. Each dynamic descriptor has a fixed 16 KB range.
+    void UploadUniforms(UniformSlot slot, rawptr source, i32 size)
+    {
+        if (size <= 0 || size > 16384) { Error("invalid uniform upload size"); return; };
         i32 step = cast<i32>(gGpu.properties.limits.minUniformBufferOffsetAlignment);
         i32 rounded = (size + step - 1) / step * step;
         if (used + rounded > end)
@@ -187,7 +194,7 @@ struct Bindings
             Error("a frame's uniforms don't fit in 4 MB");
             used = end - 4194304;                                               // so the frame looks wrong, but nothing else does
         };
-        memcpy(cast<rawptr>(cast<i64>(uniforms.mapped) + cast<i64>(used)), cast<rawptr>(PointerAddress(data)), cast<u64>(size));
+        memcpy(cast<rawptr>(cast<i64>(uniforms.mapped) + cast<i64>(used)), source, cast<u64>(size));
         offsets[cast<i32>(slot)] = cast<u32>(used);
         used += rounded;
         changed = true;
