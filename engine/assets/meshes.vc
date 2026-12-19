@@ -45,12 +45,22 @@ struct StaticMesh : Asset
             return 0;
         };
         if (!material.Bind(pass)) { return 0; };
+        return DrawBoundModels(models, true);
+    };
+
+    // For a replacement pass (e.g. G-buffer) whose pipeline and material are
+    // already bound. The vertex shader must support INSTANCED_MODEL for batching.
+    i32 DrawBoundModels(array<UBO_Model> &models, bool instancing)
+    {
+        if (models.size() == 0 || !info.IsLoaded()) { return 0; };
         gFrames.BindGeometry(geometry);
+        i32 limit = 1;
+        if (instancing) { limit = kModelsPerDraw; };
         i32 draws = 0;
         i32 first = 0;
         while (first < models.size())
         {
-            i32 count = min_i32(kModelsPerDraw, models.size() - first);
+            i32 count = min_i32(limit, models.size() - first);
             rawptr start := models[first];
             gBindings.UploadUniforms(UniformSlot.Model, start, count * UBO_Model.reflect.size);
             gFrames.DrawIndexedInstanced(0, geometry.indexCount, count);

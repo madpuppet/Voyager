@@ -66,14 +66,20 @@ struct Material : Asset
     bool IsLoaded() { return info.IsLoaded(); };
     AssetInfo &Info() { return info; };
 
+    // A replacement pass can read the material without binding its forward pipeline.
+    void ResolveTextures(MaterialPass &found)
+    {
+        iterate<i, t&> found.textures { PutNumber(found.values, t.at, t.texture.Index()); };                // they change when reloaded
+        iterate<i, t&> found.images { PutNumber(found.values, t.at, t.texture.ImageIndex()); };
+    };
+
     // Draws with it from now on. False if it hasn't loaded, or isn't for this pass.
     bool Bind(i32 pass) { return BindFor(pass, false); };
     bool BindFor(i32 pass, bool lines)                           // `lines` for PrimType.LineList and LineStrip
     {
         MaterialPass &found := FindPass(pass);
         if (!found.valid) { return false; };
-        iterate<i, t&> found.textures { PutNumber(found.values, t.at, t.texture.Index()); };                // they change when reloaded
-        iterate<i, t&> found.images { PutNumber(found.values, t.at, t.texture.ImageIndex()); };
+        ResolveTextures(found);
         gBindings.SetUniforms(UniformSlot.Material, Uniforms(pass));
         if (!lines) { gFrames.BindPipeline(found.pipeline.pipeline); return true; };
         if (!found.lines.valid)

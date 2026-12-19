@@ -240,7 +240,7 @@ struct ShaderParser
                     if (words.size() != 4) { return Fail(number, "this needs three numbers: THREADS 16 16 1"); };
                     threads = string.format("layout(local_size_x = {}, local_size_y = {}, local_size_z = {}) in;\n", words[1], words[2], words[3]);
                 default:
-                    if (part == 0 && first.size() > 4 && first.substring(0, 4) == "UBO_")
+                    if (part == 0 && (first == "LightUniforms" || (first.size() > 4 && first.substring(0, 4) == "UBO_")))
                     {
                         reflect_type &block := FindStruct(first);
                         if (!block.valid) { return Fail(number, "the program has no struct called " + first); };
