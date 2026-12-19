@@ -7,7 +7,14 @@ void check(string &name, bool ok) { if (!ok) { print("FAILED: {}\n", name); fail
 void test()
 {
     check("std430 stride", DeferredPoint.reflect.size == 32);
-    check("std140 header", LightUniforms.reflect.size == 176);
+    check("std140 header", LightUniforms.reflect.size == 208);
+    ReservoirHistory history;
+    check("no first frame", !history.CanReuse(1, 12, 512));
+    history.Commit(1, 12, 512);
+    check("previous frame", history.next == 1 && history.CanReuse(2, 12, 512));
+    check("reject stale", !history.CanReuse(3, 12, 512) && !history.CanReuse(2, 13, 512) && !history.CanReuse(2, 12, 1));
+    history.Reset();
+    check("camera cut", !history.CanReuse(2, 12, 512));
     DeferredLighting lighting;
     ivec4 settings = lighting.RaySettings(21);
     check("ray defaults", settings.x == 0 && settings.y == 2 && settings.z == 21 && settings.w == 1);

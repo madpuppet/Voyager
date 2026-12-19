@@ -1,0 +1,92 @@
+// Per-view point shadow history. One complete weighted light draw counts as
+// one candidate. Keep light indices stable and Reset after cuts or reordering.
+import "gbuffer.vc";
+
+struct ReservoirFrame
+{
+    GpuTexture state;
+    GpuTexture radiance;
+
+    void Destroy() { state.Destroy(); radiance.Destroy(); };
+};
+
+struct ReservoirHistory
+{
+    Pipeline pipeline;
+    array<ReservoirFrame, 2> frames;
+    bool enabled;
+    bool filter = true;
+    i32 debugView;
+    i32 limit = 8;
+    vec4 projection; // perspective depth A, B
+    i32 next;
+    bool ready;
+    u64 lastFrame;
+    u64 sceneHandle;
+    i32 lightCount;
+
+    void Reset() { ready = false; };
+
+    bool CanReuse(u64 frame, u64 scene, i32 count)
+    {
+        return ready && lastFrame + 1 == frame && sceneHandle == scene && lightCount == count;
+    };
+
+    void Commit(u64 frame, u64 scene, i32 count)
+    {
+        lastFrame = frame;
+        sceneHandle = scene;
+        lightCount = count;
+        next = 1 - next;
+        ready = true;
+    };
+
+    void Release()
+    {
+        Reset();
+        iterate<i, slot&> frames { slot.Destroy(); };
+    };
+
+    void Destroy()
+    {
+        Release();
+        if (pipeline.handle != cast<VkPipeline>(0)) { pipeline.Destroy(); };
+    };
+
+    bool Make(array<u8> &vs, array<u8> &fs)
+    {
+        if (!gGpu.rayQueries) { return false; };
+        PipelineSettings settings;
+        VkFormat half4 = PixelFormatFind(PixelFormat.R16G16B16A16_SFLOAT).format;
+        settings.colors = { PixelFormatFind(PixelFormat.B10G11R11_UFLOAT).format, half4, half4 };
+        return pipeline.Make("temporal point shadows", vs, fs, settings);
+    };
+
+    bool Resize(i32 w, i32 h)
+    {
+        if (frames[0].state.width == w && frames[0].state.height == h) { return true; };
+        Release();
+        iterate<i, slot&> frames
+        {
+            if (!slot.state.MakeTarget("point reservoir", w, h, PixelFormat.R16G16B16A16_SFLOAT) ||
+                !slot.radiance.MakeTarget("point history", w, h, PixelFormat.R16G16B16A16_SFLOAT))
+            {
+                Release();
+                return false;
+            };
+        };
+        return true;
+    };
+
+    bool Begin(GpuTexture &hdr)
+    {
+        array<ColorTarget> targets;
+        targets.set_size(3);
+        targets[0].texture := hdr;
+        targets[1].texture := frames[next].state;
+        targets[2].texture := frames[next].radiance;
+        GpuTexture &none;
+        PassSettings settings;
+        return gFrames.BeginMrtPass(targets, none, settings);
+    };
+};

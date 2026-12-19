@@ -9,6 +9,13 @@ i32 gPointShadows;
 i32 gRaySamples = 2;
 bool gFreezeRays;
 bool gCompare;
+bool gTemporalPoints;
+bool gPointFilter = true;
+bool gResetPoints;
+i32 gHistoryLimit = 8;
+i32 gReservoirView;
+f32 gCameraX;
+bool gCameraPan;
 bool gShowGpu;
 bool gShowShadows;
 bool gGround = true;
@@ -59,6 +66,13 @@ i32 main(array<string> &args)
     p := gPointShadows; CmdLineAdd("ray.points", "point shadows: 0 off, 1 full, 2 stochastic", p);
     p := gRaySamples; CmdLineAdd("ray.samples", "stochastic point shadow rays per pixel, 1 to 8", p);
     p := gFreezeRays; CmdLineAdd("ray.freeze", "freeze the stochastic sample pattern", p);
+    p := gTemporalPoints; CmdLineAdd("ray.temporal", "reuse one point sample per pixel in mode 2", p);
+    p := gPointFilter; CmdLineAdd("ray.filter", "accumulate valid temporal point lighting", p);
+    p := gHistoryLimit; CmdLineAdd("ray.history", "maximum reservoir count, 1 to 64", p);
+    p := gResetPoints; CmdLineAdd("ray.reset", "discard reservoir history once", p);
+    p := gReservoirView; CmdLineAdd("show.reservoir", "0 lit, 1 history count, 2 accepted green or fresh red", p);
+    p := gCameraX; CmdLineAdd("camera.x", "horizontal camera position for reprojection tests", p);
+    p := gCameraPan; CmdLineAdd("camera.pan", "pan across the spheres to test motion history", p);
     p := gCompare; CmdLineAdd("ray.compare", "measure full and sampled lighting together on the same frame", p);
     p := gShowGpu; CmdLineAdd("show.gpu", "deferred GPU pass times in microseconds", p);
     p := gShowShadows; CmdLineAdd("show.shadows", "show direct sun visibility in the lit view", p);
@@ -76,12 +90,19 @@ i32 main(array<string> &args)
     DeferredDemo demo;
     bool ok = demo.Make();
     f32 time = 0.0;
+    f32 pan = 0.0;
     i64 last = timer_now();
     while (ok && !gWindow.PollEvents())
     {
         demo.rays.Select(gRayView);
         demo.lighting.pointShadows = clamp_i32(gPointShadows, 0, 2);
         demo.lighting.raySamples = gRaySamples;
+        ReservoirHistory &history := demo.lighting.reservoir;
+        history.enabled = gTemporalPoints;
+        history.filter = gPointFilter;
+        history.limit = clamp_i32(gHistoryLimit, 1, 64);
+        history.debugView = clamp_i32(gReservoirView, 0, 2);
+        if (gResetPoints) { history.Reset(); gResetPoints = false; };
         bool compare = gCompare && demo.rays.mode == 0 && gBufferView == 0 && !gShowShadows && !gShowTiles;
         if (compare) { demo.lighting.pointShadows = 2; };
         demo.lighting.freezeRays = gFreezeRays && !compare;
@@ -94,8 +115,15 @@ i32 main(array<string> &args)
         f32 sun = max_f32(0.0, gSun);
         demo.lights.sunRadiance = { sun, sun, sun, 0.0 };
         demo.lights.ambient = { 0.18, 0.21, 0.26, 0.0 };
-        demo.stats.paired = compare && demo.castShadows;
-        if (gAnimateLights && !demo.stats.paired) { time += cast<f32>(SecondsSince(last)); };
+        demo.stats.paired = compare && demo.castShadows && !(history.enabled && history.debugView > 0);
+        f32 dt = cast<f32>(SecondsSince(last));
+        if (gAnimateLights && !compare) { time += dt; };
+        demo.cameraX = gCameraX;
+        if (gCameraPan)
+        {
+            pan += dt;
+            demo.cameraX += 1.5 * sinf(pan);
+        };
         last = timer_now();
         ApplyTileSettings(demo.lighting);
         FillLights(demo.lights, time);
@@ -108,7 +136,13 @@ i32 main(array<string> &args)
             string label = string.format("{} lights P{}", demo.lights.points.size(), mode);
             if (demo.stats.paired) { label += " AB"; }
             elif (gCompare) { label += " AB unavailable"; };
-            if (mode == 2) { label += string.format(" x{}", clamp_i32(gRaySamples, 1, 8)); };
+            if (mode == 2 && history.enabled && history.pipeline.handle != cast<VkPipeline>(0))
+            {
+                label += string.format(" x1 H{}", history.limit);
+                if (history.filter) { label += " F"; };
+                if (history.debugView > 0) { label += " debug"; };
+            }
+            elif (mode == 2) { label += string.format(" x{}", clamp_i32(gRaySamples, 1, 8)); };
             if (gTiled) { label += " T"; };
             if (demo.shadowMask) { label += " mask"; }
             elif (gShowTiles) { label += " heat"; }

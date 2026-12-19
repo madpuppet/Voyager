@@ -7,8 +7,18 @@ layout(location=0) out vec4 albedoMetallic;
 layout(location=1) out vec4 normalRoughnessAO;
 layout(location=2) out vec3 emissive;
 
+layout(location=2) in vec4 currentClip;
+layout(location=3) in vec4 previousClip;
+layout(location=3) out vec4 motion;
+
 void main()
 {
+    motion = vec4(0);
+    if (previousClip.w > 0.0)
+    {
+        vec2 delta = 0.5 * (currentClip.xy / currentClip.w - previousClip.xy / previousClip.w);
+        motion = vec4(delta, previousClip.w, 1.0);
+    }
     if (sphere == 9)
     {
         Surface floorSurface = Surface(vec3(0.45), 0.0, vec3(0,1,0), 0.85, 1.0, vec3(0));

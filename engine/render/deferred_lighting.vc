@@ -1,5 +1,5 @@
 // Full-screen, linear HDR lighting after the G-buffer pass.
-import "gbuffer.vc";
+import "reservoir.vc";
 import "gfx/ray_query.vc";
 import "light_buffers.vc";
 
@@ -14,6 +14,8 @@ struct LightUniforms
     texidx4 textures;
     ivec4 counts;                   // point count, width, height, flags (1 tiled, 2 heatmap, 4 sun mask)
     ivec4 rays;                     // point mode, sample budget, frame seed, sun enabled
+    ivec4 history;
+    vec4 reuse;
 };
 
 struct DeferredLights
@@ -44,6 +46,7 @@ struct DeferredLighting
     GpuTexture hdr;
     Pipeline cull;
     Pipeline shadows;
+    ReservoirHistory reservoir;
     f32 shadowBias = 0.003;          // world-space normal offset
     f32 shadowDistance = 1000.0;
     bool sunShadows = true;
@@ -83,6 +86,7 @@ struct DeferredLighting
 
     void Destroy()
     {
+        reservoir.Destroy();
         hdr.Destroy();
         pipeline.Destroy();
         if (shadows.handle != cast<VkPipeline>(0)) { shadows.Destroy(); };
@@ -126,7 +130,8 @@ struct DeferredLighting
         lights.counts.y = width;
         lights.counts.z = height;
         LightUniforms header = { lights.inverseVP, lights.eye, lights.sunDirection, lights.sunRadiance,
-                                 lights.ambient, lights.textures, lights.counts, { 0, 0, 0, 0 } };
+                                 lights.ambient, lights.textures, lights.counts, { 0, 0, 0, 0 },
+                                 { 0, 0, 0, 0 }, { 0.0, 0.0, 0.0, 0.0 } };
         header.counts.w = 0;
         if (useTiles) { header.counts.w = 1; };
         if (showTiles && !mask) { header.counts.w += 2; };
@@ -138,6 +143,21 @@ struct DeferredLighting
             if (mask) { header.counts.w += 4; };
             scene.Bind(VkPipelineBindPoint.VK_PIPELINE_BIND_POINT_GRAPHICS);
         };
+        bool temporal = trace && !mask && !referencePass && pointShadows == 2 && reservoir.enabled &&
+                        buffer.withMotion && reservoir.pipeline.handle != cast<VkPipeline>(0);
+        if (temporal)
+        {
+            if (!reservoir.Resize(width, height)) { return false; };
+            ReservoirFrame &old := reservoir.frames[1 - reservoir.next];
+            header.rays.y = 1;
+            header.history = { old.state.index, old.radiance.index, buffer.motion.index, 0 };
+            if (reservoir.CanReuse(gGpu.frame.load(), scene.top.handle, count)) { header.history.w = 1; };
+            header.reuse = reservoir.projection;
+            header.reuse.z = cast<f32>(clamp_i32(reservoir.limit, 1, 64));
+            header.reuse.w = cast<f32>(clamp_i32(reservoir.debugView, 0, 2));
+            if (!reservoir.filter) { header.counts.w += 8; };
+        }
+        elif (!referencePass) { reservoir.Reset(); };
         pointer p := header;
         gBindings.SetUniforms(UniformSlot.Material, p);
         if (useTiles)
@@ -156,11 +176,25 @@ struct DeferredLighting
         };
         slot.Bind(VkPipelineBindPoint.VK_PIPELINE_BIND_POINT_GRAPHICS);
         GpuTexture &none;
-        gFrames.BeginTexturePass(hdr, none, { 0.0, 0.0, 0.0, 1.0 });
-        if (trace) { gFrames.BindPipeline(shadows); }
-        else { gFrames.BindPipeline(pipeline); };
+        if (temporal)
+        {
+            if (!reservoir.Begin(hdr))
+            {
+                if (measure) { gGpuTimers.End(); };
+                reservoir.Reset();
+                return false;
+            };
+            gFrames.BindPipeline(reservoir.pipeline);
+        }
+        else
+        {
+            gFrames.BeginTexturePass(hdr, none, { 0.0, 0.0, 0.0, 1.0 });
+            if (trace) { gFrames.BindPipeline(shadows); }
+            else { gFrames.BindPipeline(pipeline); };
+        };
         gFrames.Draw(0, 3);
         gFrames.EndPass();
+        if (temporal) { reservoir.Commit(gGpu.frame.load(), scene.top.handle, count); };
         if (measure) { gGpuTimers.End(); };
         return true;
     };

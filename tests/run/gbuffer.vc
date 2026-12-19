@@ -200,7 +200,21 @@ void testPointShadows(DeferredDemo &demo)
         lights.ClearPoints();
         countup<i> 1..8 { lights.AddPoint({ -0.72, -1.4, 5.19, 2.0 }, { 0.5, 0.0, 0.0, 0.0 }); };
         check("weighted estimate", captureLights(demo, shot) && is(shot, 0.38, 0.90, 152, 0, 0));
+        ReservoirHistory &history := demo.lighting.reservoir;
+        history.enabled = true;
+        demo.SetShadows(false, false);
+        history.debugView = 2;
+        check("fresh reservoir", captureLights(demo, shot) && is(shot, 0.38, 0.90, 255, 0, 0));
+        check("reused reservoir", captureLights(demo, shot) && is(shot, 0.38, 0.90, 0, 255, 0));
+        history.Reset();
+        check("reset reservoir", captureLights(demo, shot) && is(shot, 0.38, 0.90, 255, 0, 0));
+        history.debugView = 0;
+        demo.stats.paired = true;
+        check("paired reservoir", captureLights(demo, shot) && is(shot, 0.38, 0.90, 152, 0, 0));
+        demo.stats.paired = false;
         lights.ClearPoints();
+        check("empty reservoir", captureLights(demo, shot) && is(shot, 0.38, 0.90, 0, 0, 0));
+        history.enabled = false;
         check("empty sample", captureLights(demo, shot) && is(shot, 0.38, 0.90, 0, 0, 0));
     }
     else

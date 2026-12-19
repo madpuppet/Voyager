@@ -349,7 +349,7 @@ Ambient and emission are independent of both shadow modes. Keep using
 
 Try `vizcomp examples\Voyager.vzp run_deferred -- validation=1 vsync=0 light.sun=0 light.count=64 light.animate=0 ray.points=1`.
 Keep `show.rays=0`, `show.shadows=0`, `show.gbuffer=0` and `show.tiles=0` to see the lighting.
-Rebuild the deferred shaders with the engine. The shared lighting uniform block has grown to 176 bytes.
+Rebuild the deferred shaders with the engine. The shared lighting uniform block has grown to 208 bytes.
 
 | Command | Effect |
 |---|---|
@@ -368,13 +368,44 @@ It distributes nonzero contributions round-robin among the sample slots. Each sl
 with probability proportional to its unshadowed luminance, tests visibility and divides its
 contribution by the selection probability. This limits ray count while retaining the work of
 scoring candidates. When the budget covers every contributor the result matches full tracing.
-Otherwise expect visible noise. No temporal accumulation, spatial reuse or denoising is applied.
+Otherwise expect visible noise. Temporal reuse is opt-in. There is no spatial reuse.
 The estimate targets linear HDR lighting before clamping and tone mapping.
 
 For a custom renderer, set `lighting.pointShadows`, `lighting.raySamples`, `lighting.freezeRays`
 and `lighting.sunShadows`, then use `DrawWithShadows` with the same TLAS and shadow shader as
 the directional pass. Include all opaque casters in the TLAS. A point shadow segment ends at the
 light, so objects beyond it cannot block it.
+
+### Temporal point reservoirs
+
+Run `vizcomp examples\Voyager.vzp run_deferred -- vsync=0 light.sun=0 light.count=512 light.animate=0 ray.points=2 ray.samples=1 ray.temporal=1 ray.compare=1`.
+Rebuild the sphere shaders and the new `reservoir.frag` together. The demo now writes motion even
+when temporal lighting is off. Compare both modes in the same build.
+
+* `ray.temporal=1` uses one point shadow ray per contributing pixel in mode 2, overriding
+  `ray.samples`. Switch it off to restore the original sampler. The full reference stays independent.
+* `ray.history=8` caps the reservoir count (1 to 64). At 1 each frame starts fresh.
+  `ray.reset=1` clears validity once. The overlay shows the cap as H8.
+* `ray.filter=1` (F) averages point radiance over valid history with weight 1/count for
+  the new sample. Set it to 0 to see raw reservoir estimates. Sun, ambient and emission stay current.
+* `show.reservoir=1` displays count divided by the cap. Mode 2 shows accepted history in green,
+  fresh samples in red and no contributors in black. Debug views suspend paired HDR measurement.
+  Use `camera.pan=1` or change `camera.x` to test reprojection. Return to `show.reservoir=0` for lighting.
+
+Each frame scores all tiled candidates and draws one fresh weighted proposal. Motion maps the
+pixel to the previous frame. Reject offscreen, invalid, depth (>2%) and normal (dot <0.85)
+mismatches. Re-evaluate the old light at the current surface and merge its weight times its
+retained count with the fresh proposal mass. Trace the winner again. Reservoir reuse correlates
+samples across frames. Filtering can lag moving lights, and rejecting changes in relative
+importance outside a factor of two can bias dynamic scenes. Check against full tracing.
+
+For a custom view, enable `GBuffer.withMotion` before pipeline creation and supply motion using
+the static mesh convention. Call `lighting.reservoir.Make` with the fullscreen and reservoir
+shaders on ray-query devices. Set `enabled` and set `projection.xy` to the perspective depth
+coefficients (rows 2 and 3, component z) each frame. Keep light indices stable and call
+`lighting.reservoir.Reset()` after cuts, light reordering or scene discontinuities. Resizing,
+frame gaps and changes of light count or TLAS handle invalidate history automatically.
+The two pairs of RGBA16F targets cost 32 bytes per pixel. Call `Release()` to free them early.
 
 ### Measuring point lighting
 

@@ -121,6 +121,10 @@ void accumulatePoint(int i, Surface s, vec3 world, vec3 V, inout vec3 sum)
     sum += rgb;
 }
 
+#ifdef TEMPORAL_RESERVOIR
+#include "reservoir.glsl"
+#endif
+
 vec3 deferredLighting()
 {
     ivec4 ids = Lights.textures;
@@ -180,7 +184,11 @@ vec3 deferredLighting()
         float t = clamp(log2(float(candidates) + 1.0) / 8.0, 0.0, 1.0);
         return vec3(max(2.0*t-1.0,0.0), 1.0-abs(2.0*t-1.0), max(1.0-2.0*t,0.0));
     }
-#ifdef RAY_SHADOWS
+#ifdef TEMPORAL_RESERVOIR
+    vec3 pointsRGB = temporalPoints(s, world, V, depth);
+    if (Lights.reuse.w > 0.0) return pointsRGB;
+    sum += pointsRGB;
+#elif defined(RAY_SHADOWS)
     // Selection probability is weight / total within each disjoint stratum.
     // With at most budget contributors each is selected exactly once.
     for (int k = 0; k < min(contributors, Lights.rays.y); ++k)
