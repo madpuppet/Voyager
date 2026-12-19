@@ -269,6 +269,7 @@ void testMeshes()
         ObjModel square;
         name = "pictures:" + fbxName;
         check(fbxName, ReadFbx(name, block, square) && square.vertices.size() == 4 && square.indices.size() == 6);
+        check(fbxName + " full normals", square.normals.size() == 4 && square.normals[0].y > 0.999);
         vec3 low = square.vertices[0].pos;
         vec3 high = low;
         iterate<n, sv&> square.vertices { low = low.min(sv.pos); high = high.max(sv.pos); };

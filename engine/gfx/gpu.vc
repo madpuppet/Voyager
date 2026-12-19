@@ -1,6 +1,6 @@
 // The Vulkan device, and the buffers and images made with it (the start-up half of Vahl's PIL). It needs Vulkan 1.3, as
 // passes are drawn without render pass and framebuffer objects (dynamic rendering).
-import "vulkan.vc";
+import "ray_device.vc";
 import "platform/window.vc";
 
 // Check every Vulkan call, if the Vulkan SDK's validation layer is installed. Debug builds always do.
@@ -33,6 +33,9 @@ struct Gpu
     VkPhysicalDeviceProperties properties;
     VkPhysicalDeviceMemoryProperties memory;
     string name;
+    bool requestRays;                  // opt in before Start
+    bool rayQueries;                   // usable after Start
+    AccelerationProperties rayLimits;
     VkDevice device;
     u32 family;                        // of queues that draw, compute, copy and present
     VkQueue queue;
@@ -71,6 +74,7 @@ struct Gpu
         surface = cast<VkSurfaceKHR>(0);
         physical = nullptr;
         validating = false;
+        rayQueries = false;
         name.free();
         later.free();
     };
@@ -303,13 +307,39 @@ struct Gpu
         use.features.shaderStorageImageExtendedFormats = VK_TRUE;
         use.features.textureCompressionBC = has.features.textureCompressionBC;            // phones don't have it
         string swapchainName = "VK_KHR_swapchain";
-        array<rawptr, 1> extensions = { swapchainName.cstr() };
+        string accelerationName = "VK_KHR_acceleration_structure";
+        string queryName = "VK_KHR_ray_query";
+        string deferredName = "VK_KHR_deferred_host_operations";
+        array<rawptr, 4> extensions = { swapchainName.cstr(), accelerationName.cstr(), queryName.cstr(), deferredName.cstr() };
+        AccelerationFeatures acceleration;
+        RayQueryFeatures query;
+        rayQueries = requestRays && has12.bufferDeviceAddress != 0 && ProbeRays(physical, rayLimits);
         VkDeviceCreateInfo info;
         info.pNext := use;
         info.queueCreateInfoCount = 1;
         info.pQueueCreateInfos := queueInfo;
         info.enabledExtensionCount = 1;
         info.ppEnabledExtensionNames := extensions;
+        if (rayQueries)
+        {
+            use12.bufferDeviceAddress = VK_TRUE;
+            use12.pNext := acceleration;
+            acceleration.accelerationStructure = VK_TRUE;
+            acceleration.pNext := query;
+            query.rayQuery = VK_TRUE;
+            info.enabledExtensionCount = 4;
+            if (vkCreateDevice(physical, info, nullptr, device) == VkResult.VK_SUCCESS)
+            {
+                rayQueries = voyager_load_ray_query(device) != 0;
+                vkGetDeviceQueue(device, family, 0, queue);
+                return true;
+            };
+            device = nullptr;
+            rayQueries = false;
+            use12.bufferDeviceAddress = VK_FALSE;
+            use12.pNext = nullptr;
+            info.enabledExtensionCount = 1;
+        };
         if (!VkOk(vkCreateDevice(physical, info, nullptr, device), "vkCreateDevice")) { return false; };
         vkGetDeviceQueue(device, family, 0, queue);
         return true;
@@ -333,11 +363,18 @@ struct Gpu
     // Memory of a kind that suits `needs` and has every one of `wanted`.
     bool Allocate(VkMemoryRequirements &needs, VkMemoryPropertyFlags wanted, VkDeviceMemory &out)
     {
+        return AllocateMemory(needs, wanted, out, false);
+    };
+
+    bool AllocateMemory(VkMemoryRequirements &needs, VkMemoryPropertyFlags wanted, VkDeviceMemory &out, bool address)
+    {
         iterate<i, kind&> memory.memoryTypes
         {
             if (cast<u32>(i) >= memory.memoryTypeCount || (needs.memoryTypeBits >> cast<u8>(i)) % 2 == 0) { continue; };
             if ((kind.propertyFlags & wanted) != wanted) { continue; };
             VkMemoryAllocateInfo info;
+            VkMemoryAllocateFlagsInfo flags;
+            if (address) { flags.flags = VkMemoryAllocateFlags.VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT; info.pNext := flags; };
             info.allocationSize = needs.size;
             info.memoryTypeIndex = cast<u32>(i);
             return VkOk(vkAllocateMemory(device, info, nullptr, out), "vkAllocateMemory");
@@ -358,8 +395,9 @@ struct Gpu
         vkGetBufferMemoryRequirements(device, out.buffer, needs);
         VkMemoryPropertyFlags kind = VkMemoryPropertyFlags.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
         if (cpu) { kind = VkMemoryPropertyFlags.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VkMemoryPropertyFlags.VK_MEMORY_PROPERTY_HOST_COHERENT_BIT; };
-        if (!Allocate(needs, kind, out.memory)) { DestroyBuffer(out); return false; };
-        vkBindBufferMemory(device, out.buffer, out.memory, 0);
+        VkBufferUsageFlags address = VkBufferUsageFlags.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
+        if (!AllocateMemory(needs, kind, out.memory, (usage & address) == address)) { DestroyBuffer(out); return false; };
+        if (!VkOk(vkBindBufferMemory(device, out.buffer, out.memory, 0), "vkBindBufferMemory")) { DestroyBuffer(out); return false; };
         if (cpu) { return VkOk(vkMapMemory(device, out.memory, 0, VK_WHOLE_SIZE, cast<VkMemoryMapFlags>(0), out.mapped), "vkMapMemory"); };
         return true;
     };

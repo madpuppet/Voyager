@@ -1,0 +1,222 @@
+// Full-screen, linear HDR lighting after the G-buffer pass.
+import "reservoir.vc";
+import "gfx/ray_query.vc";
+import "light_buffers.vc";
+
+// Only this fixed-size header is uploaded through the uniform ring.
+struct LightUniforms
+{
+    mat4x4 inverseVP;
+    vec4 eye;
+    vec4 sunDirection;
+    vec4 sunRadiance;
+    vec4 ambient;
+    texidx4 textures;
+    ivec4 counts;                   // point count, width, height, flags (1 tiled, 2 heatmap, 4 sun mask, 8 adaptive, 16 neutral material)
+    ivec4 rays;                     // point mode, sample budget, frame seed, sun enabled
+    ivec4 history;
+    vec4 reuse;
+};
+
+struct DeferredLights
+{
+    mat4x4 inverseVP;
+    vec4 eye;
+    vec4 sunDirection;              // from the surface towards the sun
+    vec4 sunRadiance;
+    vec4 ambient;
+    texidx4 textures;
+    ivec4 counts;                   // point count, width, height, reserved
+    array<DeferredPoint> points;
+
+    void ClearPoints() { points.clear(); counts.x = 0; };
+
+    bool AddPoint(vec4 positionRange, vec4 intensity)
+    {
+        if (positionRange.w <= 0.0 || points.size() >= kMaxPointLights) { return false; };
+        points.append({ positionRange, intensity });
+        counts.x = points.size();
+        return true;
+    };
+};
+
+struct DeferredLighting
+{
+    Pipeline pipeline;
+    GpuTexture hdr;
+    Pipeline cull;
+    Pipeline shadows;
+    ReservoirHistory reservoir;
+    f32 shadowBias = 0.003;          // world-space normal offset
+    f32 shadowDistance = 1000.0;
+    bool sunShadows = true;
+    i32 pointShadows;               // 0 off, 1 full, 2 weighted sampling
+    i32 raySamples = 2;
+    bool freezeRays;
+
+    ivec4 RaySettings(u64 frame)
+    {
+        ivec4 settings = { clamp_i32(pointShadows, 0, 2), clamp_i32(raySamples, 1, 8), 0, 0 };
+        if (!freezeRays) { settings.z = cast<i32>(frame % 16777216); };
+        if (sunShadows) { settings.w = 1; };
+        return settings;
+    };
+    array<LightFrame, 2> storage;
+    bool tiled = true;
+    bool showTiles;
+    bool lightingOnly;             // flag for lighting shaders supporting a neutral material
+    bool usedTiles;                // effective mode after device limits and pipeline availability
+    bool measure;
+    bool referencePass;
+
+    bool MakeTiles(array<u8> &code) { return cull.MakeCompute("cull light tiles", code); };
+
+    bool Make(array<u8> &fullscreenVS, array<u8> &lightingFS)
+    {
+        PipelineSettings settings;
+        settings.color = PixelFormatFind(PixelFormat.B10G11R11_UFLOAT).format;
+        return pipeline.Make("deferred lighting", fullscreenVS, lightingFS, settings);
+    };
+
+    bool MakeShadows(array<u8> &fullscreenVS, array<u8> &shadowFS)
+    {
+        if (!gGpu.rayQueries) { return false; };
+        PipelineSettings settings;
+        settings.color = PixelFormatFind(PixelFormat.B10G11R11_UFLOAT).format;
+        return shadows.Make("deferred ray shadows", fullscreenVS, shadowFS, settings);
+    };
+
+    void Destroy()
+    {
+        reservoir.Destroy();
+        hdr.Destroy();
+        pipeline.Destroy();
+        if (shadows.handle != cast<VkPipeline>(0)) { shadows.Destroy(); };
+        if (cull.handle != cast<VkPipeline>(0)) { cull.Destroy(); };
+        iterate<i, frame&> storage { frame.Destroy(); };
+    };
+
+    // Call after the geometry pass. The caller can sample hdr.index on success.
+    bool Draw(GBuffer &buffer, DeferredLights &lights)
+    {
+        return DrawWithShadows(buffer, lights, nullptr, false);
+    };
+
+    // Pass a built TLAS for opaque directional and point shadows. The caller owns the scene.
+    // With mask enabled hdr contains raw visibility, bypassing point lights and exposure.
+    bool DrawWithShadows(GBuffer &buffer, DeferredLights &lights, RayScene &scene, bool mask)
+    {
+        usedTiles = false;
+        bool trace = scene.valid && (mask || !showTiles);
+        if (trace && (!gGpu.rayQueries || shadows.handle == cast<VkPipeline>(0) || scene.top.handle == 0)) { return false; };
+        if (mask && !trace) { return false; };
+        i32 width = buffer.depth.width;
+        i32 height = buffer.depth.height;
+        if (width < 1 || height < 1 || lights.points.size() > kMaxPointLights) { return false; };
+        if (width != hdr.width || height != hdr.height)
+        {
+            hdr.Destroy();
+            if (!hdr.MakeTarget("lit scene", width, height, PixelFormat.B10G11R11_UFLOAT)) { return false; };
+        };
+        i32 count = lights.points.size();
+        i32 tx = TileCount(width);
+        i32 ty = TileCount(height);
+        u64 bytes = cast<u64>(tx) * cast<u64>(ty) * cast<u64>(TileWords(count)) * 4;
+        bool useTiles = !mask && tiled && count > 0 && cull.handle != cast<VkPipeline>(0) &&
+                        bytes <= cast<u64>(gGpu.properties.limits.maxStorageBufferRange);
+        // Even the reference path needs a valid descriptor for the unused mask binding.
+        if (!useTiles) { bytes = 4; };
+        LightStorage &slot := storage[gFrames.index].Acquire();
+        if (!slot.Upload(lights.points, bytes)) { return false; };
+        lights.textures = buffer.Textures();
+        lights.counts.x = count;
+        lights.counts.y = width;
+        lights.counts.z = height;
+        LightUniforms header = { lights.inverseVP, lights.eye, lights.sunDirection, lights.sunRadiance,
+                                 lights.ambient, lights.textures, lights.counts, { 0, 0, 0, 0 },
+                                 { 0, 0, 0, 0 }, { 0.0, 0.0, 0.0, 0.0 } };
+        header.counts.w = 0;
+        if (useTiles) { header.counts.w = 1; };
+        if (showTiles && !mask) { header.counts.w += 2; };
+        if (lightingOnly && !mask) { header.counts.w += 16; };
+        if (trace)
+        {
+            header.rays = RaySettings(gGpu.frame.load());
+            header.sunDirection.w = max_f32(0.0, shadowBias);
+            header.sunRadiance.w = max_f32(0.001, shadowDistance);
+            if (mask) { header.counts.w += 4; };
+            scene.Bind(VkPipelineBindPoint.VK_PIPELINE_BIND_POINT_GRAPHICS);
+        };
+        bool temporal = trace && !mask && !referencePass && pointShadows == 2 && reservoir.enabled &&
+                        buffer.withMotion && reservoir.pipeline.handle != cast<VkPipeline>(0);
+        if (temporal)
+        {
+            if (!reservoir.Resize(width, height)) { return false; };
+            ReservoirFrame &old := reservoir.frames[1 - reservoir.next];
+            if (reservoir.UseAdaptive()) { header.counts.w += 8; };
+            header.rays.y = 1;
+            header.history = { old.state.index, old.radiance.index, buffer.motion.index, 0 };
+            if (reservoir.CanReuse(gGpu.frame.load(), scene.top.handle, count)) { header.history.w = reservoir.FilterCountLimit(); };
+            header.reuse = reservoir.projection;
+            header.reuse.z = cast<f32>(clamp_i32(reservoir.limit, 1, 64));
+            header.reuse.w = cast<f32>(clamp_i32(reservoir.debugView, 0, 3));
+        }
+        elif (!referencePass) { reservoir.Reset(); };
+        pointer p := header;
+        gBindings.SetUniforms(UniformSlot.Material, p);
+        if (useTiles)
+        {
+            if (measure) { gGpuTimers.Begin("tiles"); };
+            gFrames.BindPipeline(cull);
+            slot.Bind(VkPipelineBindPoint.VK_PIPELINE_BIND_POINT_COMPUTE);
+            gFrames.Dispatch(tx, ty, 1);
+            LightMaskBarrier();
+            usedTiles = true;
+            if (measure) { gGpuTimers.End(); };
+        };
+        if (measure)
+        {
+            if (referencePass) { gGpuTimers.Begin("reference"); }
+            else { gGpuTimers.Begin("lighting"); };
+        };
+        slot.Bind(VkPipelineBindPoint.VK_PIPELINE_BIND_POINT_GRAPHICS);
+        GpuTexture &none;
+        if (temporal)
+        {
+            if (!reservoir.Begin(hdr))
+            {
+                if (measure) { gGpuTimers.End(); };
+                reservoir.Reset();
+                return false;
+            };
+            gFrames.BindPipeline(reservoir.pipeline);
+        }
+        else
+        {
+            gFrames.BeginTexturePass(hdr, none, { 0.0, 0.0, 0.0, 1.0 });
+            if (trace) { gFrames.BindPipeline(shadows); }
+            else { gFrames.BindPipeline(pipeline); };
+        };
+        gFrames.Draw(0, 3);
+        gFrames.EndPass();
+        // Keep the resolve inside the lighting timer and before paired HDR readback.
+        if (temporal && reservoir.UseAdaptive())
+        {
+            header.rays = { reservoir.base.index, reservoir.raw.state.index, reservoir.raw.radiance.index,
+                            cast<i32>(clamp_f32(gFramePacing.seconds, 0.000001, 1.0) * 1000000.0) };
+            gBindings.SetUniforms(UniformSlot.Material, p);
+            if (!reservoir.frames[reservoir.next].Begin(hdr))
+            {
+                if (measure) { gGpuTimers.End(); };
+                reservoir.Reset();
+                return false;
+            };
+            gFrames.BindPipeline(reservoir.resolve);
+            gFrames.Draw(0, 3);
+            gFrames.EndPass();
+        };
+        if (temporal) { reservoir.Commit(gGpu.frame.load(), scene.top.handle, count); };
+        if (measure) { gGpuTimers.End(); };
+        return true;
+    };
+};

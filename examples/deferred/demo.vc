@@ -1,0 +1,171 @@
+import "render/deferred_lighting.vc";
+import "tile_controls.vc";
+import "rays.vc";
+import "measure.vc";
+
+struct Inspection { mat4x4 inverseVP; texidx4 textures; ivec4 options; vec4 exposure; };
+
+struct DeferredDemo
+{
+    GBuffer buffer;
+    DeferredLighting lighting;
+    DeferredLights lights;
+    f32 exposure = 1.0;
+    Pipeline geometry;
+    Pipeline inspection;
+    RayDemo rays;
+    bool ground;
+    LightingStats stats;
+    bool shadowTried;
+    bool shadowReady;
+    bool castShadows;
+    bool shadowMask;
+    bool reservoirTried;
+    bool adaptiveTried;
+    f32 cameraX;
+    mat4x4 previousVP;
+
+    // Call between frames. The ray views and shadow pass share a static TLAS.
+    void SetShadows(bool enabled, bool mask)
+    {
+        castShadows = false;
+        shadowMask = false;
+        lighting.sunShadows = enabled;
+        if ((!enabled && !mask && lighting.pointShadows == 0) || !rays.EnsureScene()) { return; };
+        if (!shadowTried)
+        {
+            shadowTried = true;
+            array<u8> vs;
+            array<u8> fs;
+            shadowReady = LoadShader("inspect.vert", vs) && LoadShader("sun_shadows.frag", fs) &&
+                          lighting.MakeShadows(vs, fs);
+            if (!shadowReady) { gConsole.Print("Shadow pipeline unavailable. Using unshadowed lighting."); };
+        };
+        if (shadowReady && lighting.reservoir.enabled && !reservoirTried)
+        {
+            reservoirTried = true;
+            array<u8> vs;
+            array<u8> fs;
+            if (!LoadShader("inspect.vert", vs) || !LoadShader("reservoir.frag", fs) ||
+                !lighting.reservoir.Make(vs, fs))
+            {
+                gConsole.Print("Temporal pipeline unavailable. Using regular point shadows.");
+            };
+        };
+        if (lighting.reservoir.enabled && lighting.reservoir.adaptive && !adaptiveTried &&
+            lighting.reservoir.pipeline.handle != cast<VkPipeline>(0))
+        {
+            adaptiveTried = true;
+            array<u8> vs;
+            array<u8> fs;
+            if (!LoadShader("inspect.vert", vs) || !LoadShader("adaptive.frag", fs) ||
+                !lighting.reservoir.MakeAdaptive(vs, fs))
+            {
+                gConsole.Print("Adaptive filter unavailable. Using fixed point history.");
+            };
+        };
+        castShadows = shadowReady;
+        shadowMask = shadowReady && mask;
+    };
+
+    bool Make()
+    {
+        array<u8> vs;
+        array<u8> fs;
+        PipelineSettings opaque;
+        buffer.withMotion = true;
+        buffer.Configure(opaque);
+        if (!LoadShader("spheres.vert", vs) || !LoadShader("spheres.frag", fs) ||
+            !geometry.Make("G-buffer", vs, fs, opaque)) { return false; };
+        if (!LoadShader("inspect.vert", vs) || !LoadShader("lighting.frag", fs) ||
+            !lighting.Make(vs, fs) || !SetupTiles(lighting)) { return false; };
+        PipelineSettings display;
+        display.color = gFrames.format;
+        return LoadShader("inspect.frag", fs) &&
+               inspection.Make("inspect G-buffer", vs, fs, display);
+    };
+
+    void Destroy()
+    {
+        adaptiveTried = false;
+        reservoirTried = false;
+        shadowTried = false;
+        shadowReady = false;
+        castShadows = false;
+        shadowMask = false;
+        stats.meter.Destroy();
+        rays.Destroy();
+        lighting.Destroy();
+        inspection.Destroy();
+        geometry.Destroy();
+        buffer.Destroy();
+    };
+
+    bool Draw(i32 mode)
+    {
+        i32 w = cast<i32>(gFrames.extent.width);
+        i32 h = cast<i32>(gFrames.extent.height);
+        UBO_View camera;
+        camera.proj = mat_perspective(1.04719755, cast<f32>(w) / cast<f32>(h), 1.0, 11.0);
+        camera.view = mat_translate({ -cameraX, 0.0, 0.0 });
+        mat4x4 vp = camera.view * camera.proj;
+        camera.ortho = previousVP;
+        lights.eye = { cameraX, 0.0, 0.0, 1.0 };
+        lights.inverseVP = mat_inverse(vp);
+        lighting.reservoir.projection = { camera.proj.rows[2].z, camera.proj.rows[3].z, 0.0, 0.0 };
+        if (mode < 0 || mode > 8) { mode = 0; };
+        if (rays.mode == 0)
+        {
+            if (!buffer.Resize(w, h)) { return false; };
+            if (lighting.measure) { gGpuTimers.Begin("geometry"); };
+            if (!buffer.Begin()) { return false; };
+            pointer view := camera;
+            gBindings.SetUniforms(UniformSlot.View, view);
+            gFrames.BindPipeline(geometry);
+            i32 vertices = 9 * 64 * 32 * 6;
+            if (ground) { vertices += 6; };
+            gFrames.Draw(0, vertices);
+            gFrames.EndPass();
+            previousVP = vp;
+            if (lighting.measure) { gGpuTimers.End(); };
+            if (mode == 0)
+            {
+                RayScene &scene;
+                if (castShadows) { scene := rays.scene; };
+                if (stats.paired)
+                {
+                    // Use the same surfaces, light list and TLAS for both draws.
+                    lighting.referencePass = true;
+                    lighting.pointShadows = 1;
+                    bool ok = lighting.DrawWithShadows(buffer, lights, scene, false);
+                    lighting.referencePass = false;
+                    lighting.pointShadows = 2;
+                    if (!ok || !stats.meter.Record(lighting.hdr, 0)) { return false; };
+                };
+                if (!lighting.DrawWithShadows(buffer, lights, scene, shadowMask)) { return false; };
+                if (stats.paired && !stats.meter.Record(lighting.hdr, 256)) { return false; };
+                if (shadowMask || (lighting.reservoir.ready && lighting.reservoir.debugView > 0)) { mode = 9; };
+            };
+        };
+        Inspection inspect;
+        inspect.inverseVP = lights.inverseVP;
+        if (rays.mode == 0) { inspect.textures = buffer.Textures(); };
+        inspect.options = { mode, w, h, lighting.hdr.index };
+        if (rays.mode != 0) { inspect.options.x = rays.mode; };
+        inspect.exposure.x = exposure;
+        pointer p := inspect;
+        gBindings.SetUniforms(UniformSlot.Material, p);
+        if (lighting.measure) { gGpuTimers.Begin("display"); };
+        gFrames.BeginPass({ 0.0, 0.0, 0.0, 1.0 });
+        if (rays.mode != 0)
+        {
+            gFrames.BindPipeline(rays.pipeline);
+            rays.scene.Bind(VkPipelineBindPoint.VK_PIPELINE_BIND_POINT_GRAPHICS);
+        }
+        else { gFrames.BindPipeline(inspection); };
+        gFrames.Draw(0, 3);
+        gFrames.EndPass();
+        if (lighting.measure) { gGpuTimers.End(); };
+        return true;
+    };
+};

@@ -1,0 +1,385 @@
+// Read every decoded surface channel through the same display pass as run_deferred.
+import "../../examples/deferred/demo.vc";
+
+i32 gFailed;
+void check(string &what, bool ok) { if (!ok) { print("FAILED: {}\n", what); gFailed += 1; }; };
+
+// Whether the pixel at a fraction of the width and height is about this colour, in sRGB.
+bool is(Screenshot &shot, f32 x, f32 y, i32 r, i32 g, i32 b)
+{
+    i32 at = (cast<i32>(y * cast<f32>(shot.height)) * shot.width + cast<i32>(x * cast<f32>(shot.width))) * 4;
+    array<i32, 3> wanted = { r, g, b };
+    iterate<i, w> wanted { if (abs_i32(cast<i32>(shot.pixels[at + i]) - w) > 6) { return false; }; };
+    return true;
+};
+
+void inspect(DeferredDemo &demo, i32 mode, i32 r, i32 g, i32 b)
+{
+    Screenshot shot;
+    gWindow.PollEvents();
+    if (!gFrames.Begin()) { check("begin", false); return; };
+    if (!demo.Draw(mode))
+    {
+        check("geometry pass", false);
+        gFrames.BeginPass({ 0.0, 0.0, 0.0, 1.0 });
+        gFrames.EndPass();
+        gFrames.End();
+        return;
+    };
+    if (!gFrames.EndAndCapture(shot)) { check("capture", false); return; };
+    check(string.format("centre mode {}", mode), is(shot, 0.5, 0.5, r, g, b));
+    if (mode == 0)
+    {
+        check("lit resize", demo.lighting.hdr.width == shot.width && demo.lighting.hdr.height == shot.height);
+        if (demo.lights.counts.x == 0 && demo.lights.sunRadiance.x == 0.0 && demo.lights.ambient.x == 0.0)
+        {
+            check("emission without lights", is(shot, 0.5, 0.836, 124, 213, 231));
+        };
+        return;
+    };
+    check("clear depth background", is(shot, 0.02, 0.02, 0, 0, 0));
+    if (mode == 6)
+    {
+        // Bottom centre stripe emits (0.25, 2, 4) before c / (1+c).
+        check("HDR", is(shot, 0.5, 0.836, 124, 213, 231));
+    };
+    if (mode == 8)
+    {
+        // Project the front of the top left sphere (-1.67, 1.67, 4.3).
+        f32 x = 0.5 - 0.336 * cast<f32>(shot.height) / cast<f32>(shot.width);
+        check("world axes", is(shot, x, 0.164, 130, 228, 175));
+        print("{} by {}\n", shot.width, shot.height);
+    };
+};
+
+void testLighting(DeferredDemo &demo)
+{
+    DeferredLights &lights := demo.lights;
+    check("reject zero range", !lights.AddPoint({ 0.0, 0.0, 0.0, 0.0 }, { 1.0, 1.0, 1.0, 0.0 }));
+    countup<i> 1..4096
+    {
+        check("point capacity", lights.AddPoint({ 0.0, 0.0, 0.0, 1.0 }, { 1.0, 1.0, 1.0, 0.0 }));
+    };
+    check("point limit", !lights.AddPoint({ 0.0, 0.0, 0.0, 1.0 }, { 1.0, 1.0, 1.0, 0.0 }));
+    lights.ClearPoints();
+    inspect(demo, 0, 0, 0, 0);
+    lights.ambient = { 1.0, 1.0, 1.0, 0.0 };
+    inspect(demo, 0, 37, 101, 132);      // albedo * 0.5 non-metal fraction * 0.75 AO
+    lights.ambient = { 0.0, 0.0, 0.0, 0.0 };
+    lights.sunDirection = { 0.0, 0.0, -1.0, 0.0 };
+    lights.sunRadiance = { 1.0, 1.0, 1.0, 0.0 };
+    // At normal incidence the GGX specular term is F0 / (4 * pi * roughness^4).
+    inspect(demo, 0, 100, 174, 200);
+    demo.exposure = 2.0;
+    inspect(demo, 0, 131, 203, 222);
+    demo.exposure = 1.0;
+    lights.sunDirection.z = 1.0;
+    inspect(demo, 0, 0, 0, 0);
+    // The front surface at z=4.3 is two units from both lights.
+    lights.AddPoint({ 0.0, 0.0, 2.3, 1.0 }, { 4.0, 4.0, 4.0, 0.0 });
+    inspect(demo, 0, 0, 0, 0);
+    lights.AddPoint({ 0.0, 0.0, 2.3, 2.5 }, { 4.0, 4.0, 4.0, 0.0 });
+    inspect(demo, 0, 62, 125, 154);
+};
+
+bool captureLights(DeferredDemo &demo, Screenshot &shot)
+{
+    gWindow.PollEvents();
+    if (!gFrames.Begin()) { return false; };
+    if (!demo.Draw(0))
+    {
+        gFrames.BeginPass({ 0.0, 0.0, 0.0, 1.0 });
+        gFrames.EndPass();
+        gFrames.End();
+        return false;
+    };
+    return gFrames.EndAndCapture(shot);
+};
+
+void compareLights(DeferredDemo &demo)
+{
+    Screenshot reference;
+    Screenshot tiled;
+    demo.lighting.tiled = false;
+    bool ok = captureLights(demo, reference);
+    demo.lighting.tiled = true;
+    if (!ok || !captureLights(demo, tiled) || tiled.pixels.size() != reference.pixels.size())
+    {
+        check("lighting comparison capture", false);
+        return;
+    };
+    iterate<i, pixel> reference.pixels
+    {
+        if (abs_i32(cast<i32>(pixel) - cast<i32>(tiled.pixels[i])) > 2)
+        {
+            check(string.format("tiled differs at byte {}", i), false);
+            return;
+        };
+    };
+};
+
+void testShadows(DeferredDemo &demo)
+{
+    // At 400x300 the ray through (0.38, 0.90) hits the floor between two
+    // spheres. The bottom left sphere blocks its path to the sun.
+    demo.ground = true;
+    demo.lights.sunDirection = { -0.55, 0.8, -0.65, 0.0 };
+    demo.lights.sunRadiance = { 3.0, 3.0, 3.0, 0.0 };
+    demo.SetShadows(true, true);
+    Screenshot shot;
+    if (gGpu.rayQueries)
+    {
+        check("shadow pipeline", demo.castShadows && demo.shadowMask);
+        demo.exposure = 0.0;
+        if (captureLights(demo, shot))
+        {
+            check("occluded floor", is(shot, 0.38, 0.90, 0, 0, 0));
+            check("visible floor", is(shot, 0.10, 0.90, 255, 255, 255));
+            check("no self shadow", is(shot, 0.5, 0.5, 255, 255, 255));
+            check("mask background", is(shot, 0.02, 0.02, 0, 0, 0));
+        }
+        else { check("shadow capture", false); };
+        demo.exposure = 1.0;
+        demo.SetShadows(true, false);
+        check("direct sun blocked", captureLights(demo, shot) && is(shot, 0.38, 0.90, 0, 0, 0));
+        demo.lights.ambient = { 0.25, 0.25, 0.25, 0.0 };
+        check("ambient survives", captureLights(demo, shot) && is(shot, 0.38, 0.90, 90, 90, 90));
+        demo.lights.ambient = { 0.0, 0.0, 0.0, 0.0 };
+        demo.lights.AddPoint({ -0.72, -1.4, 5.19, 2.0 }, { 4.0, 0.0, 0.0, 0.0 });
+        check("point survives", captureLights(demo, shot) && is(shot, 0.38, 0.90, 152, 0, 0));
+        compareLights(demo);
+        demo.lights.ClearPoints();
+    }
+    else { check("no shadow support", !demo.castShadows && !demo.shadowMask); };
+    demo.SetShadows(false, false);
+    check("sun restored", captureLights(demo, shot) && is(shot, 0.38, 0.90, 131, 131, 131));
+    demo.ground = false;
+    demo.lights.sunRadiance = { 0.0, 0.0, 0.0, 0.0 };
+};
+
+void testPointShadows(DeferredDemo &demo)
+{
+    demo.ground = true;
+    DeferredLights &lights := demo.lights;
+    Screenshot shot;
+    // This segment passes through the bottom left sphere at (-1.67,-1.67,5).
+    vec4 behind = { -2.394, -0.94, 4.825, 5.0 };
+    lights.AddPoint(behind, { 24.0, 0.0, 0.0, 0.0 });
+    check("unshadowed point", captureLights(demo, shot) && is(shot, 0.38, 0.90, 158, 0, 0));
+    demo.lighting.pointShadows = 1;
+    demo.SetShadows(false, false);
+    if (gGpu.rayQueries)
+    {
+        check("point only pipeline", demo.castShadows && !demo.lighting.sunShadows);
+        check("blocked point", captureLights(demo, shot) && is(shot, 0.38, 0.90, 0, 0, 0));
+        // The same sphere beyond the light must not interfere. Only green reaches the floor.
+        lights.AddPoint({ -1.09, -2.25, 5.14, 1.0 }, { 0.0, 0.4, 0.0, 0.0 });
+        check("finite segment", captureLights(demo, shot) && is(shot, 0.38, 0.90, 0, 184, 0));
+        compareLights(demo);
+        demo.lighting.pointShadows = 2;
+        demo.lighting.raySamples = 2;
+        demo.lighting.freezeRays = true;
+        check("budget covers both", captureLights(demo, shot) && is(shot, 0.38, 0.90, 0, 184, 0));
+        // The two contributors fit the budget. Both HDR reductions must agree.
+        demo.stats.paired = true;
+        demo.lighting.measure = true;
+        i32 slot = gFrames.index;
+        if (captureLights(demo, shot))
+        {
+            vec3 a = demo.stats.meter.Mean(slot, 0, shot.width * shot.height);
+            vec3 b = demo.stats.meter.Mean(slot, 256, shot.width * shot.height);
+            vec3 diff = a - b;
+            check("paired linear HDR", a.x > 0.0 && a.y > 0.0 && diff.length() < 0.0001);
+        }
+        else { check("paired capture", false); };
+        demo.stats.paired = false;
+        demo.lighting.measure = false;
+        demo.lighting.raySamples = 1;
+        compareLights(demo);
+        // Eight identical visible lights sampled with one ray must recover the whole sum.
+        lights.ClearPoints();
+        countup<i> 1..8 { lights.AddPoint({ -0.72, -1.4, 5.19, 2.0 }, { 0.5, 0.0, 0.0, 0.0 }); };
+        check("weighted estimate", captureLights(demo, shot) && is(shot, 0.38, 0.90, 152, 0, 0));
+        ReservoirHistory &history := demo.lighting.reservoir;
+        history.enabled = true;
+        demo.SetShadows(false, false);
+        history.debugView = 2;
+        check("fresh reservoir", captureLights(demo, shot) && is(shot, 0.38, 0.90, 255, 0, 0));
+        check("reused reservoir", captureLights(demo, shot) && is(shot, 0.38, 0.90, 0, 255, 0));
+        history.Reset();
+        check("reset reservoir", captureLights(demo, shot) && is(shot, 0.38, 0.90, 255, 0, 0));
+        // Keep drawing fresh proposals while radiance accumulates independently.
+        history.limit = 1;
+        history.filterLimit = 2;
+        history.debugView = 3;
+        check("filter independent of H1", captureLights(demo, shot) && is(shot, 0.38, 0.90, 49, 49, 49));
+        history.filter = false;
+        check("filter bypass", captureLights(demo, shot) && is(shot, 0.38, 0.90, 34, 34, 34));
+        history.limit = 8;
+        history.filter = true;
+        history.filterLimit = 16;
+        history.debugView = 0;
+        demo.stats.paired = true;
+        check("paired reservoir", captureLights(demo, shot) && is(shot, 0.38, 0.90, 152, 0, 0));
+        demo.stats.paired = false;
+        history.adaptive = true;
+        demo.SetShadows(false, false);
+        check("adaptive pipeline", history.UseAdaptive());
+        history.debugView = 3;
+        check("adaptive resets history", captureLights(demo, shot) && is(shot, 0.38, 0.90, 34, 34, 34));
+        check("adaptive history grows", captureLights(demo, shot) && is(shot, 0.38, 0.90, 49, 49, 49));
+        history.debugView = 0;
+        demo.stats.paired = true;
+        check("adaptive paired output", captureLights(demo, shot) && is(shot, 0.38, 0.90, 152, 0, 0));
+        demo.stats.paired = false;
+        lights.ClearPoints();
+        check("adaptive empty", captureLights(demo, shot) && is(shot, 0.38, 0.90, 0, 0, 0));
+        history.adaptive = false;
+        check("empty reservoir", captureLights(demo, shot) && is(shot, 0.38, 0.90, 0, 0, 0));
+        history.enabled = false;
+        check("empty sample", captureLights(demo, shot) && is(shot, 0.38, 0.90, 0, 0, 0));
+    }
+    else
+    {
+        check("point fallback", !demo.castShadows && captureLights(demo, shot) && is(shot, 0.38, 0.90, 158, 0, 0));
+    };
+    lights.ClearPoints();
+    demo.lighting.pointShadows = 0;
+    demo.lighting.freezeRays = false;
+    demo.lighting.raySamples = 2;
+    demo.SetShadows(false, false);
+    demo.ground = false;
+};
+
+void testTiles(DeferredDemo &demo)
+{
+    DeferredLights &lights := demo.lights;
+    lights.ClearPoints();
+    // All but the last bit of the last word should be rejected on every tile.
+    countup<i> 1..4095
+    {
+        lights.AddPoint({ 100.0, 100.0, 100.0, 1.0 }, { 1.0, 1.0, 1.0, 0.0 });
+    };
+    check("last light", lights.AddPoint({ 0.0, 0.0, 2.3, 2.5 }, { 4.0, 4.0, 4.0, 0.0 }));
+    inspect(demo, 0, 62, 125, 154);
+    demo.lighting.showTiles = true;
+    inspect(demo, 0, 0, 124, 175);       // one candidate after culling and tone mapping
+    demo.lighting.showTiles = false;
+    lights.ClearPoints();
+    // A non-multiple of 32 with overlapping spheres of influence.
+    countup<i> 0..128
+    {
+        f32 x = cast<f32>(i % 13 - 6) * 0.4;
+        f32 y = cast<f32>(i / 13 - 5) * 0.5;
+        lights.AddPoint({ x, y, 4.0, 0.9 }, { 0.05, 0.1, 0.2, 0.0 });
+    };
+    compareLights(demo);
+    SDL_SetWindowSize(gWindow.window, 317, 253);
+    SDL_SyncWindow(gWindow.window);
+    compareLights(demo);
+    lights.ClearPoints();
+    inspect(demo, 0, 0, 0, 0);
+    lights.AddPoint({ 0.0, 0.0, 2.3, 2.5 }, { 4.0, 4.0, 4.0, 0.0 });
+};
+
+// Record a single rigid instance in the current frame, then move it off
+// the centre ray. Four captures exercise both slots and reuse both TLASes.
+void testRayMotion(DeferredDemo &demo)
+{
+    array<RaySceneFrame, 2> slots;
+    RayScene saved = demo.rays.scene;
+    countup<i> 0..3
+    {
+        gWindow.PollEvents();
+        if (!gFrames.Begin()) { check("begin moving ray scene", false); break; };
+        RaySceneFrame &slot := slots[gFrames.index];
+        vec3 centre = { 0.0, 0.0, 5.0 };
+        if (i >= 2) { centre.x = 2.0; };
+        array<RayInstance> items;
+        items.append(MakeRayInstance(demo.rays.sphere, mat_translate(centre), 4));
+        if (!slot.Record(items))
+        {
+            check("record moving ray scene", false);
+            gFrames.BeginPass({ 0.0, 0.0, 0.0, 1.0 });
+            gFrames.EndPass();
+            gFrames.End();
+            break;
+        };
+        demo.rays.scene = slot.scene;
+        check("draw moving ray scene", demo.Draw(0));
+        demo.rays.scene = saved;
+        Screenshot shot;
+        if (!gFrames.EndAndCapture(shot)) { check("capture moving ray scene", false); break; };
+        if (i < 2) { check("instance blocks ray", is(shot, 0.5, 0.5, 188, 188, 255)); }
+        else { check("moved instance clears ray", is(shot, 0.5, 0.5, 0, 0, 0)); };
+    };
+    iterate<i, frame&> slots { frame.Destroy(); };
+};
+
+void test()
+{
+    gValidation = true;
+    gGpu.requestRays = true;
+    gLogFilters = { "nothing" };                                 // the device's name differs
+    gSettings.SetInt("windowWidth", 400);
+    gSettings.SetInt("windowHeight", 300);
+    check("window", gWindow.Open("G-buffer test", true));
+    check("gpu", gGpu.Start());
+    check("frames", gFrames.Start());
+    DeferredDemo demo;
+    if (demo.Make())
+    {
+        demo.rays.Select(1);
+        if (gGpu.rayQueries)
+        {
+            check("ray setup", demo.rays.ready && demo.rays.mode == 1);
+            Screenshot shot;
+            if (captureLights(demo, shot))
+            {
+                check("ray centre instance", is(shot, 0.5, 0.5, 188, 188, 255));
+                check("ray top left", is(shot, 0.283, 0.211, 137, 137, 255));
+                check("ray bottom right", is(shot, 0.717, 0.789, 225, 225, 255));
+                check("ray miss", is(shot, 0.02, 0.02, 0, 0, 0));
+            }
+            else { check("ray capture", false); };
+            if (demo.rays.ready) { testRayMotion(demo); };
+            demo.rays.Select(2);
+            check("ray distance", captureLights(demo, shot) && is(shot, 0.5, 0.5, 214, 214, 214));
+        }
+        else { check("raster fallback", demo.rays.mode == 0 && !demo.rays.ready); };
+        demo.rays.Select(0);
+        testShadows(demo);
+        testPointShadows(demo);
+        inspect(demo, 1, 63, 170, 231);
+        inspect(demo, 2, 188, 188, 0);
+        inspect(demo, 3, 170, 170, 170);
+        inspect(demo, 4, 188, 188, 188);
+        inspect(demo, 5, 225, 225, 225);
+        inspect(demo, 6, 0, 0, 0);
+        inspect(demo, 7, 237, 237, 237);
+        inspect(demo, 8, 188, 188, 175);
+        testLighting(demo);
+        testTiles(demo);
+        SDL_SetWindowSize(gWindow.window, 640, 200);
+        SDL_SyncWindow(gWindow.window);
+        inspect(demo, 0, 62, 125, 154);
+        inspect(demo, 8, 188, 188, 175);
+    }
+    else { check("pipelines", false); };
+    gGpu.WaitIdle();
+    demo.Destroy();
+    gFrames.Stop();
+    gGpu.Stop();
+    gWindow.Close();
+    gSettings.settings.free();
+    gLogFilters.free();
+    gLogger.early.free();
+};
+
+i32 main()
+{
+    i32 before = heapAllocations();
+    test();
+    print("{} validation problems, {} failed, {} leaked\n", gGpu.problems.load(), gFailed, heapAllocations() - before);
+    return gFailed;
+};

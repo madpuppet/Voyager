@@ -1,0 +1,85 @@
+// No Vulkan device needed for layout, limits and per-frame slot checks.
+import "render/deferred_lighting.vc";
+
+i32 failures;
+void check(string &name, bool ok) { if (!ok) { print("FAILED: {}\n", name); failures += 1; }; };
+
+void test()
+{
+    gCmdLineArgs.append({ "fps.limit", "60", false });
+    gConsole.Start();
+    gFramePacing.Start();
+    check("startup limit", gCmdLineArgs[0].used && gFramePacing.limit.load() == 60);
+    gConsole.Run("fps.limit=120");
+    check("runtime limit", gFramePacing.limit.load() == 120);
+    gConsole.Run("fps.limit=0");
+    check("uncap", gFramePacing.limit.load() == 0);
+    gConsole.Stop();
+    gCmdLineArgs.free();
+    FramePacing clock;
+    check("uncapped", clock.Schedule(100, 120000, 0) == 0);
+    check("first frame", clock.Schedule(100, 120000, 60) == 0);
+    check("60 fps", clock.Schedule(500, 120000, 60) == 1600);
+    check("oversleep", clock.Schedule(2140, 120000, 60) == 1960);
+    check("stall", clock.Schedule(20000, 120000, 60) == 0);
+    check("change rate", clock.Schedule(20100, 120000, 120) == 0 && clock.Schedule(20200, 120000, 120) == 900);
+    check("disable", clock.Schedule(20300, 120000, 0) == 0);
+    check("std430 stride", DeferredPoint.reflect.size == 32);
+    check("std140 header", LightUniforms.reflect.size == 208);
+    ReservoirHistory history;
+    PixelFormatInfo fp32 = PixelFormatFind(PixelFormat.R32G32B32A32_SFLOAT);
+    check("RGB and weight precision", fp32.bytes == 16 && fp32.format == VkFormat.VK_FORMAT_R32G32B32A32_SFLOAT);
+    history.limit = 1;
+    check("independent filter", history.FilterCountLimit() == 16);
+    history.filterLimit = 99;
+    check("filter cap", history.FilterCountLimit() == 64);
+    history.filter = false;
+    check("filter bypass", history.FilterCountLimit() == 1);
+    check("no first frame", !history.CanReuse(1, 12, 512));
+    history.Commit(1, 12, 512);
+    check("previous frame", history.next == 1 && history.CanReuse(2, 12, 512));
+    check("reject stale", !history.CanReuse(3, 12, 512) && !history.CanReuse(2, 13, 512) && !history.CanReuse(2, 12, 1));
+    history.Reset();
+    check("camera cut", !history.CanReuse(2, 12, 512));
+    DeferredLighting lighting;
+    ivec4 settings = lighting.RaySettings(21);
+    check("ray defaults", settings.x == 0 && settings.y == 2 && settings.z == 21 && settings.w == 1);
+    lighting.pointShadows = 2;
+    lighting.raySamples = 999;
+    lighting.sunShadows = false;
+    lighting.freezeRays = true;
+    settings = lighting.RaySettings(92);
+    check("ray controls", settings.x == 2 && settings.y == 8 && settings.z == 0 && settings.w == 0);
+    lighting.raySamples = 0;
+    settings = lighting.RaySettings(93);
+    check("minimum budget", settings.y == 1);
+    check("tile count", TileCount(1) == 1 && TileCount(16) == 1 && TileCount(17) == 2 && TileCount(1080) == 68);
+    check("word boundaries", TileWords(0) == 0 && TileWords(1) == 2 && TileWords(32) == 2 && TileWords(33) == 3);
+    check("summary boundaries", TileWords(1024) == 33 && TileWords(1025) == 35 && TileWords(4096) == 132);
+    DeferredLights lights;
+    countup<i> 0..4095
+    {
+        if (!lights.AddPoint({ cast<f32>(i), 0.0, 1.0, 1.0 }, { 1.0, 1.0, 1.0, 0.0 })) { check("capacity", false); return; };
+    };
+    check("limit", !lights.AddPoint({ 1.0, 2.0, 3.0, 4.0 }, { 1.0, 1.0, 1.0, 0.0 }));
+    check("last", lights.points[4095].positionRange.x == 4095.0 && lights.counts.x == 4096);
+    lights.ClearPoints();
+    check("clear", lights.points.size() == 0 && lights.counts.x == 0);
+    LightFrame frame;
+    LightStorage &a := frame.Acquire();
+    a.points.size = 11;
+    LightStorage &b := frame.Acquire();
+    b.points.size = 22;
+    check("distinct uploads", frame.slots.size() == 2 && frame.slots[0].points.size == 11);
+    gGpu.frame.add(2);
+    LightStorage &again := frame.Acquire();
+    check("reuse", again.points.size == 11 && frame.used == 1);
+};
+
+i32 main()
+{
+    i32 before = heapAllocations();
+    test();
+    print("{} failed, {} leaked\n", failures, heapAllocations() - before);
+    return failures;
+};

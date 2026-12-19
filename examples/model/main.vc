@@ -2,9 +2,13 @@
 // it's running to see it change. Click for the next model.
 //   vizcomp examples\Voyager.vzp run_model -- [assets=../TrainDefense2/assets] [models=viking_room,male_body] [validation=1]
 import "assets/assets.vc";
+import "../deferred/setup.vc";
 import "core/cmdline.vc";
 import "core/settings.vc";
 import "core/time.vc";
+
+bool gUseDeferred;
+DeferredScene gOpaque;
 
 string gAssetFolder = "../TrainDefense2/assets";
 string gModels = "viking_room,male_body";
@@ -15,6 +19,8 @@ i32 main(array<string> &args)
     p := gValidation; CmdLineAdd("validation", "check Vulkan calls", p);
     p := gAssetFolder; CmdLineAdd("assets", "the folder of source files", p);
     p := gModels; CmdLineAdd("models", "which .obj models to show", p);
+    p := gUseDeferred; CmdLineAdd("render.deferred", "light compatible opaque meshes through the G-buffer", p);
+    AddTemporalCommands();
     CmdLineParse(args);
     PlatformMakeFolder("build/local");
     PlatformMakeFolder("build/model_data");
@@ -25,6 +31,7 @@ i32 main(array<string> &args)
     if (!gWindow.Open("Voyager model", false) || !gGpu.Start() || !gFrames.Start()) { return 1; };
 
     i32 mainPass = AddRenderPass("main", PixelFormatFind(PixelFormat.R8G8B8A8_UNORM).format, PixelFormatFind(PixelFormat.D32_SFLOAT).format);
+    gOpaque.pass = mainPass;
     i32 tonemapPass = AddRenderPass("tonemap", gFrames.format, VkFormat.VK_FORMAT_UNDEFINED);
     gAssets.Start();
     Texture &sceneColor := MakeTargetTexture("sceneColor", 1280, 720, PixelFormat.R8G8B8A8_UNORM);
@@ -40,12 +47,14 @@ i32 main(array<string> &args)
     {
         if ((gWindow.pressed & MouseButton.Left) != MouseButton.None)
         {
+            gOpaque.history.Reset();
             gAssets.Release(model);
             shown = (shown + 1) % names.size();
             model := GetMesh(names[shown]);
         };
         if (SecondsSince(checked) >= 1.0) { gAssets.Refresh(); checked = timer_now(); };
         gAssets.Update();
+        SetDeferred(gOpaque, gUseDeferred);
         if (!gFrames.Begin()) { sleep_ms(10); continue; };
         i32 width = cast<i32>(gFrames.extent.width);
         i32 height = cast<i32>(gFrames.extent.height);
@@ -63,16 +72,21 @@ i32 main(array<string> &args)
         };
         f32 far = model.bounds.size.length() * 0.9 + 0.01;
         vec3 eye = { middle.x + sinf(turn) * far, middle.y + far * 0.6, middle.z + cosf(turn) * far };
-        UBO_View view;
-        view.view = mat_inverse(mat_look_at(eye, middle, { 0.0, 1.0, 0.0 }));
-        view.proj = mat_perspective(0.9, cast<f32>(width) / cast<f32>(height), far * 0.05, far * 4.0);
+        View camera;
+        camera.camera = mat_look_at(eye, middle, { 0.0, 1.0, 0.0 });
+        camera.fov = 0.9;
+        camera.nearPlane = far * 0.05;
+        camera.farPlane = far * 4.0;
+        UBO_View view = camera.Uniforms(cast<f32>(width) / cast<f32>(height));
         p := view;
         gBindings.SetUniforms(UniformSlot.View, p);
-        p := place;
-        gBindings.SetUniforms(UniformSlot.Model, p);
+        SurfaceSettings surface;
+        surface.motionId = 1;
+        gOpaque.Submit(model, place, surface);
+        gOpaque.Prepare(camera, width, height);
 
         gFrames.BeginTexturePass(sceneColor.gpu, sceneDepth.gpu, { 0.0, 0.7, 1.0, 0.0 });
-        model.Draw(mainPass);
+        gOpaque.Draw();
         gFrames.EndPass();
         gFrames.BeginPass({ 0.0, 0.0, 0.0, 1.0 });
         if (tonemap.Bind(tonemapPass)) { gFrames.Draw(0, 3); };
@@ -80,6 +94,7 @@ i32 main(array<string> &args)
         gFrames.End();
     };
 
+    gOpaque.Destroy();
     gAssets.Stop();
     gFrames.Stop();
     gGpu.Stop();

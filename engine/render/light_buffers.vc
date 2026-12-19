@@ -1,0 +1,126 @@
+// Set 2. Each draw has its own set and storage until the corresponding frame fence
+// signals. Never update descriptors or mapped data still used by earlier commands.
+import "gfx/frames.vc";
+
+i32 kMaxPointLights = 4096;            // 128 mask words in light_tiles.comp
+struct DeferredPoint { vec4 positionRange; vec4 intensity; };
+
+i32 TileCount(i32 pixels) { return (pixels + 15) / 16; };
+i32 TileWords(i32 count)
+{
+    i32 masks = (count + 31) / 32;
+    return masks + (masks + 31) / 32;    // summary bit for each nonempty mask
+};
+
+struct LightStorage
+{
+    VkDescriptorPool pool;
+    VkDescriptorSet descriptors;
+    GpuBuffer points;
+    GpuBuffer masks;
+
+    void Free()
+    {
+        vkDestroyDescriptorPool(gGpu.device, pool, nullptr);
+        gGpu.DestroyBuffer(points);
+        gGpu.DestroyBuffer(masks);
+        pool = cast<VkDescriptorPool>(0);
+    };
+
+    bool AllocateSet()
+    {
+        VkDescriptorPoolSize size = { VkDescriptorType.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2 };
+        VkDescriptorPoolCreateInfo info;
+        info.maxSets = 1;
+        info.poolSizeCount = 1;
+        info.pPoolSizes := size;
+        if (!VkOk(vkCreateDescriptorPool(gGpu.device, info, nullptr, pool), "vkCreateDescriptorPool")) { return false; };
+        VkDescriptorSetAllocateInfo alloc;
+        alloc.descriptorPool = pool;
+        alloc.descriptorSetCount = 1;
+        alloc.pSetLayouts := gBindings.lightLayout;
+        if (VkOk(vkAllocateDescriptorSets(gGpu.device, alloc, descriptors), "vkAllocateDescriptorSets")) { return true; };
+        Free();
+        return false;
+    };
+
+    bool Ensure(GpuBuffer &buffer, u64 bytes, u32 binding, bool mapped)
+    {
+        if (bytes <= buffer.size) { return true; };
+        GpuBuffer next;
+        if (!gGpu.MakeBuffer(bytes, VkBufferUsageFlags.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, mapped, next))
+        {
+            gGpu.DestroyBuffer(next);
+            return false;
+        };
+        gGpu.DestroyBuffer(buffer);
+        buffer = next;
+        VkDescriptorBufferInfo block = { buffer.buffer, 0, bytes };
+        VkWriteDescriptorSet write;
+        write.dstSet = descriptors;
+        write.dstBinding = binding;
+        write.descriptorCount = 1;
+        write.descriptorType = VkDescriptorType.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        write.pBufferInfo := block;
+        vkUpdateDescriptorSets(gGpu.device, 1, write, 0, nullptr);
+        return true;
+    };
+
+    bool Upload(array<DeferredPoint> &source, u64 maskBytes)
+    {
+        if (pool == cast<VkDescriptorPool>(0) && !AllocateSet()) { return false; };
+        // Fixed 128 KiB upload allocation avoids reallocations while animating the count.
+        if (!Ensure(points, cast<u64>(kMaxPointLights) * 32, 0, true) || !Ensure(masks, maskBytes, 1, false)) { return false; };
+        if (source.size() > 0)
+        {
+            rawptr first := source[0];
+            memcpy(points.mapped, first, cast<u64>(source.size()) * 32);
+        };
+        return true;
+    };
+
+    void Bind(VkPipelineBindPoint point)
+    {
+        vkCmdBindDescriptorSets(gFrames.commands, point, gBindings.layout, 2, 1, descriptors, 0, nullptr);
+    };
+};
+
+struct LightFrame
+{
+    array<LightStorage> slots;
+    u64 frame;
+    i32 used;
+
+    LightStorage &Acquire()
+    {
+        u64 now = gGpu.frame.load();
+        if (frame != now) { frame = now; used = 0; };
+        if (used == slots.size()) { LightStorage fresh; slots.append(fresh); };
+        used += 1;
+        return slots[used - 1];
+    };
+
+    void Destroy()
+    {
+        iterate<i, slot&> slots
+        {
+            LightStorage old = slot;
+            gGpu.Later([old] () { old.Free(); });
+        };
+        slots.free();
+        used = 0;
+    };
+};
+
+void LightMaskBarrier()
+{
+    VkMemoryBarrier2 barrier;
+    barrier.srcStageMask = VkPipelineStageFlags2.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+    barrier.srcAccessMask = VkAccessFlags2.VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+    barrier.dstStageMask = VkPipelineStageFlags2.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+    barrier.dstAccessMask = VkAccessFlags2.VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
+    VkDependencyInfo sync;
+    sync.memoryBarrierCount = 1;
+    sync.pMemoryBarriers := barrier;
+    vkCmdPipelineBarrier2(gFrames.commands, sync);
+};

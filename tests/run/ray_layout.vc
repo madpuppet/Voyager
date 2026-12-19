@@ -1,0 +1,34 @@
+import "../../examples/deferred/rays.vc";
+
+i32 failed;
+void check(string &what, bool ok) { if (!ok) { print("FAILED: {}\n", what); failed += 1; }; };
+
+void test()
+{
+    check("features", RayQueryFeatures.reflect.size == 24 && AccelerationFeatures.reflect.size == 40 && AccelerationProperties.reflect.size == 64);
+    check("geometry", RayTriangles.reflect.size == 64 && RayInstanceData.reflect.size == 32 && RayGeometry.reflect.size == 96);
+    check("build", RayBuild.reflect.size == 80 && RaySizes.reflect.size == 40 && RayRange.reflect.size == 16);
+    check("handles", RayCreate.reflect.size == 64 && RayAddress.reflect.size == 24 && RayWrite.reflect.size == 32);
+    check("alignment", AlignScratch(512, 256) == 512 && AlignScratch(513, 256) == 768);
+    RayStructure mesh;
+    mesh.address = 12345678;
+    mat4x4 model = mat_translate({ 2.0, 3.0, 4.0 });
+    model[1].x = 0.25;
+    RayInstance item = MakeRayInstance(mesh, model, 0xabcdef);
+    check("transpose", item.x.y == 0.25 && item.y.x == 0.0 && item.x.w == 2.0 && item.y.w == 3.0 && item.z.w == 4.0);
+    check("instance", RayInstance.reflect.size == 64 && item.idMask == 0xffabcdef && item.offsetFlags == 0 && item.reference == mesh.address);
+    array<vec3> vertices;
+    array<u32> indices;
+    RaySphere(vertices, indices);
+    check("sphere counts", vertices.size() == 1986 && indices.size() == 11904);
+    iterate<i, index> indices { if (index >= cast<u32>(vertices.size())) { check("sphere index", false); break; }; };
+    check("seam", SphereIndex(0, 8) == SphereIndex(64, 8));
+};
+
+i32 main()
+{
+    i32 before = heapAllocations();
+    test();
+    print("{} failed, {} leaked\n", failed, heapAllocations() - before);
+    return failed;
+};

@@ -1,0 +1,79 @@
+// Optional Vulkan 1.3 device features. No ray tracing pipeline or shader binding table.
+import "vulkan.vc";
+
+extern i32 voyager_load_ray_query(VkDevice device);
+VkDescriptorType kRayDescriptor = cast<VkDescriptorType>(1000150000);
+
+// ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR and SHADER_DEVICE_ADDRESS.
+VkBufferUsageFlags kRayInput = cast<VkBufferUsageFlags>(0x80000) | VkBufferUsageFlags.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
+
+struct RayQueryFeatures
+{
+    i32 sType = 1000348013;
+    rawptr pNext;
+    u32 rayQuery;
+};
+struct AccelerationFeatures
+{
+    i32 sType = 1000150013;
+    rawptr pNext;
+    u32 accelerationStructure;
+    u32 captureReplay;
+    u32 indirectBuild;
+    u32 hostCommands;
+    u32 updateAfterBind;
+};
+struct AccelerationProperties
+{
+    i32 sType = 1000150014;
+    rawptr pNext;
+    u64 maxGeometryCount;
+    u64 maxInstanceCount;
+    u64 maxPrimitiveCount;
+    u32 perStage;
+    u32 perStageUpdate;
+    u32 perSet;
+    u32 perSetUpdate;
+    u32 scratchAlignment;
+};
+
+bool HasRayExtensions(VkPhysicalDevice physical)
+{
+    u32 count;
+    if (vkEnumerateDeviceExtensionProperties(physical, nullptr, count, nullptr) != VkResult.VK_SUCCESS || count == 0) { return false; };
+    array<VkExtensionProperties> list;
+    list.set_size(cast<i32>(count));
+    if (vkEnumerateDeviceExtensionProperties(physical, nullptr, count, list[0]) != VkResult.VK_SUCCESS) { return false; };
+    bool acceleration;
+    bool query;
+    bool deferred;
+    iterate<i, item&> list
+    {
+        rawptr p := item.extensionName;
+        string name = string_from_c(p);
+        if (name == "VK_KHR_acceleration_structure") { acceleration = true; };
+        if (name == "VK_KHR_ray_query") { query = true; };
+        if (name == "VK_KHR_deferred_host_operations") { deferred = true; };
+    };
+    return acceleration && query && deferred;
+};
+
+bool ProbeRays(VkPhysicalDevice physical, AccelerationProperties &limits)
+{
+    if (!HasRayExtensions(physical)) { return false; };
+    VkPhysicalDeviceFeatures2 features;
+    AccelerationFeatures acceleration;
+    RayQueryFeatures query;
+    features.pNext := acceleration;
+    acceleration.pNext := query;
+    vkGetPhysicalDeviceFeatures2(physical, features);
+    if (acceleration.accelerationStructure == 0 || query.rayQuery == 0) { return false; };
+    VkFormatProperties format;
+    vkGetPhysicalDeviceFormatProperties(physical, VkFormat.VK_FORMAT_R32G32B32_SFLOAT, format);
+    VkFormatFeatureFlags vertex = cast<VkFormatFeatureFlags>(0x20000000);
+    if ((format.bufferFeatures & vertex) != vertex) { return false; };
+    VkPhysicalDeviceProperties2 properties;
+    properties.pNext := limits;
+    vkGetPhysicalDeviceProperties2(physical, properties);
+    return limits.scratchAlignment > 0 && limits.perStage > 0 && limits.perSet > 0;
+};

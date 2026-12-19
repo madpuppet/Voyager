@@ -1,0 +1,240 @@
+// A translated camera, textured static mesh, tangent normal and forward glass.
+// No external game files are required.
+import "../../examples/deferred/setup.vc";
+
+i32 gFailed;
+void check(string &what, bool ok) { if (!ok) { print("FAILED: {}\n", what); gFailed += 1; }; };
+void Put(string &name, string &text) { check("write " + name, gFileManager.SaveFile("src:" + name, text)); };
+
+DeferredScene gBatch;
+StaticMesh &gWall;
+StaticMesh &gPbr;
+Texture &gMask;
+bool gPaint;
+StaticMesh &gGlass;
+Texture &gRed;
+Texture &gNormal;
+View gCamera;
+bool gMap;
+bool gOccluder;
+f32 gGlassZ = 3.0;
+bool gLit;
+f32 gWallX = 1.0;
+f32 gWallY;
+i64 gId = 42;
+
+void Submit()
+{
+    GpuTexture &none;
+    gFrames.BeginTexturePass(gRed.gpu, none, { 1.0, 0.0, 0.0, 1.0 });
+    gFrames.EndPass();
+    gFrames.BeginTexturePass(gNormal.gpu, none, { 1.0, 0.5, 0.5, 1.0 });
+    gFrames.EndPass();
+    gFrames.BeginTexturePass(gMask.gpu, none, { 0.25, 0.0, 0.0, 1.0 });
+    gFrames.EndPass();
+    UBO_Model place;
+    SurfaceSettings settings;
+    settings.motionId = gId;
+    place.model = mat_translate({ gWallX, gWallY, 2.0 });
+    if (gMap) { settings.normalMap := gNormal; };
+    if (gPaint) { gBatch.Submit(gPbr, place, settings); }
+    else { gBatch.Submit(gWall, place, settings); };
+    if (gOccluder)
+    {
+        settings.motionId = 100;
+        place.model = mat_translate({ 1.0, 0.0, 1.5 });
+        gBatch.Submit(gWall, place, settings);
+    };
+    place.model = mat_translate({ 1.0, 0.0, gGlassZ });
+    gBatch.Submit(gGlass, place, settings);
+    gBatch.PrepareScene(gRenderScenes.FindPass("main"));
+    gLit = gBatch.lit;
+};
+
+void Frame(string &name, i32 red, i32 green)
+{
+    Screenshot shot;
+    if (!gFrames.Begin()) { check("begin", false); return; };
+    gRenderScenes.Draw();
+    if (!gFrames.EndAndCapture(shot)) { check("capture", false); return; };
+    check("path " + name, gLit == gBatch.enabled);
+    i32 x = shot.width / 2;
+    if (gWallX < 0.5) { x = shot.width / 4; };
+    i32 at = (shot.width * (shot.height / 2) + x) * 4;
+    i32 r = cast<i32>(shot.pixels[at]);
+    i32 g = cast<i32>(shot.pixels[at+1]);
+    i32 blue = 0;
+    if (gBatch.temporalView == 4) { blue = red; };
+    check(string.format("{} got {} {}", name, r, g), abs_i32(r-red) <= 6 && abs_i32(g-green) <= 6 && abs_i32(cast<i32>(shot.pixels[at+2])-blue) <= 6);
+    check("clear preserved", shot.pixels[2] == 255);
+};
+
+void TestTemporal()
+{
+    gBatch.history.Reset();
+    gBatch.temporalView = 4;
+    Frame("cut rejects history", 0, 0);
+    Frame("stationary history", 255, 255);
+    gOccluder = true;
+    Frame("occluder arrives", 0, 0);
+    Frame("occluder tracked", 255, 255);
+    gOccluder = false;
+    Frame("uncovered wall rejects nearer history", 0, 0);
+    Frame("uncovered wall stabilises", 255, 255);
+    gBatch.temporalView = 1;
+    Frame("motion at rest", 0, 0);
+    // A quarter pixel per frame should be plainly visible, even on a fast GPU.
+    gWallX += 0.0078125;
+    Frame("subpixel motion right", 188, 137);
+    Frame("motion stopped", 0, 0);
+    gWallX -= 0.0078125;
+    gBatch.temporalView = 0;
+    Frame("restore wall", 137, 0);
+    gBatch.temporalView = 5;
+    // 90 degree vertical FOV, square viewport and Z=2. A 0.125 move is 1/32 UV.
+    gWallX += 0.125;
+    Frame("wall right", 225, 188);
+    gCamera.camera.rows[3].x += 0.125;
+    Frame("camera right", 137, 188);
+    gWallX += 0.125;
+    gCamera.camera.rows[3].x += 0.125;
+    Frame("camera and wall together", 188, 188);
+    gWallY += 0.125;
+    Frame("wall up", 188, 137);
+    // Reproject a point which was well left of the centre in the previous frame.
+    // Moving the light between frames makes a mistaken current-colour read visible.
+    gBatch.temporalView = 0;
+    gWallX -= 1.0;
+    Frame("offset wall", 137, 0);
+    gWallX += 1.0;
+    gBatch.temporalView = 3;
+    gBatch.lights.ambient.x = 0.0;
+    Frame("reproject last red frame", 137, 0);
+    gBatch.temporalView = 2;
+    Frame("previous black frame", 0, 0);
+    gBatch.temporalView = 0;
+    gBatch.lights.ambient.x = 0.25;
+    gBatch.historyWeight = 0.5;
+    Frame("two frame blend", 99, 0);
+    gBatch.historyWeight = 0.0;
+    gBatch.temporalView = 4;
+    gId += 1;
+    Frame("new instance", 0, 0);
+    gMap = true;
+    Frame("normal rejection", 0, 0);
+    gMap = false;
+    gBatch.enabled = false;
+    gBatch.temporalView = 0;
+    Frame("disable", 255, 0);
+    gBatch.enabled = true;
+    gBatch.temporalView = 4;
+    Frame("reenable resets", 0, 0);
+    SDL_SetWindowSize(gWindow.window, 160, 128);
+    SDL_SyncWindow(gWindow.window);
+    gWindow.PollEvents();
+    Frame("resize resets", 0, 0);
+    Frame("history after resize", 255, 255);
+    gBatch.temporalView = 0;
+    gWallX = 1.0;
+    gWallY = 0.0;
+    gCamera.camera.rows[3].x = 1.0;
+};
+
+void test()
+{
+    RegisterMainThread();
+    gValidation = true;
+    gLogFilters = { "nothing" };
+    gSettings.SetInt("windowWidth", 128);
+    gSettings.SetInt("windowHeight", 128);
+    check("window", gWindow.Open("Deferred scene test", true) && gGpu.Start() && gFrames.Start());
+    gFileManager.MountFolder("src", "build/test_deferred/src", 1);
+    gFileManager.MountFolder("data", "build/test_deferred/data", 0);
+    gAssets.Start();
+    Put("panel.shader", "UBO_Material Material;\nVS_IN Vertex_p3f_t2f_c4b\nVS_TO_FS vec4 tint\nVS_TO_FS vec2 uv\nFS_OUT vec4 result\nVERTEX_SHADER_CODE\nvoid main() { gl_Position = View.proj * View.view * Model.model * vec4(pos,1); uv = texCoord; tint = color; }\nFRAGMENT_SHADER_CODE\nvoid main() { result = tint * Material.blendColor * texture(sampler2D(globalTextures2d[Material.tex[0].x],globalSamplers[Material.smp[0].x]),uv); }\n");
+    Put("paint.shader", "UBO_PBR Material;\nVS_IN Vertex_p3f_t2f_c4b\nVS_TO_FS vec2 uv\nFS_OUT vec4 result\nVERTEX_SHADER_CODE\nvoid main() { gl_Position = View.proj * View.view * Model.model * vec4(pos,1); uv = texCoord; }\nFRAGMENT_SHADER_CODE\nvoid main() { result = Material.albedo * texture(sampler2D(globalTextures2d[Material.maps.x],globalSamplers[0]),uv); }\n");
+    Put("paint.material", "renderpass: main\n\tshader: paint\n\tzread: true\n\tzwrite: true\n\tpbr:\n\t\talbedo: redpanel\n\t\troughness: maskpanel\n\t\tmetallic: maskpanel\n\t\tao: maskpanel\n\t\temissive: 0, 0.25, 0\n");
+    Put("wall.material", "renderpass: main\n\tshader: panel\n\tzread: true\n\tzwrite: true\n\tubo: UBO_Material\n\t\tblendColor: 1,1,1,1\n\t\ttex: redpanel\n");
+    Put("glass.material", "renderpass: main\n\tshader: panel\n\tblend: blend\n\tzread: true\n\tzwrite: false\n\tubo: UBO_Material\n\t\tblendColor: 0,1,0,0.5\n");
+    check("scene", gRenderScenes.LoadText("pass: main\n\tcolorAttachment: swapChainColor\n\t\tclear: 0 0 1 1\n\tdepthAttachment: swapChainDepth\n\t\tclear: 1 0\nscene: only\n\tpass: main\n", "test"));
+    gCamera.camera = mat_translate({ 1.0, 0.0, 0.0 });
+    gRenderScenes.SetView("main", gCamera);
+    gRenderScenes.AddComputeTask("main", [] () { Submit(); });
+    gRenderScenes.AddGraphicsTask("main", [] () { gBatch.Draw(); });
+    gRenderScenes.SetActiveScene("only");
+    gMask := MakeTargetTexture("maskpanel", 4, 4, PixelFormat.R8G8B8A8_UNORM);
+    gRed := MakeTargetTexture("redpanel", 4, 4, PixelFormat.R8G8B8A8_UNORM);
+    gNormal := MakeTargetTexture("normalpanel", 4, 4, PixelFormat.R8G8B8A8_UNORM);
+    array<Vertex_p3f_t2f_c4b> vertices = {
+        { { -0.75, -0.75, 0.0 }, { 0.0, 0.0 }, 0xFFFFFFFF },
+        { { 0.75, -0.75, 0.0 }, { 1.0, 0.0 }, 0xFFFFFFFF },
+        { { 0.75, 0.75, 0.0 }, { 1.0, 1.0 }, 0xFFFFFFFF },
+        { { -0.75, 0.75, 0.0 }, { 0.0, 1.0 }, 0xFFFFFFFF } };
+    array<u32> indices = { 0, 1, 2, 0, 2, 3 };
+    gPbr := MakeMesh("panelPaint", vertices, indices, "paint");
+    gWall := MakeMesh("panelWall", vertices, indices, "wall");
+    gGlass := MakeMesh("panelGlass", vertices, indices, "glass");
+    gAssets.Wait();
+    check("loaded", gWall.IsLoaded() && gGlass.IsLoaded());
+    check("pipelines", SetupDeferred(gBatch, FindRenderPass("main")));
+    gBatch.lights.sunRadiance = { 0.0, 0.0, 0.0, 0.0 };
+    gBatch.lights.ambient = { 0.25, 0.25, 0.25, 0.0 };
+    Frame("forward", 255, 0);
+    gBatch.enabled = true;
+    Frame("deferred with glass behind", 137, 0);
+    TestTemporal();
+    gPaint = true;
+    Frame("PBR albedo, metallic, AO and emission", 61, 137);
+    gPaint = false;
+    gGlassZ = 1.0;
+    Frame("glass in front", 99, 188);
+    gGlassZ = 3.0;
+    gBatch.lights.ambient = { 0.0, 0.0, 0.0, 0.0 };
+    gBatch.lights.sunDirection = { 0.0, 0.0, -1.0, 0.0 };
+    gBatch.lights.sunRadiance = { 1.0, 0.0, 0.0, 0.0 };
+    Frame("face normal", 158, 0);
+    gMap = true;
+    Frame("tangent normal", 0, 0);
+    gBatch.enabled = false;
+    Frame("forward again", 255, 0);
+    gGpu.WaitIdle();
+    gBatch.Destroy();
+    gAssets.Release(gPbr);
+    gAssets.Release(gMask);
+    gAssets.Release(gWall);
+    gAssets.Release(gGlass);
+    gAssets.Release(gRed);
+    gAssets.Release(gNormal);
+    gRenderScenes.Stop();
+    gAssets.Stop();
+    gFileManager.UnmountAll();
+    gFrames.Stop();
+    gGpu.Stop();
+    gWindow.Close();
+    gSettings.settings.free();
+    gLogFilters.free();
+    gLogger.early.free();
+};
+void EmptyFolder(string &folder)
+{
+    PlatformMakeFolder(folder);
+    dir d;
+    dir_open(folder, d);
+    string entry;
+    dir_entry_type type;
+    array<string> found;
+    while (dir_getnext(d, entry, type) == file_error_code.Success) { if (type == dir_entry_type.File) { found.append(folder + "/" + entry); }; };
+    dir_close(d);
+    iterate<i, path&> found { file_erase(path); };
+};
+
+i32 main()
+{
+    PlatformMakeFolder("build/test_deferred");
+    EmptyFolder("build/test_deferred/src");
+    EmptyFolder("build/test_deferred/data");
+    i32 before = heapAllocations();
+    test();
+    print("{} validation problems, {} failed, {} leaked\n", gGpu.problems.load(), gFailed, heapAllocations() - before);
+    return gFailed;
+};

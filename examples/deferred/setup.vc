@@ -1,0 +1,62 @@
+import "render/deferred_scene.vc";
+import "tile_controls.vc";
+
+bool SetupDeferred(DeferredScene &scene, i32 pass)
+{
+    scene.pass = pass;
+    scene.lights.sunDirection = { -0.5, 0.8, -0.6, 0.0 };
+    scene.lights.sunRadiance = { 2.0, 1.9, 1.8, 0.0 };
+    scene.lights.ambient = { 0.35, 0.4, 0.5, 0.0 };
+    array<u8> vs;
+    array<u8> fs;
+    array<u8> screen;
+    array<u8> light;
+    array<u8> composite;
+    bool made = LoadShader("static_mesh.vert", vs) && LoadShader("static_mesh.frag", fs) &&
+           LoadShader("inspect.vert", screen) && LoadShader("lighting.frag", light) &&
+           LoadShader("composite.frag", composite) && scene.Make(pass, vs, fs, screen, light, composite);
+    if (!made) { return false; };
+    if (SetupTiles(scene.lighting)) { return true; };
+    scene.Destroy();
+    return false;
+};
+
+// Called between frames, after the render worker has finished the previous one.
+void SetDeferred(DeferredScene &scene, bool &requested)
+{
+    if (requested && !scene.ready)
+    {
+        i32 pass = scene.pass;
+        if (!SetupDeferred(scene, pass))
+        {
+            Error("could not set up deferred rendering for main, keeping forward rendering");
+            requested = false;
+        };
+    };
+    ApplyTemporalSettings(scene);
+    scene.enabled = requested;
+};
+
+// Copy console settings between frames, never from a running render task.
+i32 gTemporalView;
+f32 gHistoryWeight;
+bool gResetHistory;
+
+void AddTemporalCommands()
+{
+    AddTileCommands();
+    pointer p := gTemporalView;
+    CmdLineAdd("show.temporal", "0 lit, 1 motion, 2 previous, 3 reprojected, 4 accepted history, 5 signed UV", p);
+    p := gHistoryWeight;
+    CmdLineAdd("temporal.weight", "previous-frame lighting weight from 0 to 1", p);
+    p := gResetHistory;
+    CmdLineAdd("temporal.reset", "discard previous frame once", p);
+};
+
+void ApplyTemporalSettings(DeferredScene &scene)
+{
+    ApplyTileSettings(scene.lighting);
+    scene.temporalView = clamp_i32(gTemporalView, 0, 5);
+    scene.historyWeight = clamp_f32(gHistoryWeight, 0.0, 1.0);
+    if (gResetHistory) { scene.history.Reset(); gResetHistory = false; };
+};

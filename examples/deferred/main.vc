@@ -1,0 +1,174 @@
+// vizcomp examples\Voyager.vzp run_deferred -- show.gbuffer=2
+import "demo.vc";
+import "core/time.vc";
+
+i32 gBufferView;
+i32 gRayView;
+bool gRayShadows = true;
+i32 gPointShadows;
+i32 gRaySamples = 2;
+bool gFreezeRays;
+bool gCompare;
+bool gTemporalPoints;
+bool gPointFilter = true;
+bool gAdaptive;
+bool gResetPoints;
+i32 gHistoryLimit = 8;
+i32 gFilterLimit = 16;
+i32 gReservoirView;
+f32 gCameraX;
+bool gCameraPan;
+bool gShowGpu;
+bool gShowShadows;
+bool gGround = true;
+f32 gShadowBias = 0.003;
+f32 gSun = 3.0;
+f32 gExposure = 1.0;
+bool gPoints = true;
+i32 gLightCount = 2;
+bool gAnimateLights = true;
+
+// Keep the original first two lights. Distribute additional local lights near
+// the nine spheres with deterministic positions for A/B comparisons.
+void FillLights(DeferredLights &lights, f32 time)
+{
+    lights.ClearPoints();
+    if (!gPoints) { return; };
+    i32 count = clamp_i32(gLightCount, 0, kMaxPointLights);
+    if (count > 0) { lights.AddPoint({ -2.2, -1.2, 2.9, 5.0 }, { 22.0, 7.0, 2.0, 0.0 }); };
+    if (count > 1) { lights.AddPoint({ 2.3, 1.0, 2.8, 5.5 }, { 4.0, 12.0, 32.0, 0.0 }); };
+    f32 scale = min_f32(0.15, 32.0 / cast<f32>(max_i32(count, 1)));
+    countup<i> 2..count - 1
+    {
+        f32 n = cast<f32>(i);
+        f32 angle = n * 2.399963 + time * (0.5 + 0.25 * sinf(n));
+        f32 x = cast<f32>(i % 3 - 1) * 1.67;
+        f32 y = cast<f32>((i / 3) % 3 - 1) * 1.67;
+        f32 r = 0.55 + 0.45 * sinf(n * 1.713 + time);
+        vec4 pos = { x + cosf(angle) * r, y + sinf(angle) * r, 4.15 + 0.28 * sinf(n * 0.71), 0.72 };
+        vec4 rgb = { 1.0 + cosf(n), 1.0 + cosf(n+2.0944), 1.0 + cosf(n+4.1888), 0.0 };
+        lights.AddPoint(pos, rgb * scale);
+    };
+};
+
+i32 main(array<string> &args)
+{
+    pointer p := gVSync; CmdLineAdd("vsync", "wait for the display", p);
+    p := gValidation; CmdLineAdd("validation", "check Vulkan calls", p);
+    p := gBufferView; CmdLineAdd("show.gbuffer", "0 PBR, 1 albedo, 2 normals, 3 roughness, 4 metallic, 5 AO, 6 emissive, 7 depth, 8 position", p);
+    p := gSun; CmdLineAdd("light.sun", "directional light strength", p);
+    p := gPoints; CmdLineAdd("light.points", "enable warm and cool point lights", p);
+    p := gExposure; CmdLineAdd("light.exposure", "linear exposure multiplier", p);
+    p := gLightCount; CmdLineAdd("light.count", "number of points, 0 to 4096", p);
+    p := gAnimateLights; CmdLineAdd("light.animate", "move additional point lights", p);
+    gGpu.requestRays = true;
+    p := gGpu.requestRays; CmdLineAdd("ray.enable", "request Vulkan ray queries at startup", p);
+    p := gRayView; CmdLineAdd("show.rays", "0 raster, 1 ray instance IDs, 2 ray hit distance", p);
+    p := gRayShadows; CmdLineAdd("ray.shadows", "trace directional light shadows", p);
+    p := gPointShadows; CmdLineAdd("ray.points", "point shadows: 0 off, 1 full, 2 stochastic", p);
+    p := gRaySamples; CmdLineAdd("ray.samples", "stochastic point shadow rays per pixel, 1 to 8", p);
+    p := gFreezeRays; CmdLineAdd("ray.freeze", "freeze the stochastic sample pattern", p);
+    p := gTemporalPoints; CmdLineAdd("ray.temporal", "reuse one point sample per pixel in mode 2", p);
+    p := gAdaptive; CmdLineAdd("ray.adaptive", "motion-aware point denoising in temporal mode", p);
+    p := gPointFilter; CmdLineAdd("ray.filter", "accumulate valid temporal point lighting", p);
+    p := gFilterLimit; CmdLineAdd("ray.filter.history", "point radiance filter count, 1 to 64", p);
+    p := gHistoryLimit; CmdLineAdd("ray.history", "maximum reservoir count, 1 to 64", p);
+    p := gResetPoints; CmdLineAdd("ray.reset", "discard reservoir history once", p);
+    p := gReservoirView; CmdLineAdd("show.reservoir", "0 lit, 1 history count, 2 accepted green or fresh red, 3 filter count / 64", p);
+    p := gCameraX; CmdLineAdd("camera.x", "horizontal camera position for reprojection tests", p);
+    p := gCameraPan; CmdLineAdd("camera.pan", "pan across the spheres to test motion history", p);
+    p := gCompare; CmdLineAdd("ray.compare", "measure full and sampled lighting together on the same frame", p);
+    p := gShowGpu; CmdLineAdd("show.gpu", "deferred GPU pass times in microseconds", p);
+    p := gShowShadows; CmdLineAdd("show.shadows", "show direct sun visibility in the lit view", p);
+    p := gGround; CmdLineAdd("show.ground", "draw the shadow receiver", p);
+    p := gShadowBias; CmdLineAdd("shadow.bias", "world-space normal offset for sun rays", p);
+    AddTileCommands();
+    gConsoleOverlay.AddFpsCommand();
+    CmdLineParse(args);
+    PlatformMakeFolder("build/local");
+    gFileManager.MountFolder("local", "build/local", 2);
+    gSettings.Load();
+    if (!gWindow.Open("Voyager G-buffer", false) || !gGpu.Start() || !gFrames.Start()) { return 1; };
+    if (gGpu.rayQueries) { gConsole.Print("Vulkan ray queries available"); }
+    else { gConsole.Print("Vulkan ray queries disabled or unavailable"); };
+    DeferredDemo demo;
+    bool ok = demo.Make();
+    f32 time = 0.0;
+    f32 pan = 0.0;
+    i64 last = timer_now();
+    while (ok && !gWindow.PollEvents())
+    {
+        demo.rays.Select(gRayView);
+        demo.lighting.pointShadows = clamp_i32(gPointShadows, 0, 2);
+        demo.lighting.raySamples = gRaySamples;
+        ReservoirHistory &history := demo.lighting.reservoir;
+        history.enabled = gTemporalPoints;
+        history.adaptive = gAdaptive;
+        history.filter = gPointFilter;
+        history.filterLimit = clamp_i32(gFilterLimit, 1, 64);
+        history.limit = clamp_i32(gHistoryLimit, 1, 64);
+        history.debugView = clamp_i32(gReservoirView, 0, 3);
+        if (gResetPoints) { history.Reset(); gResetPoints = false; };
+        bool compare = gCompare && demo.rays.mode == 0 && gBufferView == 0 && !gShowShadows && !gShowTiles;
+        if (compare) { demo.lighting.pointShadows = 2; };
+        demo.lighting.freezeRays = gFreezeRays && !compare;
+        if (demo.rays.mode == 0 && gBufferView == 0) { demo.SetShadows(gRayShadows, gShowShadows); };
+        demo.ground = gGround;
+        demo.lighting.shadowBias = clamp_f32(gShadowBias, 0.0, 0.1);
+        if (!gFrames.Begin()) { sleep_ms(10); continue; };
+        demo.exposure = gExposure;
+        demo.lights.sunDirection = { -0.55, 0.8, -0.65, 0.0 };
+        f32 sun = max_f32(0.0, gSun);
+        demo.lights.sunRadiance = { sun, sun, sun, 0.0 };
+        demo.lights.ambient = { 0.18, 0.21, 0.26, 0.0 };
+        demo.stats.paired = compare && demo.castShadows && !(history.enabled && history.debugView > 0);
+        f32 dt = cast<f32>(SecondsSince(last));
+        if (gAnimateLights && !compare) { time += dt; };
+        demo.cameraX = gCameraX;
+        if (gCameraPan)
+        {
+            pan += dt;
+            demo.cameraX += 1.5 * sinf(pan);
+        };
+        last = timer_now();
+        ApplyTileSettings(demo.lighting);
+        FillLights(demo.lights, time);
+        demo.stats.active = (gShowGpu || gCompare) && demo.rays.mode == 0 && gBufferView == 0;
+        demo.lighting.measure = demo.stats.active;
+        if (demo.stats.active)
+        {
+            i32 mode = 0;
+            if (demo.castShadows && !demo.shadowMask && !gShowTiles) { mode = demo.lighting.pointShadows; };
+            string label = string.format("{} lights P{}", demo.lights.points.size(), mode);
+            if (demo.stats.paired) { label += " AB"; }
+            elif (gCompare) { label += " AB unavailable"; };
+            if (mode == 2 && history.enabled && history.pipeline.handle != cast<VkPipeline>(0))
+            {
+                label += string.format(" x1 H{}", history.limit);
+                if (history.filter) { label += string.format(" F{}", history.filterLimit); };
+                if (history.UseAdaptive()) { label += " adaptive"; };
+                if (history.debugView > 0) { label += " debug"; };
+            }
+            elif (mode == 2) { label += string.format(" x{}", clamp_i32(gRaySamples, 1, 8)); };
+            if (gTiled) { label += " T"; };
+            if (demo.shadowMask) { label += " mask"; }
+            elif (gShowTiles) { label += " heat"; }
+            elif (gRayShadows && demo.castShadows && sun > 0.0) { label += " sun"; };
+            i32 cap = gFramePacing.limit.load();
+            if (cap > 0) { label += string.format(" cap{}", cap); };
+            demo.stats.Begin(label);
+        }
+        else { demo.stats.Begin(""); };
+        ok = demo.Draw(gBufferView);
+        if (!ok) { gFrames.BeginPass({ 0.0, 0.0, 0.0, 1.0 }); gFrames.EndPass(); };
+        gFrames.End();
+    };
+    gGpu.WaitIdle();
+    demo.Destroy();
+    gFrames.Stop();
+    gGpu.Stop();
+    gWindow.Close();
+    gFileManager.UnmountAll();
+    if (!ok) { return 1; };
+    return 0;
+};

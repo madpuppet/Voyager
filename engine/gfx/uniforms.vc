@@ -20,3 +20,13 @@ struct UBO_Compute { vec4 fdata; ivec4 idata; texidx4 tex; imgidx4 img; };
 // SkinnedMesh.Draw fills in. A skin can have up to kSkinBones bones.
 i32 kSkinBones = 128;
 struct UBO_Skinned { vec4 blendColor; array<texidx4, 4> tex; array<smpidx4, 4> smp; array<mat4x4, 128> bones; };
+
+// Named channels in a .material's pbr block. Missing texture slots sample white (0).
+struct UBO_PBR
+{
+    vec4 albedo;
+    vec4 factors;                      // roughness, metallic, ambient occlusion, reserved
+    vec4 emission;
+    texidx4 maps;                      // albedo, normal, roughness, metallic
+    texidx4 extra;                     // AO, emission
+};

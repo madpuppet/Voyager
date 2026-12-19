@@ -286,6 +286,20 @@ void testDrawing()                     // 10 pixels of theirs are 1 of the windo
     Frame();
     check("shut", gConsoleOverlay.shown == 0.0 && !gConsole.open);
     Seen("game again", 32, 32, 255, 255, 255);
+
+    gConsoleOverlay.AddFpsCommand();
+    gConsoleOverlay.SampleFps(100, 1000);
+    gConsoleOverlay.SampleFps(350, 1000);
+    check("waiting for fps average", gConsoleOverlay.fpsText.size() == 0);
+    gConsoleOverlay.SampleFps(600, 1000);
+    Same("two frame intervals", gConsoleOverlay.fpsText, "4 FPS  250.00 ms");
+    gConsoleOverlay.fpsStart = timer_now();
+    Frame();
+    Seen("fps with console shut", 1, 60, 109, 111, 115);
+    CmdLineFind("show.fps").Set("0");
+    Frame();
+    Seen("fps hidden", 1, 60, 255, 255, 255);
+    check("fps reset", gConsoleOverlay.fpsText.size() == 0 && gConsoleOverlay.fpsStart == 0);
 };
 
 void EmptyFolder(string &folder)

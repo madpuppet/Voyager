@@ -16,16 +16,20 @@ struct Geometry
     GpuBuffer vertices;
     GpuBuffer indices;                 // u32s, or empty
     i32 indexCount;
+    bool rayInput;
 
     // Geometry that doesn't change. `firstVertex` is the first in an array: rawptr p := vertices[0];
     bool Make(rawptr firstVertex, i32 vertexBytes, array<u32> &newIndices)
     {
-        bool made = gGpu.MakeFilledBuffer(firstVertex, cast<u64>(vertexBytes), VkBufferUsageFlags.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, vertices);
+        rayInput = gGpu.rayQueries && newIndices.size() > 0;
+        VkBufferUsageFlags extra = cast<VkBufferUsageFlags>(0);
+        if (rayInput) { extra = kRayInput; };
+        bool made = gGpu.MakeFilledBuffer(firstVertex, cast<u64>(vertexBytes), VkBufferUsageFlags.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | extra, vertices);
         indexCount = newIndices.size();
         if (made && indexCount > 0)
         {
             rawptr first := newIndices[0];
-            made = gGpu.MakeFilledBuffer(first, cast<u64>(indexCount) * 4, VkBufferUsageFlags.VK_BUFFER_USAGE_INDEX_BUFFER_BIT, indices);
+            made = gGpu.MakeFilledBuffer(first, cast<u64>(indexCount) * 4, VkBufferUsageFlags.VK_BUFFER_USAGE_INDEX_BUFFER_BIT | extra, indices);
         };
         if (!made) { Free(); };
         return made;
@@ -51,7 +55,7 @@ struct Geometry
         self = none;
     };
 
-    void Free() { gGpu.DestroyBuffer(vertices); gGpu.DestroyBuffer(indices); indexCount = 0; };
+    void Free() { gGpu.DestroyBuffer(vertices); gGpu.DestroyBuffer(indices); indexCount = 0; rayInput = false; };
 };
 
 // Vertices that are only for the frame being recorded, as DrawList's are. It grows to fit. For the drawing thread.

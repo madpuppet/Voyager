@@ -66,14 +66,20 @@ struct Material : Asset
     bool IsLoaded() { return info.IsLoaded(); };
     AssetInfo &Info() { return info; };
 
+    // A replacement pass can read the material without binding its forward pipeline.
+    void ResolveTextures(MaterialPass &found)
+    {
+        iterate<i, t&> found.textures { PutNumber(found.values, t.at, t.texture.Index()); };                // they change when reloaded
+        iterate<i, t&> found.images { PutNumber(found.values, t.at, t.texture.ImageIndex()); };
+    };
+
     // Draws with it from now on. False if it hasn't loaded, or isn't for this pass.
     bool Bind(i32 pass) { return BindFor(pass, false); };
     bool BindFor(i32 pass, bool lines)                           // `lines` for PrimType.LineList and LineStrip
     {
         MaterialPass &found := FindPass(pass);
         if (!found.valid) { return false; };
-        iterate<i, t&> found.textures { PutNumber(found.values, t.at, t.texture.Index()); };                // they change when reloaded
-        iterate<i, t&> found.images { PutNumber(found.values, t.at, t.texture.ImageIndex()); };
+        ResolveTextures(found);
         gBindings.SetUniforms(UniformSlot.Material, Uniforms(pass));
         if (!lines) { gFrames.BindPipeline(found.pipeline.pipeline); return true; };
         if (!found.lines.valid)
@@ -165,6 +171,7 @@ struct Material : Asset
                     if (found >= 0) { pass.cull = cast<CullMode>(found); };
                 case "zread": pass.depthRead = line.Bool(0);
                 case "zwrite": pass.depthWrite = line.Bool(0);
+                case "pbr": if (!ReadPBR(line, path, pass)) { return false; };
                 case "ubo", "static_ubo": if (!ReadUniforms(line, path, pass)) { return false; };
                 default: break;
             };
@@ -176,6 +183,80 @@ struct Material : Asset
             return false;
         };
         return true;
+    };
+
+    // Compile named channels into ordinary material texture dependencies. Keeping
+    // their indices in the uniform block also handles reloading and missing maps.
+    bool ReadPBR(ShadNode &node, string &path, MaterialPassData &pass)
+    {
+        pass.uniforms = "UBO_PBR";
+        pass.textures.clear();
+        pass.images.clear();
+        pass.samplers.clear();
+        UBO_PBR u;
+        u.albedo = { 1.0, 1.0, 1.0, 1.0 };
+        u.factors = { 0.55, 0.0, 1.0, 0.0 };
+        array<string> channels = { "albedo", "normal", "roughness", "metallic", "ao", "emissive" };
+        array<bool, 6> seen;
+        iterate<i, line&> node.children
+        {
+            i32 channel = StringFindInList(line.field.lower(), channels);
+            i32 count = line.values.size();
+            if (channel < 0 || seen[channel] || count == 0)
+            {
+                Error(path + ": unknown, empty or repeated PBR channel " + line.field);
+                return false;
+            };
+            seen[channel] = true;
+            string value = line.Text(0);
+            bool rgb = channel == 0 || channel == 5;
+            bool number = channel != 1 && PbrNumber(value);
+            if (number && ((rgb && count != 3) || (!rgb && count != 1))) { Error(path + ": invalid PBR value for " + line.field); return false; };
+            if (!number)
+            {
+                if (count != 1 || value.size() == 0) { Error(path + ": expected one texture for " + line.field); return false; };
+                // UBO_PBR members 3 and 4 are the two texidx4 fields.
+                pass.textures.append({ { 3 + channel / 4, -1, channel % 4 }, value });
+            };
+            if (rgb)
+            {
+                vec4 color = { 1.0, 1.0, 1.0, 1.0 };
+                if (number)
+                {
+                    if (!PbrNumber(line.Text(1)) || !PbrNumber(line.Text(2))) { Error(path + ": invalid PBR colour"); return false; };
+                    color = { line.F32(0), line.F32(1), line.F32(2), 1.0 };
+                };
+                if (channel == 0) { u.albedo = color; } else { u.emission = color; };
+            }
+            elif (channel != 1)
+            {
+                f32 factor = 1.0;
+                if (number) { factor = clamp_f32(line.F32(0), 0.0, 1.0); };
+                if (channel == 2) { u.factors.x = factor; }
+                elif (channel == 3) { u.factors.y = factor; }
+                else { u.factors.z = factor; };
+            };
+        };
+        BinaryWriter writer;
+        pointer p := u;
+        writer.Write(p);
+        pass.values = writer.data;
+        return true;
+    };
+
+    bool PbrNumber(string &s)
+    {
+        bool dot = false;
+        bool digit = false;
+        countup<i> 0..s.size() - 1
+        {
+            u8 c = s[i];
+            if (i == 0 && (c == '-' || c == '+')) { continue; };
+            if (c == '.' && !dot) { dot = true; continue; };
+            if (c < '0' || c > '9') { return false; };
+            digit = true;
+        };
+        return digit;
     };
 
     bool ReadUniforms(ShadNode &node, string &path, MaterialPassData &pass)
@@ -329,7 +410,13 @@ struct Material : Asset
                 return false;
             };
             PipelineSettings settings;
-            if (pass.pass >= 0) { settings.color = gRenderPasses[pass.pass].color; settings.depth = gRenderPasses[pass.pass].depth; };
+            if (pass.pass >= 0)
+            {
+                RenderPass &layout := gRenderPasses[pass.pass];
+                settings.color = layout.color;
+                settings.colors = layout.colors;
+                settings.depth = layout.depth;
+            };
             settings.blend = from.blend;
             settings.cull = from.cull;
             settings.depthRead = from.depthRead;

@@ -15,7 +15,7 @@ enum Key : u32
     Return = 40, Escape, Backspace, Tab, Space, Minus, Equals, LeftBracket, RightBracket, Backslash,
     Semicolon = 51, Apostrophe, Grave, Comma, Period, Slash,
     F1 = 58, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12,
-    Home = 74, PageUp, Delete, End, PageDown, Right, Left, Down, Up
+    Insert = 73, Home = 74, PageUp, Delete, End, PageDown, Right, Left, Down, Up
 };
 
 enum KeyMod : u16
@@ -248,6 +248,7 @@ struct Window
     void DispatchKey(Key key, KeyMod mod, bool repeat)
     {
         if (gConsole.started && repeat && key == Key.Grave) { return; };
+        if (repeat && gConsole.started && gConsole.open && (ConsolePasteKey(key, mod) || key == Key.Return)) { return; };
         if (gConsole.KeyPressed(key, mod)) { return; };
         if (key == Key.Return && cast<bool>(mod & KeyMod.Alt)) { SetFullscreen(!fullscreen); return; };
         i32 i = 0;

@@ -1,10 +1,11 @@
 // Models that don't bend, from .obj files (Vahl's StaticMesh) or binary .fbx files (fbx.vc). An .obj's material is the one
 // named after its .mtl file, and an .fbx's the one named after the .fbx itself. If both are there, the .obj is used.
 import "assets.vc";
-import "obj.vc";
+import "mesh_basis.vc";
 import "fbx.vc";
 import "gfx/frames.vc";
 import "gfx/geometry.vc";
+import "gfx/ray_query.vc";
 
 struct MeshPart { i32 first; i32 count; };                       // in its indices
 
@@ -12,6 +13,14 @@ struct StaticMesh : Asset
 {
     AssetInfo info;
     Geometry geometry;
+    RayStructure rayMesh;             // lazy, recorded outside rendering on the draw thread
+
+    bool EnsureRayMesh()
+    {
+        return rayMesh.handle != 0 || rayMesh.BuildMesh(geometry, VertexSize(), true);
+    };
+
+    GpuBuffer basis;
     Material &material;
     string materialName;
     volume bounds;
@@ -31,6 +40,43 @@ struct StaticMesh : Asset
 
     // Draws it once for each of these, with another material, or with its own if that's nullptr.
     bool DrawInstances(i32 pass, array<UBO_Model> &models, Material &other) { array<MeshPart> all; return DrawParts(pass, models, all, other); };
+
+    // Whole meshes only. Returns the actual number of draws, including the single-model fallback.
+    i32 DrawBatched(i32 pass, array<UBO_Model> &models, bool instancing)
+    {
+        if (models.size() == 0 || !info.IsLoaded() || !material.valid) { return 0; };
+        MaterialPass &selected := material.FindPass(pass);
+        if (!selected.valid) { return 0; };
+        if (!instancing || !selected.shader.data.instanced || selected.pipeline.settings.blend != BlendMode.Opaque)
+        {
+            if (DrawInstances(pass, models, nullptr)) { return models.size(); };
+            return 0;
+        };
+        if (!material.Bind(pass)) { return 0; };
+        return DrawBoundModels(models, true);
+    };
+
+    // For a replacement pass (e.g. G-buffer) whose pipeline and material are
+    // already bound. The vertex shader must support INSTANCED_MODEL for batching.
+    i32 DrawBoundModels(array<UBO_Model> &models, bool instancing)
+    {
+        if (models.size() == 0 || !info.IsLoaded()) { return 0; };
+        gFrames.BindGeometry(geometry);
+        i32 limit = 1;
+        if (instancing) { limit = kModelsPerDraw; };
+        i32 draws = 0;
+        i32 first = 0;
+        while (first < models.size())
+        {
+            i32 count = min_i32(limit, models.size() - first);
+            rawptr start := models[first];
+            gBindings.UploadUniforms(UniformSlot.Model, start, count * UBO_Model.reflect.size);
+            gFrames.DrawIndexedInstanced(0, geometry.indexCount, count);
+            first += count;
+            draws += 1;
+        };
+        return draws;
+    };
 
     // The same, but only a part of it for each. Those that `parts` hasn't enough for are drawn whole.
     bool DrawParts(i32 pass, array<UBO_Model> &models, array<MeshPart> &parts, Material &other)
@@ -54,6 +100,8 @@ struct StaticMesh : Asset
 
     bool Build(array<SourceFile> &files)
     {
+        ObjModel empty;
+        model = empty;             // a failed cache read can have filled part of it
         string path = files[0].path;
         if (path.lower().ends_with(".fbx"))
         {
@@ -79,6 +127,9 @@ struct StaticMesh : Asset
         first := model.indices[0];
         writer.WriteBytes(first, size);
         writer.WriteString(materialName);
+        writer.WriteU32(cast<u32>(model.normals.size() * vec3.reflect.size));
+        first := model.normals[0];
+        writer.WriteBytes(first, model.normals.size() * vec3.reflect.size);
     };
     bool Read(BinaryReader &reader)
     {
@@ -95,6 +146,25 @@ struct StaticMesh : Asset
         u32 count = cast<u32>(model.vertices.size());
         iterate<i, index> model.indices { if (index >= count) { return false; }; };
         materialName = reader.ReadString();
+        model.normals.set_size(model.vertices.size());
+        if (reader.Remaining() == 0)
+        {
+            // Version 1 OBJ and FBX assets stored X,Z,Y in RGB. White meant no normal.
+            iterate<i, v&> model.vertices
+            {
+                if (v.color == 0xFFFFFFFF) { continue; };
+                vec3 n = { cast<f32>(v.color & 255), cast<f32>((v.color >> 16) & 255), cast<f32>((v.color >> 8) & 255) };
+                vec3 one = { 1.0, 1.0, 1.0 };
+                model.normals[i] = n * (2.0 / 255.0) - one;
+            };
+        }
+        else
+        {
+            block = reader.ReadBlock();
+            if (block.size() != model.normals.size() * vec3.reflect.size) { return false; };
+            to := model.normals[0];
+            memcpy(to, BlockData(block), cast<u64>(block.size()));
+        };
         return true;
     };
     i32 VertexSize() { return Vertex_p3f_t2f_c4b.reflect.size; };
@@ -112,8 +182,12 @@ struct StaticMesh : Asset
         iterate<i, v&> model.vertices { low = low.min(v.pos); high = high.max(v.pos); };
         bounds.min = low;
         bounds.size = high - low;
+        array<MeshBasis> frames;
+        BuildMeshBasis(model, frames);
         rawptr first := model.vertices[0];
         bool made = geometry.Make(first, model.vertices.size() * VertexSize(), model.indices);
+        first := frames[0];
+        if (made) { made = gGpu.MakeFilledBuffer(first, cast<u64>(frames.size()) * 32, VkBufferUsageFlags.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, basis); };
         ObjModel none;
         model = none;
         return made;
@@ -121,9 +195,13 @@ struct StaticMesh : Asset
     bool TakeOver(Asset newer)
     {
         StaticMesh &other := newer;
+        rayMesh.Destroy();
         Geometry old = geometry;
         geometry = other.geometry;
         other.geometry = old;
+        GpuBuffer previous = basis;
+        basis = other.basis;
+        other.basis = previous;
         Material &mine := material;
         material := other.material;
         other.material := mine;
@@ -133,7 +211,12 @@ struct StaticMesh : Asset
     };
     void Free()
     {
+        rayMesh.Destroy();
         geometry.Destroy();
+        GpuBuffer old = basis;
+        gGpu.Later([old] () { gGpu.DestroyBuffer(old); });
+        GpuBuffer empty;
+        basis = empty;
         if (material.valid) { gAssets.Release(material); };
         material := nullptr;
     };
@@ -144,7 +227,7 @@ AssetKind MeshKind()
     AssetKind kind;
     kind.name = "StaticMesh";
     kind.ext = ".vamdl";
-    kind.version = 1;
+    kind.version = 2;
     kind.sources = { ".obj,.fbx" };
     kind.make = [] () { StaticMesh &m := new StaticMesh; Asset a := m; return a; };
     return kind;
@@ -158,6 +241,7 @@ StaticMesh &MakeMesh(string &name, array<Vertex_p3f_t2f_c4b> &vertices, array<u3
     StaticMesh &none;
     if (vertices.size() == 0 || indices.size() == 0) { Error("there's nothing in the mesh " + name); return none; };
     StaticMesh &m := new StaticMesh;
+    iterate<i, index> indices { if (index >= cast<u32>(vertices.size())) { delete m; return none; }; };
     m.model.vertices = vertices;
     m.model.indices = indices;
     m.materialName = materialName;

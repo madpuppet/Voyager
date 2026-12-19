@@ -10,7 +10,11 @@ ERROR: nothing to draw on: p has nothing to draw on
 ERROR: no such texture: p can't have 't' as its colorAttachment
 ERROR: depth as colour: p can't have 'd' as its colorAttachment
 ERROR: colour as depth: p can't have 't' as its depthAttachment
-ERROR: two colours: p can only have one colorAttachment
+ERROR: two colours: p can't combine swapChainColor with another colour attachment
+ERROR: window first: p can't combine swapChainColor with another colour attachment
+ERROR: duplicate colour: p repeats colour attachment T
+ERROR: two depths: p can only have one depthAttachment
+ERROR: different colours: p's attachments aren't the same size
 ERROR: different sizes: p's attachments aren't the same size
 ERROR: a size and the window: p's attachments aren't the same size
 ERROR: no viewport: p's viewport has no size

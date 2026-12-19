@@ -1,0 +1,69 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#define COMPUTE
+#include "bindings.glsl"
+#include "gbuffer.glsl"
+#include "light_buffers.glsl"
+
+// Two depth samples per invocation. Bounds enclose every visible opaque point
+// in this tile, including across depth discontinuities and partial edge tiles.
+layout(local_size_x=16, local_size_y=8) in;
+shared vec3 low[128];
+shared vec3 high[128];
+shared uint mask[128];
+shared uint summary[4];
+
+void main()
+{
+    int lane = int(gl_LocalInvocationIndex);
+    ivec2 tile = ivec2(gl_WorkGroupID.xy);
+    ivec2 size = Lights.counts.yz;
+    vec3 lo = vec3(1e30);
+    vec3 hi = -lo;
+    for (int y = 0; y < 16; y += 8)
+    {
+        ivec2 p = tile * 16 + ivec2(gl_LocalInvocationID.xy) + ivec2(0,y);
+        if (any(greaterThanEqual(p, size))) continue;
+        float z = texelFetch(sampler2D(globalTextures2d[Lights.textures.w], globalSamplers[3]), p, 0).r;
+        if (z >= 1.0) continue;
+        vec3 world = reconstructWorld((vec2(p) + 0.5) / vec2(size), z, Lights.inverseVP);
+        lo = min(lo, world);
+        hi = max(hi, world);
+    }
+    low[lane] = lo;
+    high[lane] = hi;
+    mask[lane] = 0u;
+    if (lane < 4) summary[lane] = 0u;
+    barrier();
+    for (int stepSize = 64; stepSize > 0; stepSize >>= 1)
+    {
+        if (lane < stepSize)
+        {
+            low[lane] = min(low[lane], low[lane+stepSize]);
+            high[lane] = max(high[lane], high[lane+stepSize]);
+        }
+        barrier();
+    }
+
+    if (low[0].x <= high[0].x)
+    {
+        vec3 pad = max(vec3(1), max(abs(low[0]), abs(high[0]))) * 1e-5;
+        for (int i = lane; i < Lights.counts.x; i += 128)
+        {
+            vec4 sphere = points[i].positionRange;
+            vec3 delta = sphere.xyz - clamp(sphere.xyz, low[0]-pad, high[0]+pad);
+            if (dot(delta,delta) <= sphere.w * sphere.w)
+                atomicOr(mask[i >> 5], 1u << (i & 31));
+        }
+    }
+    barrier();
+    int start = tileStart(tile);
+    if (lane < maskWords())
+    {
+        uint bits = mask[lane];
+        words[start + summaryWords() + lane] = bits;
+        if (bits != 0u) atomicOr(summary[lane >> 5], 1u << (lane & 31));
+    }
+    barrier();
+    if (lane < summaryWords()) words[start + lane] = summary[lane];
+}

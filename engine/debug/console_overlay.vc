@@ -34,6 +34,41 @@ struct ConsoleOverlay
     i64 last;
     f32 shown;
 
+    // Optional for programs that don't use gProfiler. Keep timing separate
+    // from the console animation, whose step is clamped and stops when closed.
+    bool showFps;
+    i64 fpsStart;
+    i32 fpsFrames;
+    string fpsText;
+    string stats;
+    string detail;
+
+    void AddFpsCommand()
+    {
+        showFps = true;
+        pointer p := showFps;
+        CmdLineAdd("show.fps", "show frame rate and average frame time", p);
+    };
+
+    void ResetFps()
+    {
+        fpsStart = 0;
+        fpsFrames = 0;
+        fpsText.free();
+    };
+
+    void SampleFps(i64 now, i64 frequency)
+    {
+        if (fpsStart == 0) { fpsStart = now; return; };
+        fpsFrames += 1;
+        f64 elapsed = cast<f64>(now - fpsStart) / cast<f64>(frequency);
+        if (elapsed < 0.5) { return; };
+        f64 fps = cast<f64>(fpsFrames) / elapsed;
+        fpsText = string.format("{:.0f} FPS  {:.2f} ms", fps, 1000.0 / fps);
+        fpsFrames = 0;
+        fpsStart = now;
+    };
+
     bool Make()
     {
         array<u8> vert;
@@ -52,6 +87,9 @@ struct ConsoleOverlay
     {
         if (ready) { pipeline.Destroy(); ready = false; };
         vertices.free();
+        stats.free();
+        detail.free();
+        ResetFps();
         shown = 0.0;
         last = 0;
     };
@@ -88,14 +126,9 @@ struct ConsoleOverlay
         else { shown = max_f32(0.0, shown - step * 4.0); };
     };
 
-    void Draw()
+    void BuildConsole(i32 w, i32 h)
     {
-        if (!gConsole.started) { return; };
-        i32 w = cast<i32>(gFrames.extent.width);
-        i32 h = cast<i32>(gFrames.extent.height);
-        scale = max_i32(1, min_i32(w / 440, h / 360));
         i32 high = 11 * scale;
-        columns = max_i32(1, (w - 6 * scale) / (6 * scale));
         ConsolePrompt prompt;
         array<ConsoleLine> seen;
         lock (gConsole.access)
@@ -108,19 +141,15 @@ struct ConsoleOverlay
                 seen.append(gConsole.lines[i]);
             };
         };
-        if (!ready && !Make()) { return; };
         f32 step = 0.016;
         if (last != 0) { step = min_f32(0.1, cast<f32>(SecondsSince(last))); };
         last = timer_now();
         Advance(prompt.visible, step);
         if (shown == 0.0) { last = 0; return; };
 
-        dx = 2.0 / cast<f32>(w);
-        dy = 2.0 / cast<f32>(h);
         i32 bottom = round_to_i32(cast<f32>(h) * shown);
         i32 y = bottom - high;
         u64 solid = 0x7f7f7f7f7f;
-        vertices.clear();
         Quad(0, y, w, high, solid, 0xf0120904);
         i32 first = max_i32(0, prompt.cursor - columns + 1);
         Text(prompt.text, first, y + 2 * scale, 0xffffffff);
@@ -135,6 +164,38 @@ struct ConsoleOverlay
             if (line.kind == ConsoleLineKind.Typed) { color = 0xffffffff; };
             Text(line.text, 0, y + 2 * scale, color);
         };
+    };
+
+    void HudLine(string &text, i32 &y)
+    {
+        if (text.size() == 0) { return; };
+        i32 width = (min_i32(columns, text.size()) + 1) * 6 * scale;
+        Quad(0, y, width, 11 * scale, 0x7f7f7f7f7f, 0xda080402);
+        Text(text, 0, y + 2 * scale, 0xffffffff);
+        y += 11 * scale;
+    };
+
+    void Draw()
+    {
+        if (!gConsole.started) { return; };
+        i32 w = cast<i32>(gFrames.extent.width);
+        i32 h = cast<i32>(gFrames.extent.height);
+        scale = max_i32(1, min_i32(w / 440, h / 360));
+        columns = max_i32(1, (w - 6 * scale) / (6 * scale));
+        dx = 2.0 / cast<f32>(w);
+        dy = 2.0 / cast<f32>(h);
+        vertices.clear();
+        if (showFps) { SampleFps(timer_now(), timer_ticks_per_second()); }
+        else { if (fpsStart != 0) { ResetFps(); }; };
+        BuildConsole(w, h);
+        if (shown == 0.0)
+        {
+            i32 y = 0;
+            HudLine(fpsText, y);
+            HudLine(stats, y);
+            HudLine(detail, y);
+        };
+        if (vertices.size() == 0 || (!ready && !Make())) { return; };
 
         VkBuffer buffer;
         u64 offset;

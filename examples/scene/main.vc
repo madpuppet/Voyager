@@ -5,6 +5,7 @@
 // The key under Escape opens the console: try ?, then show.profile, show.text, bees=5000 and show.profile=0. To see show.functions,
 // build it with --profile: vizcomp examples\Voyager.vzp run_scene --profile -- show.functions=1
 import "assets/assets.vc";
+import "../deferred/setup.vc";
 import "core/cmdline.vc";
 import "core/settings.vc";
 import "core/threads.vc";
@@ -12,6 +13,9 @@ import "core/time.vc";
 import "debug/profiler.vc";
 import "maths/random.vc";
 import "render/render_thread.vc";
+
+bool gUseDeferred;
+DeferredScene gOpaque;
 
 string gGameFolder = "../TrainDefense2";
 i32 gBeeCount = 1000;
@@ -59,7 +63,14 @@ void Start()
     gRenderScenes.SetView("particles_to_texture", gScene.particleView);
     gRenderScenes.AddGraphicsTask("particles_to_texture", [] () { gScene.particleLists.Draw(); });
     gRenderScenes.SetView("main", gScene.camera);
-    gRenderScenes.AddGraphicsTask("main", [] () { DrawRoom(); gScene.beeLists.Draw(); });
+    i32 mainScenePass = gRenderScenes.FindPass("main");
+    gOpaque.pass = FindRenderPass("main");
+    gRenderScenes.AddComputeTask("main", [mainScenePass] ()
+    {
+        if (gScene.room.IsLoaded()) { SubmitRoom(); };
+        gOpaque.PrepareScene(mainScenePass);
+    });
+    gRenderScenes.AddGraphicsTask("main", [] () { gOpaque.Draw(); gScene.beeLists.Draw(); });
     gRenderScenes.AddGraphicsTask("tonemap", [] () { if (gScene.tonemap.Bind(gDrawPass)) { gFrames.Draw(0, 3); }; });
     gRenderScenes.SetView("ui", gScene.camera);
     gRenderScenes.AddGraphicsTask("ui", [] () { gScene.uiLists.Draw(); });
@@ -68,14 +79,13 @@ void Start()
     gRenderScenes.SetActiveScene("standard");
 };
 
-void DrawRoom()
+void SubmitRoom()
 {
     UBO_Model place;
     f32 size = 1.6 / max_f32(gScene.room.bounds.size.length(), 0.001);
     place.model = mat_euler(-1.5707963, 0.0, 0.0) * mat_scale({ size, size, size });         // it was made with z up
-    pointer p := place;
-    gBindings.SetUniforms(UniformSlot.Model, p);
-    gScene.room.Draw(gDrawPass);
+    SurfaceSettings surface;
+    gOpaque.Submit(gScene.room, place, surface);
 };
 
 void FillUI()                          // on the main thread, for the ui pass to draw
@@ -164,6 +174,8 @@ i32 main(array<string> &args)
     p := gBeeCount; CmdLineAdd("bees", "how many bees", p);
     p := gShowFontBorders; CmdLineAdd("show.font", "outline text", p);
     gProfiler.AddCmdLine();
+    p := gUseDeferred; CmdLineAdd("render.deferred", "light compatible opaque meshes through the G-buffer", p);
+    AddTemporalCommands();
     CmdLineParse(args);
     PlatformMakeFolder("build/local");
     PlatformMakeFolder("build/scene_data");
@@ -211,6 +223,7 @@ i32 main(array<string> &args)
         gRenderThread.Wait();                                    // from here to Draw, nothing else is running
         gProfiler.End();
         gAssets.Update();
+        SetDeferred(gOpaque, gUseDeferred);
         gScene.beeLists.Swap();
         gScene.particleLists.Swap();
         gScene.uiLists.Swap();
@@ -222,6 +235,7 @@ i32 main(array<string> &args)
     farm.Stop();
     delete farm;
     gProfiler.Stop();
+    gOpaque.Destroy();
     gRenderScenes.Stop();
     gAssets.Stop();
     gFrames.Stop();

@@ -1,0 +1,134 @@
+// Per-view point shadow history. One complete weighted light draw counts as
+// one candidate. Keep light indices stable and Reset after cuts or reordering.
+import "gbuffer.vc";
+
+struct ReservoirFrame
+{
+    GpuTexture state;
+    GpuTexture radiance;
+
+    bool Make(i32 w, i32 h)
+    {
+        return state.MakeTarget("point reservoir", w, h, PixelFormat.R16G16B16A16_SFLOAT) &&
+               radiance.MakeTarget("point history", w, h, PixelFormat.R32G32B32A32_SFLOAT);
+    };
+
+    bool Begin(GpuTexture &hdr)
+    {
+        array<ColorTarget> targets;
+        targets.set_size(3);
+        targets[0].texture := hdr;
+        targets[1].texture := state;
+        targets[2].texture := radiance;
+        GpuTexture &none;
+        PassSettings settings;
+        return gFrames.BeginMrtPass(targets, none, settings);
+    };
+    void Destroy() { state.Destroy(); radiance.Destroy(); };
+};
+
+struct ReservoirHistory
+{
+    Pipeline pipeline;
+    Pipeline resolve;
+    bool adaptive;
+    bool wasAdaptive;
+    GpuTexture base;
+    ReservoirFrame raw;
+    array<ReservoirFrame, 2> frames;
+    bool enabled;
+    bool filter = true;
+    i32 filterLimit = 16;           // independent of reservoir proposal count
+    i32 debugView;
+    i32 limit = 8;
+    vec4 projection; // perspective depth A, B
+    i32 next;
+    bool ready;
+    u64 lastFrame;
+    u64 sceneHandle;
+    i32 lightCount;
+
+    i32 FilterCountLimit()
+    {
+        if (!filter) { return 1; };
+        return clamp_i32(filterLimit, 1, 64);
+    };
+
+    void Reset() { ready = false; };
+
+    bool CanReuse(u64 frame, u64 scene, i32 count)
+    {
+        return ready && lastFrame + 1 == frame && sceneHandle == scene && lightCount == count;
+    };
+
+    void Commit(u64 frame, u64 scene, i32 count)
+    {
+        lastFrame = frame;
+        sceneHandle = scene;
+        lightCount = count;
+        next = 1 - next;
+        ready = true;
+    };
+
+    void Release()
+    {
+        Reset();
+        base.Destroy();
+        raw.Destroy();
+        iterate<i, slot&> frames { slot.Destroy(); };
+    };
+
+    void Destroy()
+    {
+        Release();
+        if (resolve.handle != cast<VkPipeline>(0)) { resolve.Destroy(); };
+        if (pipeline.handle != cast<VkPipeline>(0)) { pipeline.Destroy(); };
+    };
+
+    bool Make(array<u8> &vs, array<u8> &fs) { return MakePass(pipeline, vs, fs, "temporal point shadows"); };
+    bool MakeAdaptive(array<u8> &vs, array<u8> &fs) { return MakePass(resolve, vs, fs, "adaptive point filter"); };
+
+    bool MakePass(Pipeline &pass, array<u8> &vs, array<u8> &fs, string &name)
+    {
+        if (!gGpu.rayQueries) { return false; };
+        PipelineSettings settings;
+        VkFormat half4 = PixelFormatFind(PixelFormat.R16G16B16A16_SFLOAT).format;
+        settings.colors = { PixelFormatFind(PixelFormat.B10G11R11_UFLOAT).format, half4,
+                            PixelFormatFind(PixelFormat.R32G32B32A32_SFLOAT).format };
+        return pass.Make(name, vs, fs, settings);
+    };
+
+    bool Resize(i32 w, i32 h)
+    {
+        if (frames[0].state.width != w || frames[0].state.height != h)
+        {
+            Release();
+            iterate<i, slot&> frames
+            {
+                if (!slot.Make(w, h)) { Release(); return false; };
+            };
+        };
+        bool use = UseAdaptive();
+        if (wasAdaptive != use) { Reset(); wasAdaptive = use; };
+        if (use && base.width == 0)
+        {
+            if (!base.MakeTarget("non-point light", w, h, PixelFormat.B10G11R11_UFLOAT) || !raw.Make(w, h))
+            {
+                Release();
+                return false;
+            };
+        };
+        return true;
+    };
+
+    bool UseAdaptive()
+    {
+        return adaptive && filter && filterLimit > 1 && resolve.handle != cast<VkPipeline>(0);
+    };
+
+    bool Begin(GpuTexture &hdr)
+    {
+        if (UseAdaptive()) { return raw.Begin(base); };
+        return frames[next].Begin(hdr);
+    };
+};

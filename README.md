@@ -121,7 +121,7 @@ if (gFrames.Begin()) { gRenderScenes.Draw(); gFrames.End(); };
 * A texture's `size` counts. `renderscene.py` made every texture the window's size, so TrainDefense2's `bee`, which asks for
   256 by 256, was bigger in Vahl.
 * A depth format that the graphics card doesn't have becomes `D32_SFLOAT`. AMD cards generally lack `D24_UNORM_S8_UINT`.
-* A pass can have one `colorAttachment`.
+* Repeat `colorAttachment` to [draw to several textures](#multiple-render-targets) in one pass.
 * A task's handle is its own. In Vahl every pass counted from 1, so removing a task could take one from another pass instead.
 * Each pass is timed by `gGpuTimers`, under its name.
 * `View` is plain fields: `camera.fov`, and `camera.camera = mat_look_at(...)`. A pass without one draws in pixels, from the bottom left.
@@ -134,6 +134,473 @@ if (gFrames.Begin()) { gRenderScenes.Draw(); gFrames.End(); };
 * A font's characters can be on several pages. Vahl drew them all with the first page's material.
 * `show.font` is the global `gShowFontBorders`, for a program to put on its command line.
 * Left out: the `assetserver` scene, and `BFRF_WordWrap`, which did nothing.
+
+### Multiple render targets
+
+In a render scene, list offscreen textures in the same order as the fragment outputs in the material's shader.
+Voyager configures the pipeline from their formats. Existing single-colour, window and depth-only passes still work.
+
+```yaml
+texture: baseColor
+    format: R8G8B8A8_SRGB
+texture: surface
+    format: R8G8B8A8_UNORM
+
+pass: main
+    colorAttachment: baseColor
+        clear: 0 0 0 1
+    colorAttachment: surface
+        clear: 0.5 0.5 1 0
+    depthAttachment: swapChainDepth
+        clear: 1
+```
+
+For example, in a `.shader` used by a material with `renderpass: main`, declare these before `VERTEX_SHADER_CODE`:
+
+```glsl
+FS_OUT vec4 outBaseColor
+FS_OUT vec4 outSurface
+```
+
+Write both values in the fragment shader. The first goes to `baseColor` and the second to `surface`.
+A later pass can sample each texture by name. See `testMrt` in `tests/run/render_scene.vc` for a complete example.
+
+* Each attachment without a `clear` keeps its previous contents. This is independent for every colour and depth.
+* Use distinct textures with the same declared size, including depth. Omit all sizes to track the window.
+* Only one depth attachment is allowed. `swapChainColor` must be the only colour attachment in its pass.
+* The device's `maxColorAttachments` limits the number of colour outputs. All outputs share one blend mode.
+
+#### Low-level Vulkan API
+
+Use `gFrames.BeginMrtPass` to draw to several textures without a render scene.
+
+Create the textures with `MakeTarget`. List their formats in fragment output order when making the graphics pipeline.
+Leave `settings.color` unset when using `settings.colors`. All outputs share the pipeline's blend mode.
+
+```c
+PipelineSettings settings;
+settings.colors = { PixelFormatFind(albedo.format).format, PixelFormatFind(normal.format).format };
+// Use settings in pipeline.Make with fragment shader outputs at locations 0 and 1.
+
+array<ColorTarget> targets;
+targets.set_size(2);
+targets[0].texture := albedo;
+targets[0].clear = { 0.0, 0.0, 0.0, 1.0 };
+targets[1].texture := normal;
+targets[1].clear = { 0.5, 0.5, 1.0, 1.0 };
+
+GpuTexture &none;
+PassSettings pass;
+if (gFrames.BeginMrtPass(targets, none, pass))
+{
+    gFrames.BindPipeline(pipeline);
+    // Bind geometry and draw here.
+    gFrames.EndPass();
+};
+```
+
+Set a slot's `load` to true to preserve its pixels. For depth, pass a depth target in place of `none` and set
+`settings.depth` to its Vulkan format. `PassSettings` controls depth, viewport and scissor. Keep the textures alive
+until `EndPass`, which transitions them back to shader reads.
+
+The pass returns false before recording barriers if the colour list is empty, exceeds `maxColorAttachments`, repeats
+an image, or uses missing, incompatible or differently sized targets. The caller must match pipeline and pass formats.
+See `tests/run/quad.vc` for a two-output draw, sampling both textures and checking the captured pixels.
+
+### Inspecting the deferred G-buffer
+
+Run `vizcomp examples\Voyager.vzp run_deferred -- validation=1` and open the console with ~.
+The demo registers `show.gbuffer`. Use `show.gbuffer=2` to inspect the world normals.
+
+| Value | Display |
+| --- | --- |
+| 0 | Deferred PBR lighting with exposure and tone mapping |
+| 1 | Albedo |
+| 2 | World normal mapped to 0–1 |
+| 3 | Roughness |
+| 4 | Metallic |
+| 5 | Ambient occlusion |
+| 6 | HDR emission mapped with c / (1 + c) |
+| 7 | Vulkan device depth |
+| 8 | Reconstructed world position scaled to the demo scene |
+
+Import `render/gbuffer.vc` and call `GBuffer.Configure` on the opaque pipeline settings before creating the pipeline.
+Call `Resize` with the current pixel dimensions before `Begin`. Check both return values. Draw the geometry,
+call `gFrames.EndPass()`, then use the indices from `Textures()` in the next pass. Call `Destroy` at shutdown.
+
+| Index | Format | Channels |
+| --- | --- | --- |
+| x | R8G8B8A8_SRGB | Albedo RGB, metallic A |
+| y | R8G8B8A8_UNORM | Octahedral world normal RG, roughness B, AO A |
+| z | B10G11R11_UFLOAT | Linear HDR emission |
+| w | D32_SFLOAT | Depth, cleared to 1 |
+
+The targets use 16 bytes per pixel before allocation overhead. In GLSL include `gbuffer.glsl`, supply a nonzero
+world normal and linear colours to `encodeSurface`, and read the same pixel in each texture for `decodeSurface`.
+Skip cleared depth before calling `reconstructWorld` with viewport-relative UV and the inverse view-projection matrix.
+The example uses an identity view. The static mesh path adds motion vectors as described below.
+
+### Deferred lighting
+
+In the demo, select `show.gbuffer=0`. Set `light.points=0` to isolate the directional light, then
+`light.sun=0` to leave ambient and emission. Restore the defaults with `light.sun=3`, `light.points=1`
+and `light.exposure=1`. Exposure is a linear multiplier applied before Reinhard tone mapping.
+The other eight views bypass the lighting pass.
+
+Import `render/deferred_lighting.vc` and create a `DeferredLighting` with `Make` using the full-screen
+vertex and lighting fragment bytecode (see `examples/deferred/demo.vc`). Supply a `DeferredLights` block
+with the inverse view-projection matrix, world-space eye, direction towards the sun, sun radiance and
+diffuse ambient colour. Use linear RGB. Call `ClearPoints` before rebuilding the light list.
+`AddPoint` takes world XYZ and range in one vec4, and RGB intensity in another. It returns false for a
+nonpositive range or a full list (4,096 points). Rebuild the lighting shader with the engine so
+its storage buffer bindings match. Use the optional shadow pass below for directional shadows.
+
+For tiled lighting call `lighting.MakeTiles(code)` with the compiled `light_tiles.comp` after `Make`.
+Each 16×16 tile uses the depth buffer to bound its visible surfaces in world space. A compute pass
+tests light spheres against those bounds and writes a bit mask. All 4,096 lights can overlap a tile.
+The fragment shader evaluates candidates in submission order and still checks the exact range.
+Without `MakeTiles`, with `lighting.tiled = false`, or if the masks exceed the device's storage
+buffer range, each shaded pixel visits the full list.
+
+Try `vizcomp examples\Voyager.vzp run_deferred -- validation=1 light.count=512`.
+The demo displays FPS and average frame time every half second while the console is closed.
+Use `show.fps=0` to hide the counter and `show.fps=1` to restore it. Launch with `vsync=0`
+to compare lighting performance without waiting for display refresh.
+The demo defaults to the two original lights. Set `light.animate=0` to freeze the additional lights.
+With `show.gbuffer=0`, switch between `light.tiled=0` and `light.tiled=1` to compare the lit image.
+Use `show.tiles=1` to see candidate counts on visible surfaces (blue at zero, green at 15, red
+at 255 or more). In full-list mode the count is the same everywhere. Restore `show.tiles=0`
+for normal lighting.
+
+Each draw slot per in-flight frame reserves 128 KiB for point data. Tile storage grows on demand
+to four bytes per 32 lights plus four bytes per 1,024 lights per tile, rounding both counts up.
+At 1920×1080 and 4,096 lights the masks occupy about 4.11 MiB per slot.
+
+Call `lighting.Draw(buffer, lights)` after ending the geometry pass. On success, sample `lighting.hdr.index`
+for linear HDR colour. Cleared depth gives black, leaving sky composition to the caller. The additional
+R11G11B10 target costs four bytes per pixel. Call `lighting.Destroy()` at shutdown.
+
+The shader uses GGX, correlated Smith visibility and Schlick Fresnel. AO affects ambient diffuse only.
+The point falloff is inverse square with a 0.1 unit minimum distance and a smooth range cutoff.
+Emission is additive and remains visible with all lights disabled.
+
+Existing examples and games continue to use their original rendering paths.
+
+### Vulkan ray queries
+
+Run `vizcomp examples\Voyager.vzp run_deferred -- validation=1 show.rays=1` from the repository root.
+The console reports whether ray queries are available. The ray views and the shadow pass share one indexed sphere
+and nine instances. Each pixel traces a primary ray from the near plane to the far plane. These
+views bypass the G-buffer and lighting passes.
+
+| Command | Visible result |
+|---|---|
+| `show.rays=1` | Nine flat colours on black. Red increases across columns and green down rows. |
+| `show.rays=2` | Greyscale hit distance from the near plane. Nearer surfaces are brighter. |
+| `show.rays=0` | Return to the selected raster view. |
+
+Launch with `ray.enable=0 show.rays=1` to exercise raster fallback. This also happens automatically
+if the device lacks support. Only supported devices load the ray shaders.
+The scene uses static geometry and transforms.
+
+To use the API in a game, import `gfx/ray_query.vc` and include `native/ray_query.c` in the native
+build (already covered by Voyager's `native\*.c`). Rebuild any separately cached native library.
+
+1. Set `gGpu.requestRays = true` before `gGpu.Start()`. Check `gGpu.rayQueries` after `gFrames.Start()`.
+   Programs that leave the request off keep the three-set pipeline layout.
+2. Call `blas.MakeMesh(mesh.geometry, mesh.VertexSize())` on a `RayStructure` for each loaded static
+   mesh. The input must be a triangle list with valid u32 indices and float3 positions at offset zero.
+3. Append `MakeRayInstance(blas, model, id)` for each placement to an `array<RayInstance>`. Use an
+   invertible affine transform and a 24-bit ID. Call `scene.Make(instances)` on a `RayScene`.
+   Both builds wait for completion. Build once during loading and reuse the structures.
+4. Call `scene.Bind` with the graphics or compute bind point. Declare an `accelerationStructureEXT`
+   at set 3, binding 0 in a fragment or compute shader. See `examples/deferred/ray_hits.frag`.
+5. Call `scene.Destroy()` before destroying the referenced BLAS objects with `blas.Destroy()`.
+   Rebuild the structures if mesh data or transforms change.
+
+### Directional ray-traced shadows
+
+Run `vizcomp examples\Voyager.vzp run_deferred -- validation=1 light.points=0` to isolate the sun.
+The demo enables shadows by default when ray queries are available. A matte floor receives shadows
+from the nine spheres. It is below every sphere and the sun is above them, so only the spheres
+need to be in the TLAS. The two primary ray views still show spheres against black.
+
+| Command | Effect |
+|---|---|
+| `ray.shadows=0` / `1` | Compare direct sunlight without and with hard shadows. |
+| `show.shadows=1` | Show raw sun visibility. White faces the sun and is unoccluded. Occluded surfaces, back faces and the background are black. |
+| `show.shadows=0` | Restore the selected lighting or tile view. |
+| `show.ground=0` / `1` | Hide or show the floor independently of the shadow toggle. |
+| `shadow.bias=0.003` | Set the normal offset in world units. Increase to reduce self-intersections or decrease if shadows separate from contact points. |
+
+Use `show.rays=0` and `show.gbuffer=0` for the shadow controls. The visibility mask overrides
+`ray.shadows` and `show.tiles` and bypasses tone mapping and exposure. For a comparison with
+the original tiled lighting demo, use `ray.shadows=0 show.ground=0` at launch.
+
+For a custom renderer, call `lighting.MakeShadows(fullscreenVS, shadowFS)` with the compiled
+`inspect.vert` and `sun_shadows.frag` on a ray-capable device. After geometry, call
+`lighting.DrawWithShadows(buffer, lights, scene, false)` with your built `RayScene`. Use
+`true` for the visibility mask. Set `lighting.shadowBias` and `lighting.shadowDistance`
+(default 1,000 world units) to suit the scene. By default opaque hits block only the directional light.
+Ambient and emission are independent of both shadow modes. Keep using
+`lighting.Draw(buffer, lights)` when shadows are off or unavailable.
+
+### Point light shadows
+
+Try `vizcomp examples\Voyager.vzp run_deferred -- validation=1 vsync=0 light.sun=0 light.count=64 light.animate=0 ray.points=1`.
+Keep `show.rays=0`, `show.shadows=0`, `show.gbuffer=0` and `show.tiles=0` to see the lighting.
+Rebuild the deferred shaders with the engine. The shared lighting uniform block has grown to 208 bytes.
+
+| Command | Effect |
+|---|---|
+| `ray.points=0` | Unshadowed point lights (default). |
+| `ray.points=1` | Full reference. Trace a finite shadow ray to each contributing point light. |
+| `ray.points=2` | Estimate point lighting using at most `ray.samples` visibility rays per pixel. |
+| `ray.samples=2` | Set the point ray budget from 1 to 8. The default is 2. |
+| `ray.freeze=1` | Hold the sample pattern steady. Use `light.animate=0` separately to stop moving lights. |
+
+The directional toggle `ray.shadows` is independent. The sun ray is outside the point budget.
+`show.shadows=1` still displays only the sun mask. Devices without ray queries retain unshadowed
+point lighting. Compare performance at the same resolution with vsync and validation disabled.
+
+Stochastic mode evaluates the unshadowed contributions of all candidates surviving tile culling.
+It distributes nonzero contributions round-robin among the sample slots. Each slot picks one light
+with probability proportional to its unshadowed luminance, tests visibility and divides its
+contribution by the selection probability. This limits ray count while retaining the work of
+scoring candidates. When the budget covers every contributor the result matches full tracing.
+Otherwise expect visible noise. Temporal reuse is opt-in. There is no spatial reuse.
+The estimate targets linear HDR lighting before clamping and tone mapping.
+
+For a custom renderer, set `lighting.pointShadows`, `lighting.raySamples`, `lighting.freezeRays`
+and `lighting.sunShadows`, then use `DrawWithShadows` with the same TLAS and shadow shader as
+the directional pass. Include all opaque casters in the TLAS. A point shadow segment ends at the
+light, so objects beyond it cannot block it.
+
+### Temporal point reservoirs
+
+Run `vizcomp examples\Voyager.vzp run_deferred -- vsync=0 light.sun=0 light.count=512 light.animate=0 ray.points=2 ray.samples=1 ray.temporal=1 ray.history=32 ray.filter.history=32 ray.compare=1`.
+Rebuild the engine and shaders together. Phase 12.1 changes the history attachment layout. The demo now writes motion even
+when temporal lighting is off. Compare both modes in the same build.
+
+* `ray.temporal=1` uses one point shadow ray per contributing pixel in mode 2, overriding
+  `ray.samples`. Switch it off to restore the original sampler. The full reference stays independent.
+* `ray.history=8` (H8) caps the reservoir count from 1 to 64. At 1 each frame selects a fresh
+  proposal while the radiance filter can still accumulate. `ray.reset=1` resets both histories once.
+* `ray.filter=1` averages point radiance with weight 1/filter count for the new sample.
+  `ray.filter.history=16` (F16) caps that count independently from 1 to 64. Set `ray.filter=0`
+  to see raw reservoir estimates. Sun, ambient and emission stay current.
+* `show.reservoir=1` displays reservoir count divided by its cap. Mode 2 shows merged reservoirs
+  in green, fresh proposals in red and no contributors in black. Mode 3 displays filter count
+  divided by 64. Debug views suspend paired HDR measurement.
+  Use `camera.pan=1` or change `camera.x` to test reprojection. Return to `show.reservoir=0` for lighting.
+
+Each frame scores all tiled candidates and draws one fresh weighted proposal. Motion maps the
+pixel to the previous frame. Reject offscreen, invalid, depth (>2%) and normal (dot <0.85)
+mismatches. Re-evaluate the old light at the current surface and merge its weight times its
+retained count with the fresh proposal mass. Trace the winner again. Reservoir reuse correlates
+samples across frames. Filtering can lag moving lights, and rejecting changes in relative
+importance outside a factor of two can bias dynamic scenes. Check against full tracing.
+
+For a custom view, enable `GBuffer.withMotion` before pipeline creation and supply motion using
+the static mesh convention. Call `lighting.reservoir.Make` with the fullscreen and reservoir
+shaders on ray-query devices. Set `enabled` and set `projection.xy` to the perspective depth
+coefficients (rows 2 and 3, component z) each frame. Keep light indices stable and call
+`lighting.reservoir.Reset()` after cuts, light reordering or scene discontinuities. Resizing,
+frame gaps and changes of light count or TLAS handle invalidate history automatically.
+Each history frame stores IDs, counts, normal and depth in RGBA16F. Point RGB and the linear
+reservoir normalization weight share an RGBA32F target to avoid compounding FP16 rounding.
+Both frames together cost 48 bytes per pixel (about 95 MiB at 1080p). Call
+`lighting.reservoir.Release()` to free them early.
+
+### Adaptive point denoising
+
+Rebuild the engine and deferred shaders together, including `adaptive.frag`. For the 512-light
+motion test on a fast display, run
+
+```powershell
+vizcomp examples\Voyager.vzp run_deferred -- vsync=0 fps.limit=60 show.gpu=1 light.sun=0 light.count=512 light.animate=1 camera.pan=1 ray.points=2 ray.temporal=1 ray.history=1 ray.filter=1 ray.filter.history=32 ray.adaptive=1
+```
+
+* `ray.adaptive=1` adds a second pass to temporal point lighting when filtering is on and
+  the filter cap exceeds one. The lighting timer includes both passes. The first pass still
+  traces at most one point shadow ray per contributing pixel. Sun rays are separate.
+* `show.reservoir=3` shows the actual per-pixel radiance count divided by 64. F32 in the
+  overlay is the maximum. Fresh pixels start at one. Moving glossy surfaces use shorter
+  histories than rough surfaces. The filter uses measured frame time, motion in pixels per
+  second and changes in local brightness. Compare with `ray.adaptive=0` and
+  `ray.filter.history=8` for the fixed H1 F8 baseline. Switching modes resets history.
+* `ray.compare=1` freezes light animation for paired HDR measurements. Set `camera.pan=0`
+  for a stationary comparison. Check moving highlights again with `ray.compare=0`.
+
+After the reservoir validation step, the filter checks depth and normals at four previous
+pixels before interpolating their radiance. It uses a 3×3 neighbourhood of current point
+samples to limit stale highlights and smooth short histories. Depth, normal, roughness,
+metallic and albedo differences restrict blending across edges. Reservoir IDs and weights,
+sun, ambient and emission stay separate. These filters can change local brightness.
+
+For a custom renderer, call `lighting.reservoir.MakeAdaptive` with the fullscreen vertex
+and adaptive fragment shaders after `Make`, then set `lighting.reservoir.adaptive`.
+The three scratch targets add 28 bytes per pixel (about 55 MiB at 1080p) on first use.
+They stay allocated for toggling until resize, `Release()` or shutdown.
+
+### Measuring point lighting
+
+Run `vizcomp examples\Voyager.vzp run_deferred -- vsync=0 light.sun=0 light.count=512 ray.samples=1 ray.compare=1`.
+Close the console to see the overlay. Leave the G-buffer, ray hit, sun mask and tile views off.
+
+* `ray.compare=1` holds the lights still and runs full tracing followed by stochastic tracing
+  using the same G-buffer, light list and TLAS. It varies the random seed even if `ray.freeze=1`.
+  The sampled result is displayed. The overlay gives GPU microseconds for each lighting pass,
+  excluding tile culling and the measurement dispatches. Both passes run each frame, so the
+  FPS counter includes both plus measurement overhead.
+* The HDR line reports mean linear RGB across the entire render target, including zero background,
+  after HDR texture storage and before exposure or tone mapping. Compare the two triples over
+  several updates. A close global mean can still hide local errors.
+* `ray.compare=0 show.gpu=1` measures one path at a time. G, tile, light and out are GPU
+  microseconds for geometry, light culling, lighting and display. Use this to cross-check
+  the paired results without the extra pass and readback. The overlay reports the submitted
+  point count, the active point mode (P0, P1 or P2) and the stochastic budget (x1 to x8).
+
+The measurements average 64 frames after a two-frame delay for GPU completion. Both controls
+default to off. Rebuild the shaders to include `hdr_sum.comp`.
+
+### Static meshes in a deferred scene
+
+The model and threaded scene examples use their existing TrainDefense2 assets. Both start in forward
+mode. Use `render.deferred=1` in the console to switch on deferred lighting and `render.deferred=0`
+to return to forward rendering. You can also choose at launch.
+
+```powershell
+vizcomp examples\Voyager.vzp run_model -- render.deferred=1 validation=1
+vizcomp examples\Voyager.vzp run_scene -- render.deferred=1 validation=1
+```
+
+For a check without TrainDefense2, run
+`powershell -ExecutionPolicy Bypass -File tests\run_tests.ps1 deferred_scene`.
+It tests textured static meshes, PBR channels, a translated camera and a normal texture, and checks
+glass on both sides of the opaque surface while switching rendering paths.
+
+To opt a game in, import `render/deferred_scene.vc`. Use one `DeferredScene` per full-viewport,
+single-colour pass with depth. See `examples/deferred/setup.vc` for creating the pipelines.
+Set the original pass number even when starting in forward mode. Keep meshes and maps alive
+through the graphics task. With a render worker, change lights and enable flags between
+`gRenderThread.Wait()` and `gRenderThread.Draw()`.
+
+1. In the pass's pre-pass task (`AddComputeTask`), call `Submit(mesh, model, surface)` for each
+   static mesh, followed by `PrepareScene(sceneIndex)`. Use `gRenderScenes.FindPass` for the scene
+   index. This reads the camera snapshot and sizes targets to the pass. For manual passes use
+   `Prepare(camera, width, height)` before beginning the original pass and bind the same view for forward draws.
+2. In the original graphics task call `Draw()`. It copies lit colour and depth for covered pixels,
+   preserves the background, draws remaining meshes forward in submission order and clears the batch.
+   Submit transparent objects back to front. Continue with particles, overlays and existing post-processing.
+   The composite writes linear colour, so an LDR target clips highlights above 1.
+3. Call `Destroy()` after stopping the worker and before stopping the GPU.
+
+The deferred path accepts opaque `UBO_Material` and `UBO_PBR` passes with depth testing and writing enabled.
+For `UBO_Material` it uses the mesh's vertex colour, `blendColor`, `tex[0].x`, `smp[0].x` and cull mode. It replaces the
+material shader, so set `SurfaceSettings.forward` for custom effects such as alpha cutouts.
+Other uniform layouts, blended materials and passes without depth writes stay forward.
+Direct calls to `StaticMesh.Draw`, skinned meshes and draw lists keep their existing behaviour.
+
+`SurfaceSettings` supplies roughness, metallic, AO and linear emission. Assign a loaded texture to
+`surface.normalMap` for tangent-space RGB normals, using `format: R8G8B8A8_UNORM` in its `.tex` file.
+
+### Smooth static meshes and PBR materials
+
+Run `vizcomp examples\Voyager.vzp run_pbr -- validation=1` from the repository root.
+The three rings use copper, tiled enamel and fluted porcelain. All meshes and maps are
+generated at startup. The demonstration reads the material files and forward shader from
+`examples/pbr/assets`, so it needs no TrainDefense2 installation. Try `spin=0` to pause,
+`render.deferred=0` for an unlit albedo and emission preview, and `render.deferred=1` to relight.
+
+Copy `standard_pbr.shader` into your own source asset folder for the forward preview, or
+provide a shader declaring `UBO_PBR Material;`. Use a `pbr` block in place of the pass's `ubo`.
+The deferred scene reads the same texture references as the material system.
+
+```yaml
+renderpass: main
+    shader: standard_pbr
+    zread: true
+    zwrite: true
+    pbr:
+        albedo: brick_wall
+        normal: brick_wall_n
+        roughness: brick_wall_r
+        metallic: 0.0
+        ao: brick_wall_ao
+        emissive: 0.0, 0.0, 0.0
+```
+
+| Channel | Value or texture | Default |
+| --- | --- | --- |
+| albedo | Linear RGB triple or colour texture | White |
+| normal | Tangent-space RGB texture | Vertex normal |
+| roughness | Decimal or red channel | 0.55 |
+| metallic | Decimal or red channel | 0 |
+| ao | Decimal or red channel | 1 |
+| emissive | Linear HDR RGB triple or colour texture | Black |
+
+Use sRGB files for colour and linear files for data. For RGB normal and scalar maps set
+`format: R8G8B8A8_UNORM` in the matching `.tex` file. A PBR pass uses the default linear
+repeat sampler. Assigning `SurfaceSettings.normalMap` overrides its normal map.
+
+OBJ and FBX imports keep authored normals at full precision. Missing normals use area-weighted
+face normals shared by position, including across UV seams. Supply explicit normals for hard
+edges, including coincident surfaces. Mirrored UV charts split vertices as needed. The vertex
+shader uses the inverse transpose for normals and compensates for reflected transforms.
+Degenerate UVs without a usable tangent fall back to the vertex normal.
+
+The original vertex layout and packed colours remain available to forward shaders. Deferred
+shading ignores colours that encode imported normals and retains procedural vertex colours.
+The additional static mesh stream costs 32 bytes per vertex, including in forward-only games.
+Version 2 `.vamdl` files store the normals and generate tangents at load. Voyager rebuilds
+version 1 caches when source files are present. Packaged version 1 meshes use the normals
+available in their old RGB data. Existing `UBO_Material` passes require no changes.
+Skinned meshes continue to use their original path.
+
+### Motion vectors and temporal history
+
+Run `vizcomp examples\Voyager.vzp run_pbr -- validation=1`. The console controls below are
+also available in `run_model` and `run_scene` with `render.deferred=1`. In the rings demo,
+compare `spin=1` with `spin=0`. Stopped rings should turn black within one frame.
+Motion to the right appears orange, left appears blue, up appears purple and down appears
+green. Brightness reaches half strength at 0.25 pixels per frame. Magenta indicates an
+unavailable previous transform or unusable previous depth, including the first frame.
+
+| Command | Opaque surface display |
+| --- | --- |
+| `show.temporal=0` | Lit scene, with optional two-frame blending |
+| `show.temporal=1` | Motion direction and speed in pixels per frame |
+| `show.temporal=2` | Last frame's HDR at the current pixel |
+| `show.temporal=3` | Reprojected HDR, with rejected samples in black |
+| `show.temporal=4` | Accepted history in white and rejected history in black |
+| `show.temporal=5` | Signed UV motion in red and green, scaled by 8 and biased by 0.5 (yellow at rest) |
+| `temporal.weight=0.5` | Equal parts current and accepted previous lighting in mode 0 |
+| `temporal.reset=1` | Discard history once, for example after a camera cut |
+
+The default weight is zero. The blend uses the last raw HDR frame with nearest-pixel sampling.
+It is a diagnostic for reprojection. It has no recursive accumulation, jitter or TAA filter.
+Forward draws, including transparency and UI, still run after this display pass.
+
+Use one `DeferredScene` per view. Before submitting a moving mesh, give `SurfaceSettings.motionId`
+a stable, unique nonzero integer for that instance. IDs survive draw reordering. Zero assumes
+a stationary model and tracks camera motion only. Give a replacement or teleported instance a
+fresh ID. Call `scene.history.Reset()` before preparing a frame after a camera cut or discontinuity.
+On the threaded path change the settings between `Wait` and `Draw`. First frames, skipped frames,
+resizes and forward-only frames invalidate history. A changed vertex buffer invalidates that
+tracked instance. Skinned meshes do not write velocity.
+
+The static mesh G-buffer uses a fourth colour target, `buffer.motion` in RGBA16F. XY holds
+current UV minus previous UV, positive right and down. Subtract it from the current pixel's
+centre UV to find the previous sample. Z is the predicted previous view-space depth of the
+same surface point. W indicates a usable previous transform and depth. The composite also
+rejects samples outside the view, background, depth disagreement over 2% and world-normal dot
+products below 0.85. Similar surfaces at matching depth can still pass these tests.
+
+`history.available` indicates when `history.hdr`, `history.depth` and `history.normals` hold the
+previous frame. These targets swap with the current ones, so fetch their descriptor indices
+each frame. Motion and history together add 20 bytes per pixel (about 40 MiB at 1080p).
+The `run_deferred` G-buffer example retains its original two lights by default.
 
 ### Coming from Vahl's render thread
 
@@ -160,12 +627,27 @@ gRenderThread.Stop();
 * An asset that's released isn't freed until the frames that could still use it have been drawn.
 * What's on the screen is a frame behind what it would be without the thread, as it was in Vahl.
 
+### Frame rate limit
+
+All applications using `gFrames` can set `fps.limit=60` at launch or in the console.
+Enter `fps.limit` to read the cap, `fps.limit=30` or `fps.limit=120` to change it and
+`fps.limit=0` to remove it (default). Negative values also disable the limiter.
+Applications that parse launch arguments should call `CmdLineParse` before `gFrames.Start()`.
+
+The limiter waits before acquiring the next frame, outside GPU timers. Vsync, GPU load
+and scheduling can further reduce the achieved rate. Use `vsync=0` where available to
+test the cap independently of display refresh. The deferred demo shows the requested cap
+on the GPU line and the measured frame rate above it.
+
 ### Coming from Vahl's console and profiler
 
 Every application using `gWindow.PollEvents()` and `gFrames` gets the console, including the triangle example.
 Press the grave/tilde key below Escape to toggle it. Type `?` and press Enter to list commands and variables.
 `?cmds` and `?vars` list each separately. Starting the asset manager also registers `?assets`.
 Use Page Up and Page Down to read older output, Up and Down for command history, and Escape to clear the input.
+Paste plain ASCII text at the cursor with Ctrl+V, Cmd+V or Shift+Insert. For a block of commands,
+press Enter once per line to run the visible command and load the next one. Blank lines are skipped.
+Escape discards the remaining lines. Pasting alone never runs a command.
 
 * `gFrames.Start()` starts the console. Set `gConsole.enabled = false;` before that call to disable it for a shipping build.
 * Register game commands after startup with `gConsole.AddCommand`. Commands run during event polling on the main thread.

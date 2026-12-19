@@ -363,7 +363,7 @@ struct Assets
         bool all = FindSources(kind, info.name, files, info.sourceTime);
         string path = "data:" + info.name + kind.ext;
         i64 made = gFileManager.GetTimestamp(path);
-        if (made > 0 && !info.replaces.valid && (!all || made > info.sourceTime) && ReadMade(asset, kind, path)) { return true; };
+        if (made > 0 && !info.replaces.valid && (!all || made > info.sourceTime) && ReadMade(asset, kind, path, all)) { return true; };
         if (!all)
         {
             Error(string.format("there's no {} called {}: it needs a {} file", info.kind, info.name, kind.sources[0]));
@@ -383,14 +383,16 @@ struct Assets
         return true;
     };
 
-    bool ReadMade(Asset asset, AssetKind &kind, string &path)    // false to make it again
+    bool ReadMade(Asset asset, AssetKind &kind, string &path, bool haveSources)    // false to make it again
     {
         array<u8> block;
         array<u8> data;
         if (!gFileManager.LoadFile(path, block) || !Decompress(block, data)) { return false; };
         BinaryReader reader;
         reader.Open(data);
-        if (cast<i32>(reader.ReadU16()) != kind.version) { return false; };
+        i32 version = cast<i32>(reader.ReadU16());
+        // Prefer rebuilding old meshes for full precision, but keep packaged games usable.
+        if (version != kind.version && !(!haveSources && kind.name == "StaticMesh" && version == 1 && kind.version == 2)) { return false; };
         reader.ReadString();
         return asset.Read(reader) && reader.IsGood();
     };

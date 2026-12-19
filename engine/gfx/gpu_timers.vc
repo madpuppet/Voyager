@@ -37,7 +37,9 @@ struct GpuTimers
         families.set_size(cast<i32>(count));
         vkGetPhysicalDeviceQueueFamilyProperties(gGpu.physical, count, families[0]);
         u64 one = 1;
-        mask = (one << cast<u8>(families[cast<i32>(gGpu.family)].timestampValidBits)) - 1;
+        u32 bits = families[cast<i32>(gGpu.family)].timestampValidBits;
+        if (bits == 64) { mask = 0xffffffffffffffff; }
+        else { mask = (one << cast<u8>(bits)) - 1; };
         VkQueryPoolCreateInfo info;
         info.queryType = VkQueryType.VK_QUERY_TYPE_TIMESTAMP;
         info.queryCount = 256;

@@ -1,0 +1,99 @@
+// Per-view history. Only resources consumed by the next frame are double buffered.
+import "deferred_lighting.vc";
+
+struct PreviousInstance { mat4x4 model; VkBuffer vertices; };
+struct InstanceFrame { hashtable<PreviousInstance> objects; };
+
+struct TemporalHistory
+{
+    GpuTexture depth;
+    GpuTexture normals;
+    GpuTexture hdr;
+    mat4x4 previousVP;
+    vec4 projection;                  // previous projection A,B for device depth = A + B / view Z
+    array<InstanceFrame, 2> transforms;
+    i32 writing;
+    u64 lastFrame;
+    bool recorded;
+    bool available;                       // previous targets usable by the current frame
+
+    void Reset()
+    {
+        recorded = false;
+        available = false;
+        transforms[0].objects.clear();
+        transforms[1].objects.clear();
+    };
+
+    void Destroy()
+    {
+        Reset();
+        transforms[0].objects.free();
+        transforms[1].objects.free();
+        depth.Destroy();
+        normals.Destroy();
+        hdr.Destroy();
+    };
+
+    void Exchange(GpuTexture &current, GpuTexture &previous)
+    {
+        GpuTexture temp = current;
+        current = previous;
+        previous = temp;
+    };
+
+    // Run before recording any writes to this frame's targets. EndPass has already
+    // returned each previous target to ShaderRead. The new writes use normal barriers.
+    bool Begin(GBuffer &buffer, DeferredLighting &lighting, i32 width, i32 height, u64 frame)
+    {
+        available = recorded && frame == lastFrame + 1 && buffer.depth.width == width && buffer.depth.height == height;
+        recorded = false;
+        writing = 1 - writing;
+        transforms[writing].objects.clear();
+        if (depth.width != width || depth.height != height)
+        {
+            depth.Destroy();
+            normals.Destroy();
+            hdr.Destroy();
+        };
+        if (!available) { return true; };
+        if (depth.width == 0)
+        {
+            if (!depth.MakeTarget("history depth", width, height, PixelFormat.D32_SFLOAT) ||
+                !normals.MakeTarget("history normals", width, height, PixelFormat.R8G8B8A8_UNORM) ||
+                !hdr.MakeTarget("history HDR", width, height, PixelFormat.B10G11R11_UFLOAT))
+            {
+                Destroy();
+                return false;
+            };
+        };
+        Exchange(buffer.depth, depth);
+        Exchange(buffer.normalRoughnessAO, normals);
+        Exchange(lighting.hdr, hdr);
+        return true;
+    };
+
+    // ID zero means stationary world geometry. Moving instances must have unique,
+    // persistent nonzero IDs, independent of the order in which they were submitted.
+    bool Previous(i64 id, VkBuffer vertices, mat4x4 &model, mat4x4 &previous)
+    {
+        previous = model;
+        if (id == 0) { return available; };
+        if (transforms[writing].objects.contains(id)) { return false; };
+        PreviousInstance current = { model, vertices };
+        transforms[writing].objects.insert(id, current);
+        if (!available) { return false; };
+        PreviousInstance &old := transforms[1-writing].objects.find(id);
+        if (!old.valid || old.vertices != vertices) { return false; };
+        previous = old.model;
+        return true;
+    };
+
+    void Record(UBO_View &view, u64 frame)
+    {
+        previousVP = view.view * view.proj;
+        projection = { view.proj.rows[2].z, view.proj.rows[3].z, 0.0, 0.0 };
+        lastFrame = frame;
+        recorded = true;
+    };
+};
