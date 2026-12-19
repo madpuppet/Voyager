@@ -22,6 +22,7 @@ struct ShaderData
     string vertex;                     // the vertex struct, or empty
     i64 declared;                      // which of these structs' fields it was built for, as a hash
     array<u8> first;                   // SPIR-V: the vertex or compute shader
+    array<u8> rayFragment;             // optional RAY_QUERY_VARIANT with VOYAGER_RAY_QUERY defined
     array<u8> second;                  // the fragment shader
 };
 
@@ -50,7 +51,12 @@ struct Shader : Asset
         data.vertex = parser.vertex;
         data.declared = ShaderDeclaredHash(data);
         if (data.compute) { return parser.Compile(ShaderPart.Compute, data.first); };
-        return parser.Compile(ShaderPart.Vertex, data.first) && parser.Compile(ShaderPart.Fragment, data.second);
+        if (!parser.Compile(ShaderPart.Vertex, data.first) || !parser.Compile(ShaderPart.Fragment, data.second)) { return false; };
+        if (parser.rayVariant)
+        {
+            if (!parser.CompileVariant(ShaderPart.Fragment, data.rayFragment, true)) { data.rayFragment.clear(); };
+        };
+        return true;
     };
 
     void Write(BinaryWriter &writer) { pointer p := data; writer.Write(p); };
@@ -131,7 +137,7 @@ AssetKind ShaderKind()
     AssetKind kind;
     kind.name = "Shader";
     kind.ext = ".vashdr";
-    kind.version = 101;                // ShaderData now records the model array contract
+    kind.version = 102;                // ShaderData includes optional ray-query SPIR-V
     kind.sources = { ".shader" };
     kind.make = [] () { Shader &s := new Shader; Asset a := s; return a; };
     return kind;
@@ -146,7 +152,14 @@ string ShaderArrays(bool compute) { return ShaderHeader(compute, false, false); 
 
 string ShaderHeader(bool compute, bool instanced, bool vertexStage)
 {
-    string text = "#version 450\n#extension GL_EXT_nonuniform_qualifier : require\n" +
+    return ShaderVariantHeader(compute, instanced, vertexStage, false);
+};
+
+string ShaderVariantHeader(bool compute, bool instanced, bool vertexStage, bool rays)
+{
+    string text = "#version 450\n";
+    if (rays) { text = "#version 460\n#extension GL_EXT_ray_query : require\n#define VOYAGER_RAY_QUERY 1\n"; };
+    text += "#extension GL_EXT_nonuniform_qualifier : require\n" +
         "layout(set = 0, binding = 0) uniform texture2D globalTextures2d[1024];\nlayout(set = 0, binding = 1) uniform sampler globalSamplers[32];\n";
     if (compute)
     {
@@ -186,6 +199,7 @@ struct ShaderParser
     i32 links;                         // between the vertex and fragment shaders
     i32 targetCount;
     string threads;
+    bool rayVariant;
     array<string, 4> code;
 
     bool Fail(i32 line, string &why) { Error(string.format("{}:{}: {}", name, line, why)); return false; };
@@ -213,6 +227,9 @@ struct ShaderParser
             bool code1 = false;
             switch (first)
             {
+                case "RAY_QUERY_VARIANT":
+                    if (part != 0 || rayVariant) { return Fail(number, "declare RAY_QUERY_VARIANT once before the stages"); };
+                    rayVariant = true;
                 case "VERTEX_SHADER_CODE": part = cast<i32>(ShaderPart.Vertex); StartPart(part, number + 1); continue;
                 case "FRAGMENT_SHADER_CODE": part = cast<i32>(ShaderPart.Fragment); StartPart(part, number + 1); continue;
                 case "COMPUTE_SHADER_CODE": part = cast<i32>(ShaderPart.Compute); StartPart(part, number + 1); continue;
@@ -259,6 +276,7 @@ struct ShaderParser
         {
             return Fail(number, "a shader needs both VERTEX_SHADER_CODE and FRAGMENT_SHADER_CODE, or just COMPUTE_SHADER_CODE");
         };
+        if (compute && rayVariant) { return Fail(number, "RAY_QUERY_VARIANT requires a fragment shader"); };
         if (compute && instanced) { return Fail(number, "INSTANCED_MODEL requires a vertex shader"); };
         if (compute && threads.size() == 0) { return Fail(number, "a compute shader needs THREADS, such as THREADS 16 16 1"); };
         return true;
@@ -275,7 +293,12 @@ struct ShaderParser
 
     bool Compile(ShaderPart part, array<u8> &spirv)
     {
-        string text = ShaderHeader(part == ShaderPart.Compute, instanced, part == ShaderPart.Vertex) + material;
+        return CompileVariant(part, spirv, false);
+    };
+
+    bool CompileVariant(ShaderPart part, array<u8> &spirv, bool rays)
+    {
+        string text = ShaderVariantHeader(part == ShaderPart.Compute, instanced, part == ShaderPart.Vertex, rays) + material;
         string stage;
         switch (part)
         {

@@ -26,9 +26,11 @@ void test()
     check("rotated outside", !visible(box, stretched * mat_translate({5,0,3}), vp));
     check("stride", UBO_Model.reflect.size == 80 && kModelsPerDraw * UBO_Model.reflect.size <= 16384);
     ShaderParser lighting;
-    string shader = "LightUniforms Lights;\nVERTEX_SHADER_CODE\nvoid main() {}\nFRAGMENT_SHADER_CODE\nvoid main() {}\n";
+    string shader = "RAY_QUERY_VARIANT\nLightUniforms Lights;\nVERTEX_SHADER_CODE\nvoid main() {}\nFRAGMENT_SHADER_CODE\nvoid main() {}\n";
     check("light header", lighting.Parse(shader) && lighting.uniforms == "LightUniforms" &&
         lighting.material.find("binding = 3") >= 0 && lighting.material.find("mat4 inverseVP") >= 0);
+    check("ray variant", lighting.rayVariant && ShaderVariantHeader(false, false, false, true).find("GL_EXT_ray_query") >= 0);
+    check("portable fragment", ShaderHeader(false, false, false).find("GL_EXT_ray_query") < 0);
     ShaderParser parser;
     string code = "INSTANCED_MODEL\nVERTEX_SHADER_CODE\nvoid main() {}\nFRAGMENT_SHADER_CODE\nvoid main() {}\n";
     check("opt in", parser.Parse(code) && parser.instanced);

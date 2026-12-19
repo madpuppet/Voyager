@@ -282,6 +282,40 @@ void testTiles(DeferredDemo &demo)
     lights.AddPoint({ 0.0, 0.0, 2.3, 2.5 }, { 4.0, 4.0, 4.0, 0.0 });
 };
 
+// Record a single rigid instance in the current frame, then move it off
+// the centre ray. Four captures exercise both slots and reuse both TLASes.
+void testRayMotion(DeferredDemo &demo)
+{
+    array<RaySceneFrame, 2> slots;
+    RayScene saved = demo.rays.scene;
+    countup<i> 0..3
+    {
+        gWindow.PollEvents();
+        if (!gFrames.Begin()) { check("begin moving ray scene", false); break; };
+        RaySceneFrame &slot := slots[gFrames.index];
+        vec3 centre = { 0.0, 0.0, 5.0 };
+        if (i >= 2) { centre.x = 2.0; };
+        array<RayInstance> items;
+        items.append(MakeRayInstance(demo.rays.sphere, mat_translate(centre), 4));
+        if (!slot.Record(items))
+        {
+            check("record moving ray scene", false);
+            gFrames.BeginPass({ 0.0, 0.0, 0.0, 1.0 });
+            gFrames.EndPass();
+            gFrames.End();
+            break;
+        };
+        demo.rays.scene = slot.scene;
+        check("draw moving ray scene", demo.Draw(0));
+        demo.rays.scene = saved;
+        Screenshot shot;
+        if (!gFrames.EndAndCapture(shot)) { check("capture moving ray scene", false); break; };
+        if (i < 2) { check("instance blocks ray", is(shot, 0.5, 0.5, 188, 188, 255)); }
+        else { check("moved instance clears ray", is(shot, 0.5, 0.5, 0, 0, 0)); };
+    };
+    iterate<i, frame&> slots { frame.Destroy(); };
+};
+
 void test()
 {
     gValidation = true;
@@ -308,6 +342,7 @@ void test()
                 check("ray miss", is(shot, 0.02, 0.02, 0, 0, 0));
             }
             else { check("ray capture", false); };
+            if (demo.rays.ready) { testRayMotion(demo); };
             demo.rays.Select(2);
             check("ray distance", captureLights(demo, shot) && is(shot, 0.5, 0.5, 214, 214, 214));
         }

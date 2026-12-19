@@ -1,5 +1,5 @@
-// Static, opaque indexed triangle BLAS and instanced TLAS. Builds are synchronous
-// on the upload queue. Keep the BLAS alive for every TLAS referencing it.
+// Opaque indexed triangle BLAS and instanced TLAS. MakeMesh and Make use
+// the upload queue. Frame builds retain their resources until the frame fence.
 import "frames.vc";
 
 // VK_KHR_acceleration_structure ABI for VizC's 64-bit Vulkan target.
@@ -110,10 +110,11 @@ struct RayStructure
         self = empty;
     };
 
-    bool Build(RayGeometry &geometry, i32 kind, u32 primitives)
+    // Allocate once for a build of this kind and primitive count. The caller
+    // owns scratch until the recorded commands have completed.
+    bool PrepareBuild(RayGeometry &geometry, i32 kind, u32 primitives, RayBuild &build, GpuBuffer &scratch)
     {
         if (!gGpu.rayQueries || handle != 0 || primitives == 0) { return false; };
-        RayBuild build;
         build.kind = kind;
         build.geometry := geometry;
         RaySizes sizes;
@@ -130,7 +131,6 @@ struct RayStructure
         if (!VkOk(voyager_as_create(gGpu.device, create, made), "vkCreateAccelerationStructureKHR")) { Free(); return false; };
         handle = made;
         build.destination = handle;
-        GpuBuffer scratch;
         u64 alignment = cast<u64>(gGpu.rayLimits.scratchAlignment);
         if (!gGpu.MakeBuffer(sizes.scratch + alignment, VkBufferUsageFlags.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | deviceAddress, false, scratch))
         {
@@ -138,28 +138,51 @@ struct RayStructure
             return false;
         };
         build.scratch = AlignScratch(BufferAddress(scratch), alignment);
-        RayRange range;
-        range.primitives = primitives;
-        bool ok = build.scratch != 0 && gGpu.Once([build, range] (VkCommandBuffer commands)
-        {
-            voyager_as_build(commands, build, range);
-            RayBuildBarrier(commands);
-        });
-        if (!ok) { gGpu.WaitIdle(); };
+        RayAddress info;
+        info.handle = handle;
+        address = voyager_as_address(gGpu.device, info);
+        if (address != 0 && build.scratch != 0) { return true; };
         gGpu.DestroyBuffer(scratch);
-        if (ok)
-        {
-            RayAddress info;
-            info.handle = handle;
-            address = voyager_as_address(gGpu.device, info);
-            if (address != 0) { return true; };
-        };
         Free();
         return false;
     };
 
+    bool Build(RayGeometry &geometry, i32 kind, u32 primitives)
+    {
+        return BuildOn(geometry, kind, primitives, false);
+    };
+
+    bool BuildOn(RayGeometry &geometry, i32 kind, u32 primitives, bool inFrame)
+    {
+        RayBuild build;
+        GpuBuffer scratch;
+        if (!PrepareBuild(geometry, kind, primitives, build, scratch)) { return false; };
+        RayRange range;
+        range.primitives = primitives;
+        if (inFrame)
+        {
+            voyager_as_build(gFrames.commands, build, range);
+            RayBuildBarrier(gFrames.commands);
+            gGpu.Later([scratch] () { gGpu.DestroyBuffer(scratch); });
+            return true;
+        };
+        bool ok = gGpu.Once([build, range] (VkCommandBuffer commands)
+        {
+            voyager_as_build(commands, build, range);
+            RayBuildBarrier(commands);
+        });
+        if (!ok) { gGpu.WaitIdle(); Free(); };
+        gGpu.DestroyBuffer(scratch);
+        return ok;
+    };
+
     // Position is the first float3 of each vertex. Indices are u32 triangle lists.
     bool MakeMesh(Geometry &mesh, i32 stride)
+    {
+        return BuildMesh(mesh, stride, false);
+    };
+
+    bool BuildMesh(Geometry &mesh, i32 stride, bool inFrame)
     {
         if (!gGpu.rayQueries || !mesh.rayInput || stride < 12 || stride % 4 != 0 ||
             mesh.indexCount < 3 || mesh.indexCount % 3 != 0 || cast<u64>(mesh.indexCount) * 4 > mesh.indices.size ||
@@ -170,7 +193,7 @@ struct RayStructure
         geometry.data.indices = BufferAddress(mesh.indices);
         geometry.data.stride = cast<u64>(stride);
         geometry.data.maxVertex = cast<u32>(mesh.vertices.size / geometry.data.stride - 1);
-        return geometry.data.vertices != 0 && geometry.data.indices != 0 && Build(geometry, 1, cast<u32>(mesh.indexCount / 3));
+        return geometry.data.vertices != 0 && geometry.data.indices != 0 && BuildOn(geometry, 1, cast<u32>(mesh.indexCount / 3), inFrame);
     };
 };
 
@@ -266,5 +289,75 @@ struct RayScene
         if (old != cast<VkDescriptorPool>(0)) { gGpu.Later([old] () { vkDestroyDescriptorPool(gGpu.device, old, nullptr); }); };
         pool = cast<VkDescriptorPool>(0);
         top.Destroy();
+    };
+};
+
+// One per in-flight frame. Reuse only after that frame's fence has signalled.
+// Rebuild in place, retaining descriptors and allocations across transform changes.
+struct RaySceneFrame
+{
+    RayScene scene;
+    GpuBuffer input;
+    GpuBuffer scratch;
+    u64 alignedScratch;
+    i32 capacity;
+
+    void Destroy()
+    {
+        scene.Destroy();
+        GpuBuffer a = input;
+        GpuBuffer b = scratch;
+        if (a.size != 0 || b.size != 0)
+        {
+            gGpu.Later([a, b] () { gGpu.DestroyBuffer(a); gGpu.DestroyBuffer(b); });
+        };
+        GpuBuffer empty;
+        input = empty;
+        scratch = empty;
+        capacity = 0;
+    };
+
+    bool Record(array<RayInstance> &items)
+    {
+        i32 n = items.size();
+        if (!gGpu.rayQueries || n == 0 || cast<u64>(n) > gGpu.rayLimits.maxInstanceCount) { return false; };
+        iterate<i, item&> items { if (item.reference == 0) { return false; }; };
+        bool grow = n > capacity;
+        u64 bytes = cast<u64>(n) * 64;
+        if (grow)
+        {
+            Destroy();
+            if (!gGpu.MakeBuffer(bytes, kRayInput, true, input)) { Destroy(); return false; };
+        };
+        RayGeometry geometry;
+        geometry.kind = 2;
+        geometry.flags = 0;
+        RayInstanceData data;
+        data.data = BufferAddress(input);
+        if (data.data == 0 || data.data % 16 != 0) { Destroy(); return false; };
+        rawptr dst := geometry.data;
+        rawptr src := data;
+        memcpy(dst, src, cast<u64>(RayInstanceData.reflect.size));
+        RayBuild build;
+        if (grow)
+        {
+            if (!scene.top.PrepareBuild(geometry, 0, cast<u32>(n), build, scratch) || !scene.MakeSet())
+            {
+                Destroy();
+                return false;
+            };
+            alignedScratch = build.scratch;
+            capacity = n;
+        };
+        rawptr first := items[0];
+        memcpy(input.mapped, first, bytes);
+        build.geometry := geometry;
+        build.destination = scene.top.handle;
+        build.scratch = alignedScratch;
+        RayRange range;
+        range.primitives = cast<u32>(n);
+        voyager_as_build(gFrames.commands, build, range);
+        RayBuildBarrier(gFrames.commands);
+        return true;
     };
 };

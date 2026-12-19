@@ -5,6 +5,7 @@ import "mesh_basis.vc";
 import "fbx.vc";
 import "gfx/frames.vc";
 import "gfx/geometry.vc";
+import "gfx/ray_query.vc";
 
 struct MeshPart { i32 first; i32 count; };                       // in its indices
 
@@ -12,6 +13,13 @@ struct StaticMesh : Asset
 {
     AssetInfo info;
     Geometry geometry;
+    RayStructure rayMesh;             // lazy, recorded outside rendering on the draw thread
+
+    bool EnsureRayMesh()
+    {
+        return rayMesh.handle != 0 || rayMesh.BuildMesh(geometry, VertexSize(), true);
+    };
+
     GpuBuffer basis;
     Material &material;
     string materialName;
@@ -187,6 +195,7 @@ struct StaticMesh : Asset
     bool TakeOver(Asset newer)
     {
         StaticMesh &other := newer;
+        rayMesh.Destroy();
         Geometry old = geometry;
         geometry = other.geometry;
         other.geometry = old;
@@ -202,6 +211,7 @@ struct StaticMesh : Asset
     };
     void Free()
     {
+        rayMesh.Destroy();
         geometry.Destroy();
         GpuBuffer old = basis;
         gGpu.Later([old] () { gGpu.DestroyBuffer(old); });
