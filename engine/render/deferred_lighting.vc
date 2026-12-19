@@ -12,7 +12,7 @@ struct LightUniforms
     vec4 sunRadiance;
     vec4 ambient;
     texidx4 textures;
-    ivec4 counts;                   // point count, width, height, flags (1 tiled, 2 heatmap, 4 sun mask, 8 adaptive)
+    ivec4 counts;                   // point count, width, height, flags (1 tiled, 2 heatmap, 4 sun mask, 8 adaptive, 16 neutral material)
     ivec4 rays;                     // point mode, sample budget, frame seed, sun enabled
     ivec4 history;
     vec4 reuse;
@@ -64,6 +64,8 @@ struct DeferredLighting
     array<LightFrame, 2> storage;
     bool tiled = true;
     bool showTiles;
+    bool lightingOnly;             // flag for lighting shaders supporting a neutral material
+    bool usedTiles;                // effective mode after device limits and pipeline availability
     bool measure;
     bool referencePass;
 
@@ -104,6 +106,7 @@ struct DeferredLighting
     // With mask enabled hdr contains raw visibility, bypassing point lights and exposure.
     bool DrawWithShadows(GBuffer &buffer, DeferredLights &lights, RayScene &scene, bool mask)
     {
+        usedTiles = false;
         bool trace = scene.valid && (mask || !showTiles);
         if (trace && (!gGpu.rayQueries || shadows.handle == cast<VkPipeline>(0) || scene.top.handle == 0)) { return false; };
         if (mask && !trace) { return false; };
@@ -135,6 +138,7 @@ struct DeferredLighting
         header.counts.w = 0;
         if (useTiles) { header.counts.w = 1; };
         if (showTiles && !mask) { header.counts.w += 2; };
+        if (lightingOnly && !mask) { header.counts.w += 16; };
         if (trace)
         {
             header.rays = RaySettings(gGpu.frame.load());
@@ -167,6 +171,7 @@ struct DeferredLighting
             slot.Bind(VkPipelineBindPoint.VK_PIPELINE_BIND_POINT_COMPUTE);
             gFrames.Dispatch(tx, ty, 1);
             LightMaskBarrier();
+            usedTiles = true;
             if (measure) { gGpuTimers.End(); };
         };
         if (measure)
