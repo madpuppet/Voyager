@@ -602,6 +602,9 @@ Every application using `gWindow.PollEvents()` and `gFrames` gets the console, i
 Press the grave/tilde key below Escape to toggle it. Type `?` and press Enter to list commands and variables.
 `?cmds` and `?vars` list each separately. Starting the asset manager also registers `?assets`.
 Use Page Up and Page Down to read older output, Up and Down for command history, and Escape to clear the input.
+Paste plain ASCII text at the cursor with Ctrl+V, Cmd+V or Shift+Insert. For a block of commands,
+press Enter once per line to run the visible command and load the next one. Blank lines are skipped.
+Escape discards the remaining lines. Pasting alone never runs a command.
 
 * `gFrames.Start()` starts the console. Set `gConsole.enabled = false;` before that call to disable it for a shipping build.
 * Register game commands after startup with `gConsole.AddCommand`. Commands run during event polling on the main thread.

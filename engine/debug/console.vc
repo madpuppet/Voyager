@@ -3,6 +3,13 @@
 import "core/cmdline.vc";
 import "platform/window.vc";
 
+bool ConsolePasteKey(Key key, KeyMod mod)
+{
+    if (cast<bool>(mod & KeyMod.Alt)) { return false; };
+    return (key == Key.V && cast<bool>(mod & (KeyMod.Ctrl | KeyMod.Gui))) ||
+           (key == Key.Insert && cast<bool>(mod & KeyMod.Shift));
+};
+
 struct ConsolePrompt { bool visible; string text; i32 cursor; };
 function void ConsoleCallback(string &param);                    // what's after the =
 struct ConsoleCommand { i32 handle; string name; string desc; ConsoleCallback run; };
@@ -16,6 +23,8 @@ struct Console
     string typed;                      // the line being typed
     i32 cursor;                        // in it
     array<string> history;             // the lines typed before
+    array<string> pending;             // pasted lines waiting for explicit Enter
+    i32 nextPending;
     i32 recalled;                      // the one in `typed`, or history.size()
     bool enabled = true;               // set false before gFrames.Start for shipping
     bool started;
@@ -47,6 +56,7 @@ struct Console
         prompt = { false, "", 0 };
         SetTyped("");
         recalled = 0;
+        ClearPending();
         history.free();
         commands.free();
         typed.free();
@@ -137,10 +147,57 @@ struct Console
         if (which == history.size()) { SetTyped(""); } else { SetTyped(history[which]); };
     };
 
+    void ClearPending() { pending.free(); nextPending = 0; };
+
+    // The prompt edits bytes and the overlay draws printable ASCII. Never run
+    // clipboard contents on paste, even if the selection ends with a newline.
+    void Paste(string &text)
+    {
+        string clean;
+        iterate<i, c> text
+        {
+            if (c == '\r' || c == '\n') { clean.append('\n'); }
+            elif (c == '\t') { clean.append(' '); }
+            elif (c >= 32 && c <= 126) { clean.append(c); }
+            else
+            {
+                AddLine(ConsoleLineKind.Error, "Console paste requires printable ASCII.");
+                return;
+            };
+        };
+        string first;
+        if (clean.find('\n') < 0) { first = clean; }
+        else
+        {
+            array<string> parts = StringSplit(clean, '\n');
+            iterate<i, part&> parts
+            {
+                if (part.size() == 0) { continue; };
+                if (first.size() == 0) { first = part; }
+                else { pending.append(part); };
+            };
+        };
+        if (first.size() == 0) { return; };
+        typed = typed.substring(0, cursor) + first + typed.substring(cursor);
+        cursor += first.size();
+        recalled = history.size();
+    };
+
     bool Edit(Key key, KeyMod mod)                               // it takes every key while it's open
     {
         if (key == Key.Grave) { open = !open; return true; };
         if (!open) { return false; };
+        if (ConsolePasteKey(key, mod))
+        {
+            rawptr data = SDL_GetClipboardText();
+            if (data.valid)
+            {
+                string text = string_from_c(data);
+                SDL_free(data);
+                Paste(text);
+            };
+            return true;
+        };
         string before = typed.substring(0, cursor);
         string after = typed.substring(cursor, typed.size());
         switch (key)
@@ -153,13 +210,19 @@ struct Console
             case Key.Right: cursor = min_i32(cursor + 1, typed.size());
             case Key.Up: Recall(recalled - 1);
             case Key.Down: Recall(recalled + 1);
-            case Key.Escape: SetTyped(""); recalled = history.size();
+            case Key.Escape: ClearPending(); SetTyped(""); recalled = history.size();
             case Key.Return:
-                if (typed.size() == 0) { return true; };
                 string line = typed;
+                SetTyped("");
+                if (nextPending < pending.size())
+                {
+                    SetTyped(pending[nextPending]);
+                    nextPending += 1;
+                    if (nextPending == pending.size()) { ClearPending(); };
+                };
+                if (line.size() == 0) { return true; };
                 if (history.size() == 0 || history[history.size() - 1] != line) { history.append(line); };
                 recalled = history.size();
-                SetTyped("");
                 AddLine(ConsoleLineKind.Typed, line);
                 Run(line);
             default:
