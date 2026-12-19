@@ -16,6 +16,7 @@ struct ReservoirHistory
     array<ReservoirFrame, 2> frames;
     bool enabled;
     bool filter = true;
+    i32 filterLimit = 16;           // independent of reservoir proposal count
     i32 debugView;
     i32 limit = 8;
     vec4 projection; // perspective depth A, B
@@ -24,6 +25,12 @@ struct ReservoirHistory
     u64 lastFrame;
     u64 sceneHandle;
     i32 lightCount;
+
+    i32 FilterCountLimit()
+    {
+        if (!filter) { return 1; };
+        return clamp_i32(filterLimit, 1, 64);
+    };
 
     void Reset() { ready = false; };
 
@@ -58,7 +65,8 @@ struct ReservoirHistory
         if (!gGpu.rayQueries) { return false; };
         PipelineSettings settings;
         VkFormat half4 = PixelFormatFind(PixelFormat.R16G16B16A16_SFLOAT).format;
-        settings.colors = { PixelFormatFind(PixelFormat.B10G11R11_UFLOAT).format, half4, half4 };
+        settings.colors = { PixelFormatFind(PixelFormat.B10G11R11_UFLOAT).format, half4,
+                            PixelFormatFind(PixelFormat.R32G32B32A32_SFLOAT).format };
         return pipeline.Make("temporal point shadows", vs, fs, settings);
     };
 
@@ -69,7 +77,7 @@ struct ReservoirHistory
         iterate<i, slot&> frames
         {
             if (!slot.state.MakeTarget("point reservoir", w, h, PixelFormat.R16G16B16A16_SFLOAT) ||
-                !slot.radiance.MakeTarget("point history", w, h, PixelFormat.R16G16B16A16_SFLOAT))
+                !slot.radiance.MakeTarget("point history", w, h, PixelFormat.R32G32B32A32_SFLOAT))
             {
                 Release();
                 return false;

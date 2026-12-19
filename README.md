@@ -378,18 +378,20 @@ light, so objects beyond it cannot block it.
 
 ### Temporal point reservoirs
 
-Run `vizcomp examples\Voyager.vzp run_deferred -- vsync=0 light.sun=0 light.count=512 light.animate=0 ray.points=2 ray.samples=1 ray.temporal=1 ray.compare=1`.
-Rebuild the sphere shaders and the new `reservoir.frag` together. The demo now writes motion even
+Run `vizcomp examples\Voyager.vzp run_deferred -- vsync=0 light.sun=0 light.count=512 light.animate=0 ray.points=2 ray.samples=1 ray.temporal=1 ray.history=32 ray.filter.history=32 ray.compare=1`.
+Rebuild the engine and shaders together. Phase 12.1 changes the history attachment layout. The demo now writes motion even
 when temporal lighting is off. Compare both modes in the same build.
 
 * `ray.temporal=1` uses one point shadow ray per contributing pixel in mode 2, overriding
   `ray.samples`. Switch it off to restore the original sampler. The full reference stays independent.
-* `ray.history=8` caps the reservoir count (1 to 64). At 1 each frame starts fresh.
-  `ray.reset=1` clears validity once. The overlay shows the cap as H8.
-* `ray.filter=1` (F) averages point radiance over valid history with weight 1/count for
-  the new sample. Set it to 0 to see raw reservoir estimates. Sun, ambient and emission stay current.
-* `show.reservoir=1` displays count divided by the cap. Mode 2 shows accepted history in green,
-  fresh samples in red and no contributors in black. Debug views suspend paired HDR measurement.
+* `ray.history=8` (H8) caps the reservoir count from 1 to 64. At 1 each frame selects a fresh
+  proposal while the radiance filter can still accumulate. `ray.reset=1` resets both histories once.
+* `ray.filter=1` averages point radiance with weight 1/filter count for the new sample.
+  `ray.filter.history=16` (F16) caps that count independently from 1 to 64. Set `ray.filter=0`
+  to see raw reservoir estimates. Sun, ambient and emission stay current.
+* `show.reservoir=1` displays reservoir count divided by its cap. Mode 2 shows merged reservoirs
+  in green, fresh proposals in red and no contributors in black. Mode 3 displays filter count
+  divided by 64. Debug views suspend paired HDR measurement.
   Use `camera.pan=1` or change `camera.x` to test reprojection. Return to `show.reservoir=0` for lighting.
 
 Each frame scores all tiled candidates and draws one fresh weighted proposal. Motion maps the
@@ -405,7 +407,10 @@ shaders on ray-query devices. Set `enabled` and set `projection.xy` to the persp
 coefficients (rows 2 and 3, component z) each frame. Keep light indices stable and call
 `lighting.reservoir.Reset()` after cuts, light reordering or scene discontinuities. Resizing,
 frame gaps and changes of light count or TLAS handle invalidate history automatically.
-The two pairs of RGBA16F targets cost 32 bytes per pixel. Call `Release()` to free them early.
+Each history frame stores IDs, counts, normal and depth in RGBA16F. Point RGB and the linear
+reservoir normalization weight share an RGBA32F target to avoid compounding FP16 rounding.
+Both frames together cost 48 bytes per pixel (about 95 MiB at 1080p). Call
+`lighting.reservoir.Release()` to free them early.
 
 ### Measuring point lighting
 

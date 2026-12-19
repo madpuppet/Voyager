@@ -15,7 +15,7 @@ enum PixelFormat
     B10G11R11_UFLOAT,
     BC1_RGB_UNORM, BC1_RGB_SRGB, BC3_RGBA_UNORM, BC3_RGBA_SRGB,
     D32_SFLOAT, D24_UNORM_S8_UINT,
-    R16G16B16A16_SFLOAT
+    R16G16B16A16_SFLOAT, R32G32B32A32_SFLOAT
 };
 
 // `bytes` is for a pixel, or a block of 4 by 4 pixels.
@@ -52,6 +52,7 @@ PixelFormatInfo PixelFormatFind(PixelFormat format)
         case PixelFormat.R16_UINT: return { VkFormat.VK_FORMAT_R16_UINT, 2 };
         case PixelFormat.R16_SINT: return { VkFormat.VK_FORMAT_R16_SINT, 2 };
         case PixelFormat.R16G16B16A16_SFLOAT: return { VkFormat.VK_FORMAT_R16G16B16A16_SFLOAT, 8 };
+        case PixelFormat.R32G32B32A32_SFLOAT: return { VkFormat.VK_FORMAT_R32G32B32A32_SFLOAT, 16 };
         case PixelFormat.R16_SFLOAT: return { VkFormat.VK_FORMAT_R16_SFLOAT, 2 };
         case PixelFormat.B10G11R11_UFLOAT: return { VkFormat.VK_FORMAT_B10G11R11_UFLOAT_PACK32, 4 };
         case PixelFormat.BC1_RGB_UNORM: return { VkFormat.VK_FORMAT_BC1_RGB_UNORM_BLOCK, 8, true };

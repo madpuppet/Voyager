@@ -13,6 +13,7 @@ bool gTemporalPoints;
 bool gPointFilter = true;
 bool gResetPoints;
 i32 gHistoryLimit = 8;
+i32 gFilterLimit = 16;
 i32 gReservoirView;
 f32 gCameraX;
 bool gCameraPan;
@@ -68,9 +69,10 @@ i32 main(array<string> &args)
     p := gFreezeRays; CmdLineAdd("ray.freeze", "freeze the stochastic sample pattern", p);
     p := gTemporalPoints; CmdLineAdd("ray.temporal", "reuse one point sample per pixel in mode 2", p);
     p := gPointFilter; CmdLineAdd("ray.filter", "accumulate valid temporal point lighting", p);
+    p := gFilterLimit; CmdLineAdd("ray.filter.history", "point radiance filter count, 1 to 64", p);
     p := gHistoryLimit; CmdLineAdd("ray.history", "maximum reservoir count, 1 to 64", p);
     p := gResetPoints; CmdLineAdd("ray.reset", "discard reservoir history once", p);
-    p := gReservoirView; CmdLineAdd("show.reservoir", "0 lit, 1 history count, 2 accepted green or fresh red", p);
+    p := gReservoirView; CmdLineAdd("show.reservoir", "0 lit, 1 history count, 2 accepted green or fresh red, 3 filter count / 64", p);
     p := gCameraX; CmdLineAdd("camera.x", "horizontal camera position for reprojection tests", p);
     p := gCameraPan; CmdLineAdd("camera.pan", "pan across the spheres to test motion history", p);
     p := gCompare; CmdLineAdd("ray.compare", "measure full and sampled lighting together on the same frame", p);
@@ -100,8 +102,9 @@ i32 main(array<string> &args)
         ReservoirHistory &history := demo.lighting.reservoir;
         history.enabled = gTemporalPoints;
         history.filter = gPointFilter;
+        history.filterLimit = clamp_i32(gFilterLimit, 1, 64);
         history.limit = clamp_i32(gHistoryLimit, 1, 64);
-        history.debugView = clamp_i32(gReservoirView, 0, 2);
+        history.debugView = clamp_i32(gReservoirView, 0, 3);
         if (gResetPoints) { history.Reset(); gResetPoints = false; };
         bool compare = gCompare && demo.rays.mode == 0 && gBufferView == 0 && !gShowShadows && !gShowTiles;
         if (compare) { demo.lighting.pointShadows = 2; };
@@ -139,7 +142,7 @@ i32 main(array<string> &args)
             if (mode == 2 && history.enabled && history.pipeline.handle != cast<VkPipeline>(0))
             {
                 label += string.format(" x1 H{}", history.limit);
-                if (history.filter) { label += " F"; };
+                if (history.filter) { label += string.format(" F{}", history.filterLimit); };
                 if (history.debugView > 0) { label += " debug"; };
             }
             elif (mode == 2) { label += string.format(" x{}", clamp_i32(gRaySamples, 1, 8)); };

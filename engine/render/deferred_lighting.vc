@@ -151,11 +151,10 @@ struct DeferredLighting
             ReservoirFrame &old := reservoir.frames[1 - reservoir.next];
             header.rays.y = 1;
             header.history = { old.state.index, old.radiance.index, buffer.motion.index, 0 };
-            if (reservoir.CanReuse(gGpu.frame.load(), scene.top.handle, count)) { header.history.w = 1; };
+            if (reservoir.CanReuse(gGpu.frame.load(), scene.top.handle, count)) { header.history.w = reservoir.FilterCountLimit(); };
             header.reuse = reservoir.projection;
             header.reuse.z = cast<f32>(clamp_i32(reservoir.limit, 1, 64));
-            header.reuse.w = cast<f32>(clamp_i32(reservoir.debugView, 0, 2));
-            if (!reservoir.filter) { header.counts.w += 8; };
+            header.reuse.w = cast<f32>(clamp_i32(reservoir.debugView, 0, 3));
         }
         elif (!referencePass) { reservoir.Reset(); };
         pointer p := header;

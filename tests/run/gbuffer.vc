@@ -208,6 +208,16 @@ void testPointShadows(DeferredDemo &demo)
         check("reused reservoir", captureLights(demo, shot) && is(shot, 0.38, 0.90, 0, 255, 0));
         history.Reset();
         check("reset reservoir", captureLights(demo, shot) && is(shot, 0.38, 0.90, 255, 0, 0));
+        // Keep drawing fresh proposals while radiance accumulates independently.
+        history.limit = 1;
+        history.filterLimit = 2;
+        history.debugView = 3;
+        check("filter independent of H1", captureLights(demo, shot) && is(shot, 0.38, 0.90, 49, 49, 49));
+        history.filter = false;
+        check("filter bypass", captureLights(demo, shot) && is(shot, 0.38, 0.90, 34, 34, 34));
+        history.limit = 8;
+        history.filter = true;
+        history.filterLimit = 16;
         history.debugView = 0;
         demo.stats.paired = true;
         check("paired reservoir", captureLights(demo, shot) && is(shot, 0.38, 0.90, 152, 0, 0));

@@ -9,6 +9,14 @@ void test()
     check("std430 stride", DeferredPoint.reflect.size == 32);
     check("std140 header", LightUniforms.reflect.size == 208);
     ReservoirHistory history;
+    PixelFormatInfo fp32 = PixelFormatFind(PixelFormat.R32G32B32A32_SFLOAT);
+    check("RGB and weight precision", fp32.bytes == 16 && fp32.format == VkFormat.VK_FORMAT_R32G32B32A32_SFLOAT);
+    history.limit = 1;
+    check("independent filter", history.FilterCountLimit() == 16);
+    history.filterLimit = 99;
+    check("filter cap", history.FilterCountLimit() == 64);
+    history.filter = false;
+    check("filter bypass", history.FilterCountLimit() == 1);
     check("no first frame", !history.CanReuse(1, 12, 512));
     history.Commit(1, 12, 512);
     check("previous frame", history.next == 1 && history.CanReuse(2, 12, 512));

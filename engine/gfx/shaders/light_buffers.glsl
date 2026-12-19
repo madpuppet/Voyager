@@ -11,7 +11,7 @@ layout(std140, set=1, binding=3) uniform DeferredLights
     ivec4 textures;
     ivec4 counts;
     ivec4 rays; // point mode, budget, frame seed, directional shadow toggle
-    ivec4 history; // previous state, previous radiance, motion, valid
+    ivec4 history; // previous state, previous RGB + W, motion, filter cap (0 invalid)
     vec4 reuse;    // projection A/B, history limit, debug mode
 } Lights;
 
