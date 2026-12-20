@@ -93,6 +93,12 @@ void testFiles()
     Mistake("\tgrow:\n\t\t0.5: 1\n\t\t0.2: 1\n");
     Mistake("\tduration: 0\n");
     Mistake("passes: e\n");
+    Mistake("\tsource: surface\n");
+    Mistake("\tcone: surface\n");
+    Mistake("\tbounce: 2, 0\n");
+    Mistake("\ttint: red\n");
+    Mistake("light: l\n\tlife: 1\n");
+    Mistake("light: l\n\tlife: 1\n\tcolor: 1, 2\n");
     Effect none;
     check("nothing to spawn", !Builds("emitter: e\n\tmaterial: m\n\tlife: 1\n", none));
     check("nothing in it", !Builds("# empty\n", none));
@@ -202,6 +208,92 @@ void testBase()                        // on a panel two wide, three high and 0.
     Near("as deep, and 0.1 out each side", high.x - low.x, 0.4, 0.01);
     Near("as wide, and 0.1 out each side", high.z - low.z, 2.2, 0.05);
     Near("in the middle of it", abs_f32((low.x + high.x) * 0.5 - 5.0), 0.1, 0.01);
+    gParticles.StopAll();
+};
+
+void testSurface()                     // all over a skin, as it is when it's posed
+{
+    Effect &effect := GetEffect("skin");
+    SkinnedMesh &arm := GetSkinnedMesh("arm");
+    Animation &bend := GetAnimation("arm_bend");
+    gAssets.Wait();
+    check("the arm", arm.IsLoaded() && bend.IsLoaded() && arm.points.size() == kSkinPoints);
+    f32 tallest = arm.bounds.size.y;
+    array<mat4x4> pose;
+    countup<turn> 1..2
+    {
+        Animation &none;
+        if (turn == 1) { arm.Pose(none, 0.0, false, pose); } else { arm.Pose(bend, bend.Seconds(), false, pose); };
+        i32 id = gParticles.PlayOnSkin(effect, arm, pose, mat_translate({ 0.0, 5.0, 0.0 }));
+        Frame(0.1);
+        Read(id);
+        check("all over it", Alive() == 1000);
+        f32 high = 0.0;
+        f32 middle = 0.0;
+        f32 off = 0.0;
+        bool faces = true;
+        iterate<i, p&> gParts
+        {
+            if (p.motion.w <= 0.0) { continue; };
+            high = max_f32(high, p.place.y - 5.0);
+            middle += (p.place.y - 5.0) / 1000.0;
+            off = max_f32(off, abs_f32(p.place.z));
+            faces = faces && abs_f32(p.motion.xyz().length() - 1.0) < 0.02 && abs_f32(p.tint.x - 1.0) < 0.01;
+        };
+        check("the way it faces", faces);
+        if (turn == 1)
+        {
+            Near("to the top", high, tallest, 0.05);
+            Near("evenly", middle, tallest * 0.5, 0.06);
+            Near("0.1 along its normal", off, 0.1, 0.02);
+        }
+        else { check(string.format("bent down from {:.2f} to {:.2f}", tallest, high), high < tallest - 0.1); };
+        check("its light", gParticles.shining.size() == 1 && gParticles.shining[0].positionRange.y == 6.0 && gParticles.shining[0].positionRange.w == 3.0);
+        Frame(0.1);
+        Near("fading", gParticles.shining[0].intensity.x, 8.0, 0.01);
+        countup<i> 1..4 { Frame(0.1); };
+        check("out", gParticles.shining.size() == 0);
+    };
+    array<i32> ids;                                              // more than there's room for the points of in a frame
+    countup<i> 1..10 { ids.append(gParticles.PlayOnSkin(effect, arm, pose, mat_translate({ 0.0, 5.0, 0.0 }))); };
+    Frame(0.05);
+    check("eight to a frame", !gParticles.playing[ids[8] % 1024].started && gParticles.playing[ids[7] % 1024].started);
+    Frame(0.05);
+    Read(ids[9]);
+    check("and then the rest", Alive() == 1000);
+    gAssets.Release(effect);
+    gAssets.Release(arm);
+    gAssets.Release(bend);
+    gParticles.StopAll();
+};
+
+void testBounce()
+{
+    gSoft = true;                                                // the wall is 4.1 away, and it's 0.1 in radius
+    i32 id = Start("ball", { 0.3, 0.2, 3.5 });
+    f32 furthest = 0.0;
+    countup<i> 1..40
+    {
+        Frame(0.02);
+        Read(id);
+        furthest = max_f32(furthest, First().place.z);
+    };
+    Near("as far as the wall", furthest, 4.0, 0.03);
+    Near("half as fast, back", First().motion.z, -0.5, 0.02);
+    Near("a quarter slower along it", First().motion.x, 0.75, 0.02);
+    gParticles.StopAll();
+    id = Start("ball", { 0.0, 0.0, 4.6 });                       // behind it, going away
+    countup<i> 1..5 { Frame(0.02); };
+    Read(id);
+    Near("behind it, it goes on", First().place.z, 4.7, 0.01);
+    gParticles.StopAll();
+    id = Start("drop", { 0.0, 0.0, -5.0 });                      // behind the camera
+    gParticles.SetFloor(id, -1.0);
+    f32 lowest = 0.0;
+    countup<i> 1..100 { Frame(0.02); if (i % 10 == 0) { Read(id); lowest = min_f32(lowest, First().place.y); }; };
+    check(string.format("never under the floor: {}", lowest), lowest > -0.9001);
+    Near("at rest on the floor", First().place.y, -0.9, 0.001);
+    gSoft = false;
     gParticles.StopAll();
 };
 
@@ -347,6 +439,11 @@ void WriteFiles()
     Put("sorted.effect", "emitter: sorted\n" + e + "\tburst: 600\n\trate: 100\n\tlife: 0.1, 2\n\tsource: sphere, 3\n\tnoise: 5, 1\n\tsort: true\n");
     Put("sorted_small.effect", "emitter: sorted\n" + e + "\tburst: 40\n\tlife: 0.1, 2\n\tsource: box, 1, 1, 5\n\tsort: true\n");
     Put("base.effect", "emitter: base\n" + e + "\tburst: 500\n\tlife: 5\n\tsource: base, 0.02, 0.1\n");
+    Put("armskin.material", "renderpass: main\n" + dot);
+    Put("skin.effect", "emitter: skin\n" + e + "\tburst: 1000\n\tlife: 5\n\tsource: surface, 0\n\tcone: surface, 0\n\tspeed: 1\n\ttint: surface\n" +
+        "light: flash\n\tlife: 0.5\n\trange: 3\n\toffset: 0, 1, 0\n\tcolor:\n\t\t0: 10, 0, 0\n\t\t1: 0, 0, 0\n");
+    Put("ball.effect", "emitter: ball\n" + e + "\tburst: 1\n\tlife: 5\n\tsize: 0.2\n\tcone: 1, 0, 1, 0\n\tspeed: 1.41421356\n\tbounce: 0.5, 0.25\n");
+    Put("drop.effect", "emitter: drop\n" + e + "\tburst: 1\n\tlife: 5\n\tsize: 0.2\n\tgravity: 10\n\tbounce: 0.5, 0.25\n");
     Put("red.effect", "emitter: red\n" + e + "\tburst: 1\n\tlife: 5\n\tsize: 1\n\tcolor: 1, 0, 0, 0.5\n");
     Put("green.effect", "emitter: green\n" + e + "\tburst: 1\n\tlife: 5\n\tsize: 6\n\tcolor: 0, 1, 0, 1\n\tsoft: 0.2\n");
     Put("huge.effect", "emitter: huge\n" + e + "\tburst: 10000\n\tlife: 5\n\tsource: sphere, 1\n");
@@ -364,6 +461,7 @@ void test()
     check("window", gWindow.Open("particles test", true) && gGpu.Start() && gFrames.Start());
     gFileManager.MountFolder("src", "build/test_particles/src", 1);
     gFileManager.MountFolder("src", "engine/content", 1);
+    gFileManager.MountFolder("src", "tests/assets", 1);
     gFileManager.MountFolder("data", "build/test_particles/data", 0);
     gAssets.Start();
     WriteFiles();
@@ -389,6 +487,8 @@ void test()
     testPath();
     testRoundAndRound();
     testBase();
+    testSurface();
+    testBounce();
     testCurves();
     testSorting();
     testLook();

@@ -9,7 +9,9 @@
 //         life: 0.8, 1.8                      seconds
 //         source: sphere, 0.08                where they spawn: a point, a sphere of this radius, or a box of this width, height and depth
 //         source: base, 0.02, 0.1             or the bottom of what it's played on (PlayOn), this high and this much further out
+//         source: surface, 0.01               or all over the skin of what it's played on (PlayOnSkin), up to this far from it
 //         cone: 0, 1, 0, 32                   which way they go, and how many degrees across the cone they spread over is. Up without it
+//         cone: surface, 30                   or the way the skin faces where each one spawns
 //         speed: 0.6, 1.0                     metres a second
 //         size: 0.25, 0.5                     metres across
 //         grow:                               what the size is multiplied by over its life, which goes from 0 to 1
@@ -21,14 +23,25 @@
 //         push: 1, 0, 0                       the same, any way: a wind
 //         drag: 1.5                           how quickly it slows down: by 1/e in 1/drag seconds
 //         noise: 0.8, 2                       metres a second a second that swirls push it by, and how many swirls there are to a metre
+//         bounce: 0.6, 0.25                   bounces off what the camera sees, and off the floor (SetFloor) where it can't see:
+//                                             how much speed it keeps, and how much of its speed along what it hits it loses
 //         stretch: 0.05                       drawn along the way it's going, this many seconds' movement longer: sparks
 //         soft: 0.2                           fades out this far from what's behind it, and at the camera, where it would show an edge
 //         flipbook: 8, 8                      the picture has this many columns and rows of frames, shown in turn over its life
 //         flipbook: 4, 4, random              or each particle has one of them
 //         color: 1, 0.5, 0.2, 1               its picture is multiplied by this, linear red, green and blue. Or keys, like grow's
 //         bright: 5                           the same for the colour but not its alpha: brighter than white, for what glows
+//         tint: surface                       its colour is multiplied by the skin's where it spawned
 //         lit: true                           the lights near it shine on it
 //         sort: true                          draws the furthest first. For `alpha` blending, but not for `additive`, which is the same in any order
+//
+// and lights, which go out when their time is up:
+//
+//     light: flash
+//         life: 1                             seconds
+//         range: 2                            metres
+//         offset: 0, 0.3, 0                   from where it's played
+//         color: 10, 10, 0                    how bright, as DeferredLights' points have it. Or keys
 //
 // Where two numbers are given, each particle has its own at random between them, and one means they're all the same. Places are
 // the effect's own, so that it can be turned and scaled. Every emitter needs a material, a life and a rate or a burst.
@@ -53,13 +66,23 @@ struct EffectEmitter
     i32 Most() { return burst + cast<i32>(ceilf(rate * (layer.lifeTurn.y + 0.1))) + 1; };
 };
 
+struct EffectLight
+{
+    string name;
+    f32 life;
+    f32 range = 1.0;
+    vec3 offset;
+    array<vec4, 32> colors;            // over its life
+};
+
 struct EffectMaterial { Material &material; };
 
 struct Effect : Asset
 {
     AssetInfo info;
     array<EffectEmitter> emitters;
-    array<EffectMaterial> materials;   // of each
+    array<EffectLight> lights;
+    array<EffectMaterial> materials;   // of each emitter
     i32 revision;                      // goes up when it's reloaded
 
     bool IsLoaded() { return info.IsLoaded(); };
@@ -72,13 +95,42 @@ struct Effect : Asset
         array<ShadNode> roots = ShadParse(text);
         iterate<i, node&> roots
         {
+            if (node.IsName("light"))
+            {
+                EffectLight light;
+                if (!ReadLight(node, path, light)) { return false; };
+                lights.append(light);
+                continue;
+            };
             EffectEmitter e;
             e.name = node.Text(0);
-            if (!node.IsName("emitter")) { Error(string.format("{}: '{}' isn't an emitter", path, node.field)); return false; };
+            if (!node.IsName("emitter")) { Error(string.format("{}: '{}' isn't an emitter or a light", path, node.field)); return false; };
             if (!ReadEmitter(node, path, e)) { return false; };
             emitters.append(e);
         };
         if (emitters.size() == 0) { Error(path + " has no emitters"); return false; };
+        return true;
+    };
+
+    bool ReadLight(ShadNode &node, string &path, EffectLight &light)
+    {
+        light.name = node.Text(0);
+        bool colored = false;
+        iterate<i, line&> node.children
+        {
+            bool ok = true;
+            string field = line.field.lower();
+            switch (field)
+            {
+                case "life": light.life = line.F32(0);
+                case "range": light.range = line.F32(0); ok = light.range > 0.0;
+                case "offset": light.offset = line.Vec3(0); ok = line.values.size() == 3;
+                case "color": ok = ReadKeys(line, 3, light.colors); colored = true;
+                default: Error(string.format("{}: a light has no '{}'", path, line.field)); return false;
+            };
+            if (!ok) { Error(string.format("{}: {}'s {} isn't right", path, light.name, line.field)); return false; };
+        };
+        if (light.life <= 0.0 || !colored) { Error(string.format("{}: {} needs a life and a color", path, light.name)); return false; };
         return true;
     };
 
@@ -111,14 +163,26 @@ struct Effect : Asset
                 case "soft": l.size.w = line.F32(0);
                 case "source": ok = ok && ReadSource(line, l);
                 case "cone":
+                    if (line.Text(0).equals_ignore_case("surface"))
+                    {
+                        ok = line.values.size() == 2;
+                        l.cone = { 0.0, 0.0, 0.0, cosf(clamp_f32(line.F32(1), 0.0, 360.0) * 0.5 * degrees) };
+                    }
+                    else
+                    {
                     vec3 axis = line.Vec3(0);
                     ok = line.values.size() == 4 && axis.length() > 0.0;
                     if (ok) { axis = axis.normalized(); };
                     l.cone = { axis.x, axis.y, axis.z, cosf(clamp_f32(line.F32(3), 0.0, 360.0) * 0.5 * degrees) };
+                    };
                 case "gravity": l.force.y -= line.F32(0);
                 case "push": l.force.x += line.F32(0); l.force.y += line.F32(1); l.force.z += line.F32(2); ok = line.values.size() == 3;
                 case "drag": l.force.w = line.F32(0);
                 case "noise": l.noise.x = line.F32(0); l.noise.y = line.F32(1); ok = line.values.size() == 2;
+                case "bounce":
+                    l.hits.x = line.F32(0); l.hits.y = line.F32(1); l.hits.z = 1.0;
+                    ok = line.values.size() == 2 && l.hits.x >= 0.0 && l.hits.x <= 1.0 && l.hits.y >= 0.0 && l.hits.y <= 1.0;
+                case "tint": l.hits.w = 1.0; ok = line.Text(0).equals_ignore_case("surface");
                 case "flipbook": ok = ok && ReadFlipbook(line, l);
                 case "bright": l.flipbook.w = line.F32(0);
                 case "lit": l.noise.z = 0.0; if (line.Bool(0)) { l.noise.z = 1.0; };
@@ -156,6 +220,9 @@ struct Effect : Asset
             case "base":
                 l.source = { line.F32(2), line.F32(1) * 0.5, line.F32(2), 2.0 };
                 return line.values.size() == 3;
+            case "surface":
+                l.source = { line.F32(1), line.F32(1), line.F32(1), 3.0 };
+                return line.values.size() == 2;
             default: return false;
         };
     };
@@ -199,8 +266,8 @@ struct Effect : Asset
         return true;
     };
 
-    void Write(BinaryWriter &writer) { pointer p := emitters; writer.Write(p); };
-    bool Read(BinaryReader &reader) { pointer p := emitters; return reader.Read(p); };
+    void Write(BinaryWriter &writer) { pointer p := emitters; writer.Write(p); pointer l := lights; writer.Write(l); };
+    bool Read(BinaryReader &reader) { pointer p := emitters; pointer l := lights; return reader.Read(p) && reader.Read(l); };
 
     void AskFor()
     {
@@ -222,6 +289,7 @@ struct Effect : Asset
         materials = other.materials;
         other.materials = old;
         emitters = other.emitters;
+        lights = other.lights;
         revision += 1;
         return true;
     };
@@ -237,7 +305,7 @@ AssetKind EffectKind()
     AssetKind kind;
     kind.name = "Effect";
     kind.ext = ".vaeff";
-    kind.version = 1;
+    kind.version = 2;
     kind.sources = { ".effect" };
     kind.make = [] () { Effect &e := new Effect; Asset a := e; return a; };
     return kind;

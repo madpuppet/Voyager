@@ -627,7 +627,12 @@ Then it calls `gParticles.Start`, `Play` or `PlayOn`, `Move`, `SetRate`, `Stop` 
 - `lit: true` adds up the eight lights that are brightest where the emitter is, without shadows.
 - `source: base` spawns over the bottom of whatever the effect was played on with `PlayOn`, from the mesh's bounds: dust under a
   rising door, however wide the door is.
-- What isn't there yet: particles that hit things, spawning from anywhere on a mesh, and drawing meshes as particles.
+- `source: surface` spawns all over a skinned mesh that the effect was played on with `PlayOnSkin`, in the pose it was in, and
+  `tint: surface` gives each particle the skin's colour there. Each skin keeps 2,048 points for this.
+- `bounce: 0.6, 0.25` bounces particles off what the camera sees, from the depth texture that `Simulate` is given. Nothing is known
+  behind things or out of the picture, so they fall through there, unless the game gives a floor with `SetFloor`.
+- An effect can have lights, for a flash. After `Update` they're in `gParticles.shining`, for the game to add to its own.
+- What isn't there yet: spawning from anywhere on a mesh without bones, and drawing meshes as particles.
 
 GPU times in milliseconds on an RTX 4080, with the optimised example at 1280 by 720 and particles a few pixels across. Larger ones
 cost more to draw, by the area they cover:

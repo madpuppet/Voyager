@@ -78,6 +78,60 @@ vec3 lightAt(int e, vec3 at)
     return total;
 }
 
+// What the camera sees at a pixel, in its space. Further than anything if that's nothing.
+vec3 seenAt(ivec2 pixel, ivec2 size)
+{
+    float depth = texelFetch(sampler2D(globalTextures2d[particleScene.x], globalSamplers[3]), clamp(pixel, ivec2(0), size - 1), 0).r;
+    float z = depth < 1.0 ? View.proj[3][2] / (depth * View.proj[2][3] - View.proj[2][2]) : 100000.0;
+    vec2 at = (vec2(pixel) + 0.5) / vec2(size) * 2.0 - 1.0;
+    return vec3((at - View.proj[2].xy) * z / vec2(View.proj[0][0], View.proj[1][1]), z);
+}
+
+// Off something that faces `normal`, and that it's `away` from.
+void bounce(inout Particle p, vec3 normal, float away, float radius, vec2 hits, float slow, float dt)
+{
+    p.place.xyz += normal * (radius - away);
+    float into = dot(p.motion.xyz, normal);
+    if (into >= 0.0) return;
+    vec3 along = p.motion.xyz - normal * into;
+    float off = -into * hits.x;
+    if (off < slow) { off = 0.0; along *= exp(-10.0 * hits.y * dt); }                             // it has stopped bouncing, and slides
+    else along *= 1.0 - hits.y;
+    p.motion.xyz = along + normal * off;
+}
+
+// Bounces off what the camera sees near it, taking that to be flat there. Where it's behind something, or out of the picture,
+// nothing is known but the floor.
+void collide(inout Particle p, float floorHeight, float radius, vec2 hits, float slow, float dt)
+{
+    vec3 at = (View.view * vec4(p.place.xyz, 1.0)).xyz;
+    if (particleScene.x >= 0 && at.z > 0.05)
+    {
+        vec4 clip = View.proj * vec4(at, 1.0);
+        vec2 on = clip.xy / clip.w;
+        if (max(abs(on.x), abs(on.y)) < 1.0)
+        {
+            ivec2 size = textureSize(sampler2D(globalTextures2d[particleScene.x], globalSamplers[3]), 0);
+            ivec2 pixel = ivec2((on * 0.5 + 0.5) * vec2(size));
+            vec3 here = seenAt(pixel, size);
+            vec3 left = here - seenAt(pixel - ivec2(1, 0), size), right = seenAt(pixel + ivec2(1, 0), size) - here;
+            vec3 up = here - seenAt(pixel - ivec2(0, 1), size), down = seenAt(pixel + ivec2(0, 1), size) - here;
+            vec3 normal = cross(abs(left.z) < abs(right.z) ? left : right, abs(up.z) < abs(down.z) ? up : down);      // not across an edge
+            normal = normalize(dot(normal, here) > 0.0 ? -normal : normal);
+            float away = dot(at - here, normal);
+            float thick = radius + 0.1 + length(p.motion.xyz) * dt;                                // how far in can still be pushed out
+            if (here.z < 99999.0 && away < radius && away > -thick)
+            {
+                bounce(p, transpose(mat3(View.view)) * normal, away, radius, hits, slow, dt);
+                return;
+            }
+            if (at.z < here.z) return;
+        }
+    }
+    float above = p.place.y - floorHeight;
+    if (above < radius) bounce(p, vec3(0, 1, 0), above, radius, hits, slow, dt);
+}
+
 void main()
 {
     int e = particleOwners[gl_WorkGroupID.x];
@@ -102,10 +156,26 @@ void main()
         mat4 place = emitters[e].last * (1.0 - along) + emitters[e].place * along;
         vec3 offset = layers[layer].source.w > 0.5 ? r * 2.0 - 1.0 : inSphere(r);
         vec4 source = layers[layer].source;
-        if (source.w > 1.5) offset = emitters[e].base.xyz + offset * vec3(max(emitters[e].scale.y + source.x, 0.0), source.y, max(emitters[e].scale.z + source.z, 0.0));
+        vec3 axis = layers[layer].cone.xyz;
+        bool faces = dot(axis, axis) < 0.5;                        // it goes the way the surface does
+        if (faces) axis = vec3(0, 1, 0);
+        p.tint = vec4(1.0);
+        if (source.w > 2.5)
+        {
+            offset = inSphere(r) * source.x;
+            ivec4 surface = emitters[e].surface;
+            if (surface.y > 0)
+            {
+                SurfacePoint on = surfaces[surface.x + int(mixBits(seed + 8u) % uint(surface.y))];
+                offset += on.place.xyz;
+                if (faces) axis = on.normal.xyz;
+                if (layers[layer].hits.w > 0.5) p.tint.rgb = textureLod(sampler2D(globalTextures2d[nonuniformEXT(int(on.picture.z))], globalSamplers[2]), on.picture.xy, 0.0).rgb;
+            }
+        }
+        else if (source.w > 1.5) offset = emitters[e].base.xyz + offset * vec3(max(emitters[e].scale.y + source.x, 0.0), source.y, max(emitters[e].scale.z + source.z, 0.0));
         else offset *= source.xyz;
         p.place = vec4((place * vec4(offset, 1.0)).xyz, 0.0);
-        vec3 way = mat3(place) * inCone(layers[layer].cone.xyz, layers[layer].cone.w, r2.xy);      // its length is the place's scale
+        vec3 way = mat3(place) * inCone(axis, layers[layer].cone.w, r2.xy);      // its length is the place's scale
         p.motion.xyz = way * mix(layers[layer].spinSpeed.z, layers[layer].spinSpeed.w, r2.z);
         p.shape.w = unit(mixBits(seed));
         p.motion.w = mix(layers[layer].lifeTurn.x, layers[layer].lifeTurn.y, r2.w);
@@ -121,13 +191,6 @@ void main()
         return;
     }
 
-    vec3 push = layers[layer].force.xyz;
-    vec4 noise = layers[layer].noise;
-    if (noise.x > 0.0) push += curl(p.place.xyz * noise.y) * noise.x;
-    p.motion.xyz += push * dt;
-    p.motion.xyz *= exp(-layers[layer].force.w * dt);
-    p.place.xyz += p.motion.xyz * dt;
-
     float seed = p.shape.w;
     float life = p.place.w / p.motion.w;
     float key = life * 31.0;
@@ -135,12 +198,22 @@ void main()
     float between = key - float(k);
     float grow = mix(layers[layer].sizes[k >> 2][k & 3], layers[layer].sizes[(k + 1) >> 2][(k + 1) & 3], between);
     p.shape.x = mix(layers[layer].size.x, layers[layer].size.y, own(seed, 1u)) * grow * emitters[e].scale.x;
+
+    vec3 push = layers[layer].force.xyz;
+    vec4 noise = layers[layer].noise;
+    if (noise.x > 0.0) push += curl(p.place.xyz * noise.y) * noise.x;
+    p.motion.xyz += push * dt;
+    p.motion.xyz *= exp(-layers[layer].force.w * dt);
+    p.place.xyz += p.motion.xyz * dt;
+    vec4 hits = layers[layer].hits;
+    if (hits.z > 0.5) collide(p, emitters[e].base.w, p.shape.x * 0.5, hits.xy, max(0.1, 2.0 * length(push) * dt), dt);
+
     p.shape.y = mix(layers[layer].lifeTurn.z, layers[layer].lifeTurn.w, own(seed, 2u)) +
         mix(layers[layer].spinSpeed.x, layers[layer].spinSpeed.y, own(seed, 3u)) * p.place.w;
     float frames = layers[layer].flipbook.x * layers[layer].flipbook.y;
     p.shape.z = layers[layer].flipbook.z > 0.5 ? floor(own(seed, 4u) * frames) : life * (frames - 1.0);
     p.color = mix(layers[layer].colors[k], layers[layer].colors[k + 1], between);
-    p.color.rgb *= layers[layer].flipbook.w;
+    p.color.rgb *= layers[layer].flipbook.w * p.tint.rgb;
     if (noise.z > 0.5) p.color.rgb *= lightAt(e, p.place.xyz);
 
     particles[slot] = p;

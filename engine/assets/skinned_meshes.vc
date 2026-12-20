@@ -17,8 +17,14 @@ import "fbx.vc";
 import "gfx/frames.vc";
 import "gfx/geometry.vc";
 import "gfx/uniforms.vc";
+import "std/random.vc";
 
 struct SkinnedPart { i32 first; i32 count; Material &material; };
+
+// Somewhere on the skin, and the bones that move it there. There are kSkinPoints of them spread evenly over every skin, for
+// particles to spawn from (render/particles.vc).
+struct SkinPoint { vec3 pos; vec3 normal; vec2 texCoord; u32 joints; u32 weights; i32 part; };
+i32 kSkinPoints = 2048;
 
 struct SkinnedMesh : Asset
 {
@@ -28,6 +34,7 @@ struct SkinnedMesh : Asset
     array<SkinBone> bones;
     hashtable<i32> boneByName;         // by the name's hash
     volume bounds;                     // as the skin was put on, without an animation
+    array<SkinPoint> points;
     SkinModel model;                   // only while it loads
 
     bool IsLoaded() { return info.IsLoaded(); };                 // and its materials have loaded, or failed
@@ -56,6 +63,27 @@ struct SkinnedMesh : Asset
         if (to.valid && to.IsLoaded()) { AnimationApply(to.model, toSeconds, loop, boneByName, b); };
         BlendLocals(a, b, mix);
         SkinPose(bones, a, out);
+    };
+
+    // Where one of its points is in `pose`, and which way the skin faces there.
+    void PosePoint(SkinPoint &point, array<mat4x4> &pose, vec3 &pos, vec3 &normal)
+    {
+        vec4 p = { point.pos.x, point.pos.y, point.pos.z, 1.0 };
+        vec4 n = { point.normal.x, point.normal.y, point.normal.z, 0.0 };
+        vec4 movedP;
+        vec4 movedN;
+        countup<k> 0..3
+        {
+            u8 shift = cast<u8>(k * 8);
+            i32 bone = cast<i32>((point.joints >> shift) & 255);
+            f32 weight = cast<f32>((point.weights >> shift) & 255) / 255.0;
+            if (weight <= 0.0 || bone >= pose.size()) { continue; };
+            movedP += (p * pose[bone]) * weight;
+            movedN += (n * pose[bone]) * weight;
+        };
+        pos = movedP.xyz();
+        normal = movedN.xyz();
+        if (normal.length() > 0.0) { normal = normal.normalized(); };
     };
 
     // Draws it with each part's material, posed by `pose` (from Pose), where the UniformSlot.Model uniforms put it. False if
@@ -114,15 +142,60 @@ struct SkinnedMesh : Asset
         bounds.size = high - low;
         bones = model.bones;
         iterate<i, b&> bones { boneByName.insert(b.name.hash(), i); };
+        PlacePoints();
         rawptr first := model.vertices[0];
         bool made = geometry.Make(first, model.vertices.size() * Vertex_p3f_t2f_c4b_j4b_w4b.reflect.size, model.indices);
         SkinModel none;
         model = none;
         return made;
     };
+    // Spreads the points over the triangles, by their area. They're the same each time.
+    void PlacePoints()
+    {
+        points.clear();
+        array<f32> upTo;                                         // the area of the triangles up to and including each
+        f32 total = 0.0;
+        i32 triangles = model.indices.size() / 3;
+        countup<t> 0..triangles - 1
+        {
+            vec3 a = model.vertices[cast<i32>(model.indices[t * 3])].pos;
+            vec3 b = model.vertices[cast<i32>(model.indices[t * 3 + 1])].pos;
+            vec3 c = model.vertices[cast<i32>(model.indices[t * 3 + 2])].pos;
+            total += (b - a).cross(c - a).length() * 0.5;
+            upTo.append(total);
+        };
+        if (total <= 0.0) { return; };
+        Rng rng;
+        rng.seed(7);
+        i32 t = 0;
+        countup<n> 0..kSkinPoints - 1
+        {
+            f32 at = (cast<f32>(n) + rng.unit()) * total / cast<f32>(kSkinPoints);
+            while (t < triangles - 1 && upTo[t] < at) { t += 1; };
+            f32 u = rng.unit();
+            f32 v = rng.unit();
+            if (u + v > 1.0) { u = 1.0 - u; v = 1.0 - v; };
+            array<f32, 3> share = { 1.0 - u - v, u, v };
+            i32 most = 0;
+            SkinPoint point;
+            countup<k> 0..2
+            {
+                Vertex_p3f_t2f_c4b_j4b_w4b &corner := model.vertices[cast<i32>(model.indices[t * 3 + k])];
+                point.pos += corner.pos * share[k];
+                point.texCoord += corner.texCoord * share[k];
+                vec3 normal = { cast<f32>(corner.color & 255), cast<f32>((corner.color >> 16) & 255), cast<f32>((corner.color >> 8) & 255) };
+                vec3 one = { 1.0, 1.0, 1.0 };
+                point.normal += (normal / 127.5 - one) * share[k];
+                if (share[k] >= share[most]) { most = k; point.joints = corner.joints; point.weights = corner.weights; };    // the nearest's
+            };
+            iterate<i, p&> model.parts { if (t * 3 >= p.first && t * 3 < p.first + p.count) { point.part = i; }; };
+            points.append(point);
+        };
+    };
     bool TakeOver(Asset newer)
     {
         SkinnedMesh &other := newer;
+        points = other.points;
         Geometry old = geometry;
         geometry = other.geometry;
         other.geometry = old;

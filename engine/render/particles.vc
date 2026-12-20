@@ -16,12 +16,16 @@
 // Effects that end by themselves (a burst, or with a duration) don't need stopping. An id is never used again, so using an old
 // one does nothing.
 //
+// Particles that bounce do it off what's in `depth`, as the camera sees it. What's behind something, or out of the picture,
+// isn't there for them, so a game that has a floor gives it with SetFloor, and they land on that instead.
+//
 // The CPU only decides how many particles each emitter spawns in a frame. An emitter has a fixed range of the particles, big
 // enough for all it can have at once, and fills it round and round: the one it replaces has always died by then. The ranges
 // are whole blocks of 64, so one dispatch of a compute shader moves every particle (content/particle_update.shader), and each
 // emitter is drawn with one instanced draw (content/particle_sprite.shader). Emitters that say `sort: true` have theirs put in
 // order on the GPU first (content/particle_sort.shader), and emitters are drawn in order of how far away they are.
 import "assets/effects.vc";
+import "assets/skinned_meshes.vc";
 import "gfx/frames.vc";
 import "deferred_lighting.vc";
 
@@ -68,6 +72,9 @@ struct PlayingEffect
     mat4x4 place;
     mat4x4 last;
     volume on;                         // what it was played on, in its place
+    array<SurfacePoint> surface;       // and points all over it, if that was a skin
+    i32 surfaceAt = -1;                // in this frame's `surfaces`
+    f32 floorHeight = -1000000.0;      // none
     array<PlayingEmitter> emitters;
 };
 
@@ -88,6 +95,8 @@ struct ParticleSystem
     array<i32> owners;                 // of each block: which of `playing`, or -1
     array<ParticleLayer> layers;       // the ones in use this frame
     array<i64> layerKeys;              // which effect and emitter each is
+    array<DeferredPoint> shining;      // the lights of what's playing, from Update: for the game to add to its own for the next frame
+    array<SurfacePoint> surfaces;      // that this frame's particles spawn from
     i32 lastId;
     u32 lastSeed = 77;
     bool told;                         // that there's no room
@@ -97,6 +106,7 @@ struct ParticleSystem
     array<ParticleEmitter> frame;
     array<i32> frameOwners;            // of each block: which of `frame`, or -1
     array<ParticleLayer> frameLayers;
+    array<SurfacePoint> frameSurfaces;
     array<ParticleDraw> draws;
     i32 groups;                        // blocks to go over: up to the last one in use
     i32 sortSize;                      // particles in the biggest sorted emitter
@@ -122,7 +132,7 @@ struct ParticleSystem
         iterate<i, u&> uploads
         {
             ok = ok && gGpu.MakeBuffer(header + cast<u64>(kParticleBlocks * ParticleEmitter.reflect.size), usage, true, u.emitters) &&
-                gGpu.MakeBuffer(cast<u64>(kParticleLayers * ParticleLayer.reflect.size), usage, true, u.layers);
+                gGpu.MakeBuffer(cast<u64>(kParticleLayers * ParticleLayer.reflect.size + kParticlePoints * SurfacePoint.reflect.size), usage, true, u.layers);
             if (!ok) { break; };
             PointAt(u.descriptors, 0, particles);
             PointAt(u.descriptors, 1, u.emitters);
@@ -151,6 +161,9 @@ struct ParticleSystem
         frame.free();
         frameOwners.free();
         frameLayers.free();
+        frameSurfaces.free();
+        surfaces.free();
+        shining.free();
         draws.free();
         ready = false;
         bound = -1;
@@ -191,6 +204,36 @@ struct ParticleSystem
         return id;
     };
 
+    // On a skin, in a pose from its Pose, with `place` as it's drawn. Emitters whose source is `surface` spawn all over it as it is
+    // now. It isn't followed if it moves after that, only `place` is.
+    i32 PlayOnSkin(Effect &effect, SkinnedMesh &skin, array<mat4x4> &pose, mat4x4 place)
+    {
+        i32 id = PlayOn(effect, skin.bounds, place);
+        PlayingEffect &p := Find(id);
+        if (!p.valid || !skin.IsLoaded()) { return id; };
+        array<f32> pictures;                                     // each part's first texture, which is its colour
+        iterate<i, part&> skin.parts
+        {
+            f32 picture = 0.0;                                   // white
+            if (part.material.valid && part.material.IsLoaded())
+            {
+                iterate<m, pass&> part.material.passes { if (pass.textures.size() > 0) { picture = cast<f32>(pass.textures[0].texture.Index()); break; }; };
+            };
+            pictures.append(picture);
+        };
+        iterate<i, from&> skin.points
+        {
+            vec3 pos;
+            vec3 normal;
+            skin.PosePoint(from, pose, pos, normal);
+            p.surface.append({ { pos.x, pos.y, pos.z, 0.0 }, { normal.x, normal.y, normal.z, 0.0 }, { from.texCoord.x, from.texCoord.y, pictures[from.part], 0.0 } });
+        };
+        return id;
+    };
+
+    // How high the floor is in the world, for particles that bounce where the camera can't see.
+    void SetFloor(i32 id, f32 y) { PlayingEffect &p := Find(id); if (p.valid) { p.floorHeight = y; }; };
+
     void Move(i32 id, mat4x4 place) { PlayingEffect &p := Find(id); if (p.valid) { p.place = place; }; };
     void SetRate(i32 id, f32 share) { PlayingEffect &p := Find(id); if (p.valid) { p.rate = clamp_f32(share, 0.0, 1.0); }; };  // of its particles
     bool Playing(i32 id) { return Find(id).valid; };             // until the last particle has gone
@@ -213,6 +256,8 @@ struct ParticleSystem
         frame.clear();
         layers.clear();
         layerKeys.clear();
+        surfaces.clear();
+        shining.clear();
         draws.clear();
         sortSize = 0;
         groups = 0;
@@ -225,8 +270,10 @@ struct ParticleSystem
             if (p.effect.info.HasFailed()) { End(p); continue; };
             if (!p.effect.IsLoaded()) { p.last = p.place; continue; };
             if (p.started && p.revision != p.effect.revision) { FreeBlocks(p); p.started = false; p.age = 0.0; };
+            p.surfaceAt = -1;
+            if (!p.started && surfaces.size() + p.surface.size() > kParticlePoints) { p.last = p.place; continue; };     // next frame
             if (!p.started) { Begin(i, p); };
-            bool going = false;
+            bool going = Shine(p);
             iterate<e, playingEmitter&> p.emitters
             {
                 if (playingEmitter.block < 0) { continue; };
@@ -242,6 +289,7 @@ struct ParticleSystem
             while (j > 0 && draws[j - 1].away < draws[j].away) { ParticleDraw t = draws[j]; draws[j] = draws[j - 1]; draws[j - 1] = t; j -= 1; };
         };
         frameLayers = layers;
+        frameSurfaces = surfaces;
         ready = true;
     };
 
@@ -268,6 +316,12 @@ struct ParticleSystem
         memcpy(cast<rawptr>(to + 16 + cast<i64>(kParticleBlocks) * 4), from, cast<u64>(frame.size() * ParticleEmitter.reflect.size));
         from := frameLayers[0];
         memcpy(u.layers.mapped, from, cast<u64>(frameLayers.size() * ParticleLayer.reflect.size));
+        if (frameSurfaces.size() > 0)
+        {
+            from := frameSurfaces[0];
+            to = cast<i64>(u.layers.mapped) + cast<i64>(kParticleLayers * ParticleLayer.reflect.size);
+            memcpy(cast<rawptr>(to), from, cast<u64>(frameSurfaces.size() * SurfacePoint.reflect.size));
+        };
 
         gGpuTimers.Begin("particles");
         Bind(VkPipelineBindPoint.VK_PIPELINE_BIND_POINT_COMPUTE);
@@ -393,6 +447,25 @@ struct ParticleSystem
         gAssets.Release(old);
     };
 
+    // Its lights, for `shining`. False once they're all out.
+    bool Shine(PlayingEffect &p)
+    {
+        bool any = false;
+        if (p.stopped) { return false; };
+        iterate<i, light&> p.effect.lights
+        {
+            if (p.age >= light.life) { continue; };
+            any = true;
+            f32 key = p.age / light.life * cast<f32>(kParticleKeys - 1);
+            i32 k = min_i32(cast<i32>(key), kParticleKeys - 2);
+            vec4 from = { light.offset.x, light.offset.y, light.offset.z, 1.0 };
+            vec4 at = from * p.place;
+            at.w = light.range;
+            shining.append({ at, light.colors[k].lerp(light.colors[k + 1], key - cast<f32>(k)) });
+        };
+        return any;
+    };
+
     // One emitter's part of the frame. False once it has nothing left.
     bool Advance(PlayingEffect &p, i32 which, f32 step, vec3 eye, DeferredLights &lights)
     {
@@ -432,7 +505,16 @@ struct ParticleSystem
         out.times.w = cast<f32>(burst);
         vec4 side = p.place.rows[0];
         out.scale = { side.xyz().length(), p.on.size.x * 0.5, p.on.size.z * 0.5, 0.0 };
-        out.base = { p.on.min.x + out.scale.y, p.on.min.y, p.on.min.z + out.scale.z, 0.0 };
+        out.base = { p.on.min.x + out.scale.y, p.on.min.y, p.on.min.z + out.scale.z, p.floorHeight };
+        if (count > 0 && from.layer.source.w > 2.5 && p.surface.size() > 0)
+        {
+            if (p.surfaceAt < 0 && surfaces.size() + p.surface.size() <= kParticlePoints)
+            {
+                p.surfaceAt = surfaces.size();
+                iterate<i, point&> p.surface { surfaces.append(point); };
+            };
+            if (p.surfaceAt >= 0) { out.surface = { p.surfaceAt, p.surface.size(), 0, 0 }; };
+        };
         vec4 at = p.place.rows[3];
         if (from.Lit()) { AddLights(out, at.xyz(), lights); };
         e.fresh = false;
