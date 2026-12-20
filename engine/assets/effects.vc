@@ -1,0 +1,242 @@
+// .effect files: what makes up a particle effect, for render/particles.vc to play. One has any number of emitters, which are
+// drawn in this order:
+//
+//     emitter: smoke
+//         material: torch_smoke               with the shader particle_sprite, or one of the game's own that says PARTICLES
+//         rate: 25                            particles a second, for as long as it plays
+//         burst: 100                          and how many all at once when it starts
+//         duration: 0.5                       seconds that `rate` goes on for. Without it, until it's stopped
+//         life: 0.8, 1.8                      seconds
+//         source: sphere, 0.08                where they spawn: a point, a sphere of this radius, or a box of this width, height and depth
+//         cone: 0, 1, 0, 32                   which way they go, and how many degrees across the cone they spread over is. Up without it
+//         speed: 0.6, 1.0                     metres a second
+//         size: 0.25, 0.5                     metres across
+//         grow:                               what the size is multiplied by over its life, which goes from 0 to 1
+//             0: 0.2
+//             1: 1
+//         turn: 0, 360                        degrees round when it spawns
+//         spin: -90, 90                       degrees a second
+//         gravity: 9.8                        metres a second a second, down
+//         push: 1, 0, 0                       the same, any way: a wind
+//         drag: 1.5                           how quickly it slows down: by 1/e in 1/drag seconds
+//         noise: 0.8, 2                       metres a second a second that swirls push it by, and how many swirls there are to a metre
+//         stretch: 0.05                       drawn along the way it's going, this many seconds' movement longer: sparks
+//         soft: 0.2                           fades out this far from what's behind it, and at the camera, where it would show an edge
+//         flipbook: 8, 8                      the picture has this many columns and rows of frames, shown in turn over its life
+//         flipbook: 4, 4, random              or each particle has one of them
+//         color: 1, 0.5, 0.2, 1               its picture is multiplied by this, linear red, green and blue. Or keys, like grow's
+//         bright: 5                           the same for the colour but not its alpha: brighter than white, for what glows
+//         lit: true                           the lights near it shine on it
+//         sort: true                          draws the furthest first. For `alpha` blending, but not for `additive`, which is the same in any order
+//
+// Where two numbers are given, each particle has its own at random between them, and one means they're all the same. Places are
+// the effect's own, so that it can be turned and scaled. Every emitter needs a material, a life and a rate or a burst.
+import "assets.vc";
+import "materials.vc";
+import "core/shad.vc";
+import "gfx/particle_buffers.vc";
+
+struct EffectEmitter
+{
+    string name;
+    string material;
+    f32 rate;
+    i32 burst;
+    f32 duration;                      // 0 for ever
+    ParticleLayer layer;               // the rest of it, as shaders see it
+
+    bool Sorted() { return layer.noise.w > 0.5; };
+    bool Lit() { return layer.noise.z > 0.5; };
+
+    // The most particles it can have at once, with a little over for a slow frame.
+    i32 Most() { return burst + cast<i32>(ceilf(rate * (layer.lifeTurn.y + 0.1))) + 1; };
+};
+
+struct EffectMaterial { Material &material; };
+
+struct Effect : Asset
+{
+    AssetInfo info;
+    array<EffectEmitter> emitters;
+    array<EffectMaterial> materials;   // of each
+    i32 revision;                      // goes up when it's reloaded
+
+    bool IsLoaded() { return info.IsLoaded(); };
+    AssetInfo &Info() { return info; };
+
+    bool Build(array<SourceFile> &files)
+    {
+        string path = files[0].path;
+        string &text := files[0].data;
+        array<ShadNode> roots = ShadParse(text);
+        iterate<i, node&> roots
+        {
+            EffectEmitter e;
+            e.name = node.Text(0);
+            if (!node.IsName("emitter")) { Error(string.format("{}: '{}' isn't an emitter", path, node.field)); return false; };
+            if (!ReadEmitter(node, path, e)) { return false; };
+            emitters.append(e);
+        };
+        if (emitters.size() == 0) { Error(path + " has no emitters"); return false; };
+        return true;
+    };
+
+    bool ReadEmitter(ShadNode &node, string &path, EffectEmitter &e)
+    {
+        ParticleLayer &l := e.layer;
+        l.size = { 0.1, 0.1, 0.0, 0.0 };
+        l.cone = { 0.0, 1.0, 0.0, 1.0 };
+        l.flipbook = { 1.0, 1.0, 0.0, 1.0 };
+        iterate<k, c&> l.colors { c = { 1.0, 1.0, 1.0, 1.0 }; };
+        iterate<k, s&> l.sizes { s = { 1.0, 1.0, 1.0, 1.0 }; };
+        f32 degrees = PI / 180.0;
+        iterate<i, line&> node.children
+        {
+            string field = line.field.lower();
+            vec2 range = line.Range(0);
+            bool ok = line.values.size() > 0 || line.children.size() > 0;
+            switch (field)
+            {
+                case "material": e.material = line.Text(0);
+                case "rate": e.rate = line.F32(0); ok = ok && e.rate >= 0.0;
+                case "burst": e.burst = line.I32(0); ok = ok && e.burst >= 0;
+                case "duration": e.duration = line.F32(0); ok = ok && e.duration > 0.0;
+                case "life": l.lifeTurn.x = range.x; l.lifeTurn.y = range.y; ok = ok && range.x > 0.0 && range.y >= range.x;
+                case "turn": l.lifeTurn.z = range.x * degrees; l.lifeTurn.w = range.y * degrees;
+                case "spin": l.spinSpeed.x = range.x * degrees; l.spinSpeed.y = range.y * degrees;
+                case "speed": l.spinSpeed.z = range.x; l.spinSpeed.w = range.y;
+                case "size": l.size.x = range.x; l.size.y = range.y;
+                case "stretch": l.size.z = line.F32(0);
+                case "soft": l.size.w = line.F32(0);
+                case "source": ok = ok && ReadSource(line, l);
+                case "cone":
+                    vec3 axis = line.Vec3(0);
+                    ok = line.values.size() == 4 && axis.length() > 0.0;
+                    if (ok) { axis = axis.normalized(); };
+                    l.cone = { axis.x, axis.y, axis.z, cosf(clamp_f32(line.F32(3), 0.0, 360.0) * 0.5 * degrees) };
+                case "gravity": l.force.y -= line.F32(0);
+                case "push": l.force.x += line.F32(0); l.force.y += line.F32(1); l.force.z += line.F32(2); ok = line.values.size() == 3;
+                case "drag": l.force.w = line.F32(0);
+                case "noise": l.noise.x = line.F32(0); l.noise.y = line.F32(1); ok = line.values.size() == 2;
+                case "flipbook": ok = ok && ReadFlipbook(line, l);
+                case "bright": l.flipbook.w = line.F32(0);
+                case "lit": l.noise.z = 0.0; if (line.Bool(0)) { l.noise.z = 1.0; };
+                case "sort": l.noise.w = 0.0; if (line.Bool(0)) { l.noise.w = 1.0; };
+                case "grow":
+                    array<vec4, 32> grown;
+                    ok = ReadKeys(line, 1, grown);
+                    countup<k> 0..7 { l.sizes[k] = { grown[k * 4].x, grown[k * 4 + 1].x, grown[k * 4 + 2].x, grown[k * 4 + 3].x }; };
+                case "color": ok = ReadKeys(line, 4, l.colors);
+                default: Error(string.format("{}: an emitter has no '{}'", path, line.field)); return false;
+            };
+            if (!ok) { Error(string.format("{}: {}'s {} isn't right", path, e.name, line.field)); return false; };
+        };
+        if (e.material.size() == 0 || l.lifeTurn.y <= 0.0 || (e.rate <= 0.0 && e.burst == 0))
+        {
+            Error(string.format("{}: {} needs a material, a life and a rate or a burst", path, e.name));
+            return false;
+        };
+        return true;
+    };
+
+    bool ReadSource(ShadNode &line, ParticleLayer &l)
+    {
+        string shape = line.Text(0).lower();
+        switch (shape)
+        {
+            case "point": return line.values.size() == 1;
+            case "sphere":
+                f32 r = line.F32(1);
+                l.source = { r, r, r, 0.0 };
+                return line.values.size() == 2;
+            case "box":
+                l.source = { line.F32(1) * 0.5, line.F32(2) * 0.5, line.F32(3) * 0.5, 1.0 };
+                return line.values.size() == 4;
+            default: return false;
+        };
+    };
+
+    bool ReadFlipbook(ShadNode &line, ParticleLayer &l)
+    {
+        l.flipbook.x = cast<f32>(line.I32(0));
+        l.flipbook.y = cast<f32>(line.I32(1));
+        if (line.Text(2).equals_ignore_case("random")) { l.flipbook.z = 1.0; } elif (line.values.size() != 2) { return false; };
+        return l.flipbook.x >= 1.0 && l.flipbook.y >= 1.0;
+    };
+
+    // One value, or a line for each key: "0.25: 1, 0.5, 0, 1". `count` is how many numbers a value has. Straight lines between
+    // the keys, and the same before the first and after the last.
+    bool ReadKeys(ShadNode &line, i32 count, array<vec4, 32> &out)
+    {
+        if (line.children.size() == 0)
+        {
+            iterate<k, value&> out { value = line.Vec4(0); };
+            return line.values.size() == count;
+        };
+        f32 before = -1.0;
+        iterate<i, key&> line.children
+        {
+            f32 time = key.field.to_f32();
+            if (key.values.size() != count || time < 0.0 || time > 1.0 || time <= before) { return false; };
+            before = time;
+        };
+        iterate<k, value&> out
+        {
+            f32 at = cast<f32>(k) / cast<f32>(kParticleKeys - 1);
+            i32 next = 0;
+            while (next < line.children.size() && line.children[next].field.to_f32() < at) { next += 1; };
+            if (next == 0) { value = line.children[0].Vec4(0); continue; };
+            ShadNode &a := line.children[next - 1];
+            if (next == line.children.size()) { value = a.Vec4(0); continue; };
+            ShadNode &b := line.children[next];
+            f32 start = a.field.to_f32();
+            value = a.Vec4(0).lerp(b.Vec4(0), (at - start) / (b.field.to_f32() - start));
+        };
+        return true;
+    };
+
+    void Write(BinaryWriter &writer) { pointer p := emitters; writer.Write(p); };
+    bool Read(BinaryReader &reader) { pointer p := emitters; return reader.Read(p); };
+
+    void AskFor()
+    {
+        Asset me := this;
+        iterate<i, e&> emitters
+        {
+            EffectMaterial used;
+            used.material := GetMaterial(e.material);
+            gAssets.WaitFor(me, used.material);
+            materials.append(used);
+        };
+    };
+    bool Make() { return true; };      // one whose material didn't load isn't seen, and the material says why
+
+    bool TakeOver(Asset newer)
+    {
+        Effect &other := newer;
+        array<EffectMaterial> old = materials;
+        materials = other.materials;
+        other.materials = old;
+        emitters = other.emitters;
+        revision += 1;
+        return true;
+    };
+    void Free()
+    {
+        iterate<i, used&> materials { gAssets.Release(used.material); };
+        materials.free();
+    };
+};
+
+AssetKind EffectKind()
+{
+    AssetKind kind;
+    kind.name = "Effect";
+    kind.ext = ".vaeff";
+    kind.version = 1;
+    kind.sources = { ".effect" };
+    kind.make = [] () { Effect &e := new Effect; Asset a := e; return a; };
+    return kind;
+};
+
+Effect &GetEffect(string &name) { Effect &e := gAssets.Get("Effect", name, false); return e; };

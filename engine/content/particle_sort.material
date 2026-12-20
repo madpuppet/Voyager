@@ -1,0 +1,4 @@
+# Puts the particles of sorted emitters in order, the furthest first (render/particles.vc).
+compute:
+	shader: particle_sort
+	ubo: UBO_ParticleStep

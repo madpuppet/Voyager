@@ -52,6 +52,7 @@ target quad     : program { sources = "quad\main.vc";     output = "..\build\exa
 target model    : program { sources = "model\main.vc";    output = "..\build\examples\model.exe"; };
 target scene    : program { sources = "scene\main.vc";    output = "..\build\examples\scene.exe"; };
 target ui       : program { sources = "ui\main.vc";       output = "..\build\examples\ui.exe"; };
+target particles : program { sources = "particles\main.vc"; output = "..\build\examples\particles.exe"; };
 target run_pbr : pbr { flags = --run; };
 target run_deferred : deferred { flags = --run; };
 target run_triangle : triangle { flags = --run; };
@@ -59,5 +60,6 @@ target run_quad     : quad     { flags = --run; };
 target run_model    : model    { flags = --run; };
 target run_scene    : scene    { flags = --run; };
 target run_ui       : ui       { flags = --run; };
+target run_particles : particles { flags = --run; };
 
-target all { depends = release, pbr, deferred, triangle, quad, model, scene, ui; };
+target all { depends = release, pbr, deferred, triangle, quad, model, scene, ui, particles; };

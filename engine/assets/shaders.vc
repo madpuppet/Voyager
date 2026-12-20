@@ -4,12 +4,14 @@
 //     VS_IN Vertex_p3f_t2f_c4b                the vertex struct. Leave it out to make vertices from gl_VertexIndex
 //     VS_TO_FS vec2 uv                        from the vertex to the fragment shader
 //     FS_OUT vec4 outColor
+//     PARTICLES                               it's for render/particles.vc, and sees its buffers (gfx/particle_buffers.vc)
 //     VERTEX_SHADER_CODE                      then FRAGMENT_SHADER_CODE. Or COMPUTE_SHADER_CODE, with THREADS 16 16 1
 //
 // Shaders also see Global, View and Model (uniforms.vc), globalTextures2d and globalSamplers, and compute shaders
 // globalImagesRGB8 and globalImagesR16. Building one runs glslc, from the Vulkan SDK. Its errors have the .shader's own lines.
 import "assets.vc";
 import "gfx/glsl.vc";
+import "gfx/particle_buffers.vc";
 import "gfx/pipeline.vc";
 
 // INSTANCED_MODEL makes Model vertex-only. Pass per-instance values through VS_TO_FS.
@@ -17,6 +19,7 @@ i32 kModelsPerDraw = 128;              // 128 * 80 bytes fits the minimum Vulkan
 struct ShaderData
 {
     bool instanced;
+    bool particles;
     bool compute;
     string uniforms;                   // the material's struct
     string vertex;                     // the vertex struct, or empty
@@ -47,6 +50,7 @@ struct Shader : Asset
         if (!parser.Parse(text)) { return false; };
         data.compute = parser.code[cast<i32>(ShaderPart.Compute)].size() > 0;
         data.instanced = parser.instanced;
+        data.particles = parser.particles;
         data.uniforms = parser.uniforms;
         data.vertex = parser.vertex;
         data.declared = ShaderDeclaredHash(data);
@@ -137,7 +141,7 @@ AssetKind ShaderKind()
     AssetKind kind;
     kind.name = "Shader";
     kind.ext = ".vashdr";
-    kind.version = 102;                // ShaderData includes optional ray-query SPIR-V
+    kind.version = 103;                // ShaderData says whether it's for particles
     kind.sources = { ".shader" };
     kind.make = [] () { Shader &s := new Shader; Asset a := s; return a; };
     return kind;
@@ -177,6 +181,7 @@ string ShaderVariantHeader(bool compute, bool instanced, bool vertexStage, bool 
 i64 ShaderDeclaredHash(ShaderData &data)
 {
     string text = ShaderHeader(data.compute, data.instanced, true);
+    if (data.particles) { text += GlslParticles(data.compute); };
     reflect_type &uniforms := FindStruct(data.uniforms);
     reflect_type &vertex := FindStruct(data.vertex);
     if (uniforms.valid) { text += GlslUniforms(uniforms, "", 3); };
@@ -189,6 +194,7 @@ enum ShaderPart { Common, Vertex, Fragment, Compute };
 struct ShaderParser
 {
     bool instanced;
+    bool particles;
     string name;                       // of the file, for errors
     string uniforms;
     string vertex;
@@ -236,6 +242,9 @@ struct ShaderParser
                 case "INSTANCED_MODEL":
                     if (part != 0 || instanced) { return Fail(number, "declare INSTANCED_MODEL once before the stages"); };
                     instanced = true;
+                case "PARTICLES":
+                    if (part != 0 || particles) { return Fail(number, "declare PARTICLES once before the stages"); };
+                    particles = true;
                 case "VS_IN":
                     reflect_type &found := FindStruct(second);
                     if (!found.valid) { return Fail(number, "the program has no vertex struct called " + second); };
@@ -299,6 +308,7 @@ struct ShaderParser
     bool CompileVariant(ShaderPart part, array<u8> &spirv, bool rays)
     {
         string text = ShaderVariantHeader(part == ShaderPart.Compute, instanced, part == ShaderPart.Vertex, rays) + material;
+        if (particles) { text += GlslParticles(part == ShaderPart.Compute); };
         string stage;
         switch (part)
         {

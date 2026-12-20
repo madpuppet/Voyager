@@ -1,0 +1,4 @@
+# Spawns and moves particles (render/particles.vc).
+compute:
+	shader: particle_update
+	ubo: UBO_ParticleStep

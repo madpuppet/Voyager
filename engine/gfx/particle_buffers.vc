@@ -1,0 +1,61 @@
+// What's in the storage buffers that particles live in (set 2), for render/particles.vc and the shaders that say PARTICLES.
+// Shaders see the same structs, written from these by reflection. Only vec4, ivec4 and mat4x4 and arrays of them go in one.
+import "glsl.vc";
+
+i32 kParticleBlock = 64;               // particles belong to emitters in blocks of this many, which is a compute shader's group
+i32 kParticleBlocks = 1024;            // 65,536 particles, in 4 MB
+i32 kParticleLayers = 256;             // different emitters in effect files in use at once
+i32 kParticleLights = 8;               // the brightest at each lit emitter
+i32 kParticleKeys = 32;                // a curve is this many values, evenly over a particle's life
+
+// particles[]: one particle. Dead if motion.w is 0.
+struct Particle
+{
+    vec4 place;                        // world position, age in seconds
+    vec4 motion;                       // velocity in metres a second, how long it lives
+    vec4 shape;                        // width in metres, turn in radians, flipbook frame, a random number from 0 to 1 that it keeps
+    vec4 color;                        // with its light. Alpha isn't multiplied in
+};
+
+// emitters[]: one emitter of an effect that's playing, for this frame.
+struct ParticleEmitter
+{
+    mat4x4 place;                      // at the end of the frame
+    mat4x4 last;                       // and at the start
+    ivec4 range;                       // its first particle, how many it has, the first to spawn (counted from its first), how many spawn
+    ivec4 ids;                         // in layers[], random seed, 1 to forget what its particles were, lights
+    vec4 times;                        // the frame's seconds, how long before the end the first one spawns, between spawns, how many spawn at once first
+    vec4 scale;                        // of its place: sizes and speeds are multiplied by x
+    array<vec4, 16> lights;            // for each light, its position and range, then its colour
+    vec4 ambient;
+};
+
+// layers[]: what an emitter in an effect file says.
+struct ParticleLayer
+{
+    vec4 lifeTurn;                     // life from, to (seconds). Turn when it spawns from, to (radians)
+    vec4 spinSpeed;                    // spin from, to (radians a second). Speed from, to (metres a second)
+    vec4 size;                         // from, to (metres). Seconds of movement that it's stretched over. Metres over which it fades into things
+    vec4 source;                       // half the size of where they spawn. w is 1 for a box
+    vec4 cone;                         // the way they go, and the cosine of how far from that they can be
+    vec4 force;                        // metres a second a second, and drag
+    vec4 noise;                        // how strong the curl noise is, its frequency, 1 if it's lit, 1 if it's sorted
+    vec4 flipbook;                     // columns, rows, 1 for a frame at random instead of them all in turn. Brightness
+    array<vec4, 32> colors;            // over its life
+    array<vec4, 8> sizes;              // four to a vec4
+};
+
+// GLSL for what PARTICLES gives a shader. Only compute shaders can write to them.
+string GlslParticles(bool compute)
+{
+    string only = "readonly ";
+    if (compute) { only = ""; };
+    string text = GlslStruct(Particle.reflect) + GlslStruct(ParticleEmitter.reflect) + GlslStruct(ParticleLayer.reflect);
+    text += string.format("layout(std430, set = 2, binding = 0) {}buffer ParticleBuffer {{ Particle particles[]; }};\n", only);
+    // particleScene.x is the depth texture, or -1. particleOwners: the emitter that each block belongs to, or -1
+    text += string.format("layout(std430, set = 2, binding = 1) readonly buffer EmitterBuffer {{ ivec4 particleScene; int particleOwners[{}]; ParticleEmitter emitters[]; }};\n", kParticleBlocks);
+    text += "layout(std430, set = 2, binding = 2) readonly buffer LayerBuffer { ParticleLayer layers[]; };\n";
+    // for sorted emitters: how far away as bits that sort the same, and which particle. The furthest is first
+    text += string.format("layout(std430, set = 2, binding = 3) {}buffer OrderBuffer {{ uvec2 particleOrder[]; }};\n", only);
+    return text;
+};

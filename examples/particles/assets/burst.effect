@@ -1,0 +1,15 @@
+# All at once, then it's over. The program plays it again.
+emitter: pieces
+	material: glow
+	burst: 600
+	life: 0.8, 2
+	source: sphere, 0.3
+	cone: 0, 1, 0, 360
+	speed: 1, 5
+	size: 0.03, 0.08
+	gravity: 6
+	drag: 1
+	stretch: 0.02
+	color:
+		0: 0.4, 0.7, 1, 1
+		1: 0.1, 0.1, 1, 0

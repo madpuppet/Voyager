@@ -1,0 +1,568 @@
+// Plays the effects in .effect files (assets/effects.vc): smoke, fire, sparks and the like, on the GPU.
+//
+//     gParticles.Start();                                       // after gAssets.Start, with engine/content mounted in "src"
+//     Effect &fire := GetEffect("torch_fire");
+//     i32 flame = gParticles.Play(fire, mat_translate(pos));    // the way it's turned and scaled counts too
+//     ...
+//     gParticles.Move(flame, place);                            // what's already in the air stays where it is
+//     gParticles.Update(step, eye, lights);                     // each frame on the main thread, when nothing is drawing
+//     ...
+//     gParticles.Simulate(depth);                               // on the drawing thread, outside a pass: a compute task
+//     gParticles.Draw();                                        // in a pass, after what's solid
+//     ...
+//     gParticles.Stop(flame, ParticleStop.Finish);
+//     gParticles.Shutdown();                                    // before gAssets.Stop
+//
+// Effects that end by themselves (a burst, or with a duration) don't need stopping. An id is never used again, so using an old
+// one does nothing.
+//
+// The CPU only decides how many particles each emitter spawns in a frame. An emitter has a fixed range of the particles, big
+// enough for all it can have at once, and fills it round and round: the one it replaces has always died by then. The ranges
+// are whole blocks of 64, so one dispatch of a compute shader moves every particle (content/particle_update.shader), and each
+// emitter is drawn with one instanced draw (content/particle_sprite.shader). Emitters that say `sort: true` have theirs put in
+// order on the GPU first (content/particle_sort.shader), and emitters are drawn in order of how far away they are.
+import "assets/effects.vc";
+import "gfx/frames.vc";
+import "deferred_lighting.vc";
+
+// For the compute shaders.
+struct UBO_ParticleStep { ivec4 step; };
+
+// For particle_sprite.shader.
+struct UBO_Particle
+{
+    texidx4 tex;
+    vec4 settings = { 0.0, 1.0, 0.0, 0.0 };
+};
+
+enum ParticleStop
+{
+    Finish,                            // spawns no more, and goes once the last ones have died
+    Now                                // they all go at once
+};
+
+struct PlayingEmitter
+{
+    i32 block = -1;                    // its first, or -1 if there was no room
+    i32 blocks;
+    i32 next;                          // where in its range the next one spawns
+    i32 spawned;                       // so far
+    f32 owed;                          // less than one more, left from the frames before
+    f32 left;                          // seconds until the last one that spawned could have died
+    bool fresh = true;                 // its blocks still have what someone else left there
+    bool done;                         // nothing more will spawn
+    i32 layer;                         // in gParticles.layers
+};
+
+struct PlayingEffect
+{
+    i32 id;                            // 0 if this place in the list is free
+    Effect &effect;
+    i32 revision;                      // of the effect when it started
+    bool started;                      // its effect has loaded and its emitters have room
+    bool stopped;
+    bool noRoom;
+    u32 seed;
+    f32 age;
+    f32 rate = 1.0;
+    mat4x4 place;
+    mat4x4 last;
+    array<PlayingEmitter> emitters;
+};
+
+struct ParticleDraw { Material &material; i32 first; i32 count; f32 away; };
+
+// One for each frame in progress, as the GPU can still be reading the one before.
+struct ParticleUpload
+{
+    VkDescriptorSet descriptors;
+    GpuBuffer emitters;
+    GpuBuffer layers;
+};
+
+struct ParticleSystem
+{
+    bool started;
+    array<PlayingEffect> playing;
+    array<i32> owners;                 // of each block: which of `playing`, or -1
+    array<ParticleLayer> layers;       // the ones in use this frame
+    array<i64> layerKeys;              // which effect and emitter each is
+    i32 lastId;
+    u32 lastSeed = 77;
+    bool told;                         // that there's no room
+
+    // What Update hands to Simulate and Draw.
+    bool ready;                        // and Simulate hasn't had it yet
+    array<ParticleEmitter> frame;
+    array<i32> frameOwners;            // of each block: which of `frame`, or -1
+    array<ParticleLayer> frameLayers;
+    array<ParticleDraw> draws;
+    i32 groups;                        // blocks to go over: up to the last one in use
+    i32 sortSize;                      // particles in the biggest sorted emitter
+    i32 alive;                         // the particles there's room for in what's playing, which is at least how many there are
+
+    VkDescriptorPool pool;
+    array<ParticleUpload, 2> uploads;
+    GpuBuffer particles;
+    GpuBuffer order;
+    i32 bound = -1;                    // which upload Simulate used last
+    Material &update;
+    Material &sorter;
+
+    bool Start()
+    {
+        VkBufferUsageFlags usage = VkBufferUsageFlags.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+        VkBufferUsageFlags kept = usage | VkBufferUsageFlags.VK_BUFFER_USAGE_TRANSFER_SRC_BIT;             // for ReadBack
+        u64 count = cast<u64>(kParticleBlocks * kParticleBlock);
+        u64 header = 16 + cast<u64>(kParticleBlocks) * 4;
+        bool ok = MakeSets() &&
+            gGpu.MakeBuffer(count * cast<u64>(Particle.reflect.size), kept, false, particles) &&
+            gGpu.MakeBuffer(count * 8, kept, false, order);
+        iterate<i, u&> uploads
+        {
+            ok = ok && gGpu.MakeBuffer(header + cast<u64>(kParticleBlocks * ParticleEmitter.reflect.size), usage, true, u.emitters) &&
+                gGpu.MakeBuffer(cast<u64>(kParticleLayers * ParticleLayer.reflect.size), usage, true, u.layers);
+            if (!ok) { break; };
+            PointAt(u.descriptors, 0, particles);
+            PointAt(u.descriptors, 1, u.emitters);
+            PointAt(u.descriptors, 2, u.layers);
+            PointAt(u.descriptors, 3, order);
+        };
+        if (!ok) { Error("couldn't make the particles"); FreeBuffers(); return false; };
+        countup<i> 1..kParticleBlocks { owners.append(-1); };
+        update := GetMaterial("particle_update");
+        sorter := GetMaterial("particle_sort");
+        started = true;
+        return true;
+    };
+
+    void Shutdown()                    // when nothing is drawing
+    {
+        if (!started) { return; };
+        started = false;
+        iterate<i, p&> playing { if (p.id != 0) { gAssets.Release(p.effect); }; };
+        gAssets.Release(update);
+        gAssets.Release(sorter);
+        playing.free();
+        owners.free();
+        layers.free();
+        layerKeys.free();
+        frame.free();
+        frameOwners.free();
+        frameLayers.free();
+        draws.free();
+        ready = false;
+        bound = -1;
+        FreeBuffers();
+    };
+
+    // ------------------------------------------------------------------ playing effects, on the main thread
+
+    // Starts one, and gives its id. If it's still loading it starts once it has. Only its file has to be there: it keeps the
+    // effect loaded by itself, so the caller can release it.
+    i32 Play(Effect &effect, mat4x4 place)
+    {
+        if (!started || !effect.valid) { return 0; };
+        i32 at = 0;
+        while (at < playing.size() && playing[at].id != 0) { at += 1; };
+        if (at == kParticleBlocks) { TellFull(); return 0; };
+        if (at == playing.size()) { PlayingEffect fresh; playing.append(fresh); };
+        PlayingEffect p;
+        lastId += 1;
+        p.id = lastId * 1024 + at;                               // at < 1024, so this finds it again
+        if (lastId == 2097151) { lastId = 0; };
+        p.effect := GetEffect(effect.info.name);
+        lastSeed = lastSeed * 1664525 + 1013904223;
+        p.seed = lastSeed;
+        p.place = place;
+        p.last = place;
+        playing[at] = p;
+        return p.id;
+    };
+
+    void Move(i32 id, mat4x4 place) { PlayingEffect &p := Find(id); if (p.valid) { p.place = place; }; };
+    void SetRate(i32 id, f32 share) { PlayingEffect &p := Find(id); if (p.valid) { p.rate = clamp_f32(share, 0.0, 1.0); }; };  // of its particles
+    bool Playing(i32 id) { return Find(id).valid; };             // until the last particle has gone
+
+    void Stop(i32 id, ParticleStop how)
+    {
+        PlayingEffect &p := Find(id);
+        if (!p.valid) { return; };
+        p.stopped = true;
+        if (how == ParticleStop.Now || !p.started) { End(p); };
+    };
+    void StopAll() { iterate<i, p&> playing { if (p.id != 0) { End(p); }; }; };     // at once: another level, say
+
+    // Works out what each emitter does next, and the lights on the ones that are lit. `eye` is for which are drawn first. If the
+    // last one hasn't been simulated (the window is minimised), everything waits.
+    void Update(f32 step, vec3 eye, DeferredLights &lights)
+    {
+        if (!started || ready) { return; };
+        step = clamp_f32(step, 0.0, 0.1);
+        frame.clear();
+        layers.clear();
+        layerKeys.clear();
+        draws.clear();
+        sortSize = 0;
+        groups = 0;
+        alive = 0;
+        frameOwners.set_size(kParticleBlocks);
+        iterate<i, o&> frameOwners { o = -1; };
+        iterate<i, p&> playing
+        {
+            if (p.id == 0) { continue; };
+            if (p.effect.info.HasFailed()) { End(p); continue; };
+            if (!p.effect.IsLoaded()) { p.last = p.place; continue; };
+            if (p.started && p.revision != p.effect.revision) { FreeBlocks(p); p.started = false; p.age = 0.0; };
+            if (!p.started) { Begin(i, p); };
+            bool going = false;
+            iterate<e, playingEmitter&> p.emitters
+            {
+                if (playingEmitter.block < 0) { continue; };
+                if (Advance(p, e, step, eye, lights)) { going = true; };
+            };
+            p.age += step;
+            p.last = p.place;
+            if (!going) { End(p); };
+        };
+        iterate<i, d&> draws                                     // the furthest first. An effect's own emitters stay in order
+        {
+            i32 j = i;
+            while (j > 0 && draws[j - 1].away < draws[j].away) { ParticleDraw t = draws[j]; draws[j] = draws[j - 1]; draws[j - 1] = t; j -= 1; };
+        };
+        frameLayers = layers;
+        ready = true;
+    };
+
+    // ------------------------------------------------------------------ on the drawing thread
+
+    // Spawns and moves the particles, with the current pass's View, outside a pass. Emitters with `soft` fade into what's in
+    // `depth`, a target the size of what they're drawn on that nothing draws on while they are. It can be nullptr.
+    void Simulate(GpuTexture &depth)
+    {
+        if (!ready) { return; };
+        if (!update.IsLoaded() || !sorter.IsLoaded()) { return; };
+        ready = false;
+        bound = gFrames.index;
+        ParticleUpload &u := uploads[bound];
+        ivec4 scene = { -1, 0, 0, 0 };
+        if (depth.valid) { scene.x = depth.index; };
+        i64 to = cast<i64>(u.emitters.mapped);
+        rawptr from := scene;
+        memcpy(cast<rawptr>(to), from, 16);
+        from := frameOwners[0];
+        memcpy(cast<rawptr>(to + 16), from, cast<u64>(kParticleBlocks) * 4);
+        if (frame.size() == 0) { return; };
+        from := frame[0];
+        memcpy(cast<rawptr>(to + 16 + cast<i64>(kParticleBlocks) * 4), from, cast<u64>(frame.size() * ParticleEmitter.reflect.size));
+        from := frameLayers[0];
+        memcpy(u.layers.mapped, from, cast<u64>(frameLayers.size() * ParticleLayer.reflect.size));
+
+        gGpuTimers.Begin("particles");
+        Bind(VkPipelineBindPoint.VK_PIPELINE_BIND_POINT_COMPUTE);
+        Barrier();                                               // the frame before may still be drawing them
+        Step(update, 0, 0, 0);
+        if (sortSize > 0)
+        {
+            gGpuTimers.Begin("sort");
+            Barrier();
+            Step(sorter, 0, 0, 0);
+            i32 size = kParticleBlock * 2;
+            while (size <= sortSize)
+            {
+                Barrier();
+                Step(sorter, 1, size, size);
+                i32 apart = size / 4;
+                while (apart >= kParticleBlock) { Barrier(); Step(sorter, 2, apart, size); apart /= 2; };
+                Barrier();
+                Step(sorter, 3, 0, size);
+                size *= 2;
+            };
+            gGpuTimers.End();
+        };
+        Barrier();
+        gGpuTimers.End();
+    };
+
+    // In gDrawPass. Their materials need to be for that pass, with zread and without zwrite.
+    void Draw()
+    {
+        if (bound < 0 || ready || draws.size() == 0) { return; };
+        Bind(VkPipelineBindPoint.VK_PIPELINE_BIND_POINT_GRAPHICS);
+        gFrames.SetPrimType(PrimType.TriangleList);
+        Material &last;
+        bool can = false;
+        iterate<i, d&> draws
+        {
+            if (!last.valid || last.info.name != d.material.info.name) { can = d.material.Bind(gDrawPass); last := d.material; };
+            if (can) { gFrames.DrawInstanced(0, 6, d.first, d.count); };
+        };
+    };
+
+    // Copies an emitter's particles back, dead ones too, and which is drawn when if it's sorted: for tests, as it waits for the
+    // GPU. Not in a frame. `emitter` is which one in the effect's file.
+    bool ReadBack(i32 id, i32 emitter, array<Particle> &out, array<u32> &sorted)
+    {
+        PlayingEffect &p := Find(id);
+        if (!p.valid || !p.started || p.emitters[emitter].block < 0) { return false; };
+        i32 first = p.emitters[emitter].block * kParticleBlock;
+        i32 count = p.emitters[emitter].blocks * kParticleBlock;
+        out.set_size(count);
+        sorted.set_size(count * 2);                              // the distance as bits, then the particle
+        rawptr particle := out[0];
+        rawptr pair := sorted[0];
+        return CopyBack(particles, first, count, Particle.reflect.size, particle) && CopyBack(order, first, count, 8, pair);
+    };
+
+    // ------------------------------------------------------------------ the rest is for the functions above
+
+    PlayingEffect &Find(i32 id)
+    {
+        PlayingEffect &none;
+        i32 at = id % 1024;
+        if (id <= 0 || at >= playing.size() || playing[at].id != id) { return none; };
+        return playing[at];
+    };
+
+    void TellFull()
+    {
+        if (!told) { Error(string.format("there's no room for more particles: there can be {}", kParticleBlocks * kParticleBlock)); };
+        told = true;
+    };
+
+    void Begin(i32 at, PlayingEffect &p)
+    {
+        p.started = true;
+        p.revision = p.effect.revision;
+        p.emitters.clear();
+        iterate<i, e&> p.effect.emitters
+        {
+            PlayingEmitter made;
+            made.blocks = (e.Most() + kParticleBlock - 1) / kParticleBlock;
+            if (e.Sorted()) { i32 power = 1; while (power < made.blocks) { power *= 2; }; made.blocks = power; };
+            made.block = TakeBlocks(made.blocks, at);
+            made.left = e.layer.lifeTurn.y;
+            if (made.block < 0) { TellFull(); };
+            p.emitters.append(made);
+        };
+    };
+
+    i32 TakeBlocks(i32 count, i32 owner)                         // in a row. -1 if there's no such room
+    {
+        i32 run = 0;
+        iterate<i, o> owners
+        {
+            run += 1;
+            if (o >= 0) { run = 0; };
+            if (run < count) { continue; };
+            i32 first = i - count + 1;
+            countup<b> first..i { owners[b] = owner; };
+            return first;
+        };
+        return -1;
+    };
+
+    void FreeBlocks(PlayingEffect &p)
+    {
+        iterate<i, e&> p.emitters
+        {
+            if (e.block < 0) { continue; };
+            countup<b> e.block..e.block + e.blocks - 1 { owners[b] = -1; };
+            e.block = -1;
+            told = false;
+        };
+    };
+
+    void End(PlayingEffect &p)
+    {
+        FreeBlocks(p);
+        Effect &old := p.effect;
+        PlayingEffect none;
+        p = none;
+        gAssets.Release(old);
+    };
+
+    // One emitter's part of the frame. False once it has nothing left.
+    bool Advance(PlayingEffect &p, i32 which, f32 step, vec3 eye, DeferredLights &lights)
+    {
+        PlayingEmitter &e := p.emitters[which];
+        EffectEmitter &from := p.effect.emitters[which];
+        i32 most = e.blocks * kParticleBlock;
+        ParticleEmitter out;
+
+        i32 burst = 0;
+        if (p.age == 0.0 && e.spawned == 0 && !p.stopped) { burst = from.burst; };
+        f32 time = step;                                         // of this frame, that it spawns for
+        if (from.duration > 0.0) { time = clamp_f32(from.duration - p.age, 0.0, step); };
+        f32 rate = from.rate * p.rate;
+        if (p.stopped) { rate = 0.0; };
+        f32 before = e.owed;
+        e.owed += rate * time;
+        i32 steady = min_i32(cast<i32>(e.owed), most - burst);
+        e.owed -= cast<f32>(steady);
+        if (steady > 0)
+        {
+            out.times.y = step - (1.0 - before) / rate;          // the first is when what's owed gets to one
+            out.times.z = 1.0 / rate;
+        };
+        i32 count = burst + steady;
+        e.done = p.stopped || from.rate <= 0.0 || (from.duration > 0.0 && p.age + step >= from.duration);
+        if (count > 0 || !e.done) { e.left = from.layer.lifeTurn.y; } else { e.left -= step; };
+        if (e.done && count == 0 && e.left <= 0.0) { return false; };
+
+        out.place = p.place;
+        out.last = p.last;
+        i32 first = e.block * kParticleBlock;
+        out.range = { first, most, e.next, count };
+        u32 seed = p.seed + cast<u32>(which) * 7919 + cast<u32>(e.spawned) * 2654435769;       // as the shader steps it
+        out.ids = { AddLayer(from.layer, p.effect.info.name.hash() + cast<i64>(which)), cast<i32>(seed), 0, 0 };
+        if (e.fresh) { out.ids.z = 1; };
+        out.times.x = step;
+        out.times.w = cast<f32>(burst);
+        vec4 side = p.place.rows[0];
+        out.scale.x = side.xyz().length();
+        vec4 at = p.place.rows[3];
+        if (from.Lit()) { AddLights(out, at.xyz(), lights); };
+        e.fresh = false;
+        e.next = (e.next + count) % most;
+        e.spawned += count;
+        if (out.ids.x < 0) { return true; };
+
+        countup<b> e.block..e.block + e.blocks - 1 { frameOwners[b] = frame.size(); };
+        groups = max_i32(groups, e.block + e.blocks);
+        if (from.Sorted()) { sortSize = max_i32(sortSize, most); };
+        alive += most;
+        frame.append(out);
+        ParticleDraw d;
+        d.material := p.effect.materials[which].material;
+        d.first = first;
+        d.count = most;
+        d.away = (at.xyz() - eye).length();
+        draws.append(d);
+        return true;
+    };
+
+    // The same emitter playing in many places only has to be there once.
+    i32 AddLayer(ParticleLayer &layer, i64 key)
+    {
+        iterate<i, k> layerKeys { if (k == key) { return i; }; };
+        if (layers.size() == kParticleLayers) { TellFull(); return -1; };
+        layers.append(layer);
+        layerKeys.append(key);
+        return layers.size() - 1;
+    };
+
+    // The ones that are brightest there.
+    void AddLights(ParticleEmitter &out, vec3 at, DeferredLights &lights)
+    {
+        if (!lights.valid) { return; };
+        out.ambient = lights.ambient;
+        array<f32, 8> best;
+        i32 count = 0;
+        iterate<i, point&> lights.points
+        {
+            f32 away = (point.positionRange.xyz() - at).length();
+            if (away >= point.positionRange.w + 1.0) { continue; };                             // a metre for how far particles go
+            f32 bright = (point.intensity.x + point.intensity.y + point.intensity.z) / (away * away + 0.5);
+            if (count == kParticleLights && bright <= best[count - 1]) { continue; };
+            i32 j = min_i32(count, kParticleLights - 1);
+            while (j > 0 && best[j - 1] < bright)
+            {
+                best[j] = best[j - 1];
+                out.lights[j * 2] = out.lights[j * 2 - 2];
+                out.lights[j * 2 + 1] = out.lights[j * 2 - 1];
+                j -= 1;
+            };
+            best[j] = bright;
+            out.lights[j * 2] = point.positionRange;
+            out.lights[j * 2 + 1] = point.intensity;
+            count = min_i32(count + 1, kParticleLights);
+        };
+        out.ids.w = count;
+    };
+
+    void Step(Material &shader, i32 mode, i32 apart, i32 size)
+    {
+        UBO_ParticleStep &u := shader.Uniforms(kComputePass);
+        if (!u.valid) { return; };
+        u.step = { mode, apart, size, 0 };
+        shader.Dispatch(groups, 1, 1);
+    };
+
+    void Bind(VkPipelineBindPoint point)
+    {
+        vkCmdBindDescriptorSets(gFrames.commands, point, gBindings.layout, 2, 1, uploads[bound].descriptors, 0, nullptr);
+    };
+
+    void Barrier()                     // between the steps, and between them and drawing
+    {
+        VkMemoryBarrier2 barrier;
+        barrier.srcStageMask = VkPipelineStageFlags2.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VkPipelineStageFlags2.VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT;
+        barrier.srcAccessMask = VkAccessFlags2.VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+        barrier.dstStageMask = barrier.srcStageMask;
+        barrier.dstAccessMask = VkAccessFlags2.VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VkAccessFlags2.VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+        VkDependencyInfo sync;
+        sync.memoryBarrierCount = 1;
+        sync.pMemoryBarriers := barrier;
+        vkCmdPipelineBarrier2(gFrames.commands, sync);
+    };
+
+    bool MakeSets()
+    {
+        VkDescriptorPoolSize size = { VkDescriptorType.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, cast<u32>(kStorageBuffers * 2) };
+        VkDescriptorPoolCreateInfo info;
+        info.maxSets = 2;
+        info.poolSizeCount = 1;
+        info.pPoolSizes := size;
+        if (!VkOk(vkCreateDescriptorPool(gGpu.device, info, nullptr, pool), "vkCreateDescriptorPool")) { return false; };
+        iterate<i, u&> uploads
+        {
+            VkDescriptorSetAllocateInfo alloc;
+            alloc.descriptorPool = pool;
+            alloc.descriptorSetCount = 1;
+            alloc.pSetLayouts := gBindings.storageLayout;
+            if (!VkOk(vkAllocateDescriptorSets(gGpu.device, alloc, u.descriptors), "vkAllocateDescriptorSets")) { return false; };
+        };
+        return true;
+    };
+
+    void PointAt(VkDescriptorSet descriptors, u32 binding, GpuBuffer &buffer)
+    {
+        VkDescriptorBufferInfo block = { buffer.buffer, 0, buffer.size };
+        VkWriteDescriptorSet write;
+        write.dstSet = descriptors;
+        write.dstBinding = binding;
+        write.descriptorCount = 1;
+        write.descriptorType = VkDescriptorType.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        write.pBufferInfo := block;
+        vkUpdateDescriptorSets(gGpu.device, 1, write, 0, nullptr);
+    };
+
+    bool CopyBack(GpuBuffer &buffer, i32 first, i32 count, i32 one, rawptr to)
+    {
+        VkBufferCopy region;
+        region.srcOffset = cast<u64>(first) * cast<u64>(one);
+        region.size = cast<u64>(count) * cast<u64>(one);
+        GpuBuffer copy;
+        if (!gGpu.MakeBuffer(region.size, VkBufferUsageFlags.VK_BUFFER_USAGE_TRANSFER_DST_BIT, true, copy)) { return false; };
+        VkBuffer source = buffer.buffer;
+        VkBuffer dest = copy.buffer;
+        gGpu.WaitIdle();
+        bool ok = gGpu.Once([source, dest, region] (VkCommandBuffer commands) { vkCmdCopyBuffer(commands, source, dest, 1, region); });
+        if (ok) { memcpy(to, copy.mapped, region.size); };
+        gGpu.DestroyBuffer(copy);
+        return ok;
+    };
+
+    void FreeBuffers()
+    {
+        gGpu.WaitIdle();
+        vkDestroyDescriptorPool(gGpu.device, pool, nullptr);
+        pool = cast<VkDescriptorPool>(0);
+        iterate<i, u&> uploads { gGpu.DestroyBuffer(u.emitters); gGpu.DestroyBuffer(u.layers); };
+        gGpu.DestroyBuffer(particles);
+        gGpu.DestroyBuffer(order);
+    };
+};
+
+ParticleSystem gParticles;

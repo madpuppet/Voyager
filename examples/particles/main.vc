@@ -1,0 +1,135 @@
+// Plays a particle effect, any .effect file, and shows what it costs.
+//   vizcomp examples\Voyager.vzp run_particles -- [effect=campfire] [copies=1] [folder=../MyGame/assets] [validation=1]
+// Its file can be changed while it runs. The files in examples\particles\assets are campfire, burst, stress and stress_sorted.
+// An effect's own materials need to be for a pass called `main`, or the game's passes can be given with folder= and pass=world.
+//
+//   ... run_particles -- effect=stress copies=64 time=300      draws 300 frames, writes what they took on the GPU, and ends
+import "assets/assets.vc";
+import "core/cmdline.vc";
+import "core/settings.vc";
+import "core/time.vc";
+import "render/particles.vc";
+import "render/render_scene.vc";
+
+string gEffect = "campfire";
+string gFolder;
+string gPass = "main";
+i32 gCopies = 1;
+i32 gTime;
+View gCamera;
+DeferredLights gNoLights;
+
+bool MakeDot()                         // a soft round picture
+{
+    Texture &dot := new Texture;
+    dot.picture.width = 64;
+    dot.picture.height = 64;
+    dot.picture.format = PixelFormat.R8G8B8A8_UNORM;
+    dot.picture.pixels.set_size(64 * 64 * 4);
+    countup<i> 0..64 * 64 - 1
+    {
+        f32 x = (cast<f32>(i % 64) - 31.5) / 31.5;
+        f32 y = (cast<f32>(i / 64) - 31.5) / 31.5;
+        f32 in = clamp_f32(1.0 - x * x - y * y, 0.0, 1.0);
+        countup<c> 0..2 { dot.picture.pixels[i * 4 + c] = 255; };
+        dot.picture.pixels[i * 4 + 3] = cast<u8>(in * in * 255.0);
+    };
+    if (gAssets.AddMade(dot, "Texture", "soft_dot")) { return true; };
+    delete dot;
+    return false;
+};
+
+mat4x4 Place(i32 copy)                 // in rows, away from the camera
+{
+    i32 wide = cast<i32>(ceilf(sqrtf(cast<f32>(gCopies))));
+    f32 x = cast<f32>(copy % wide) - cast<f32>(wide - 1) * 0.5;
+    return mat_translate({ x * 2.5, 0.0, cast<f32>(copy / wide) * 2.5 });
+};
+
+i32 main(array<string> &args)
+{
+    RegisterMainThread();
+    pointer p := gValidation; CmdLineAdd("validation", "check Vulkan calls", p);
+    p := gEffect; CmdLineAdd("effect", "the .effect file to play", p);
+    p := gFolder; CmdLineAdd("folder", "somewhere else to find effects and their files", p);
+    p := gPass; CmdLineAdd("pass", "the pass that their materials are for", p);
+    p := gCopies; CmdLineAdd("copies", "how many to play", p);
+    p := gTime; CmdLineAdd("time", "draw this many frames, write what they cost and end", p);
+    p := gVSync; CmdLineAdd("vsync", "wait for the display", p);
+    CmdLineParse(args);
+    if (gTime > 0) { gVSync = false; };
+    PlatformMakeFolder("build/particles_data");
+    if (gFolder.size() > 0) { gFileManager.MountFolder("src", gFolder, 2); };
+    gFileManager.MountFolder("src", "examples/particles/assets", 1);
+    gFileManager.MountFolder("src", "engine/content", 1);
+    gFileManager.MountFolder("data", "build/particles_data", 0);
+    if (!gWindow.Open("Voyager | Particles", false) || !gGpu.Start() || !gFrames.Start()) { return 1; };
+    gAssets.Start();
+    string passes = "pass: " + gPass + "\n\tcolorAttachment: swapChainColor\n\t\tclear: 0.01 0.012 0.02 1\n\tdepthAttachment: swapChainDepth\n\t\tclear: 1 0\nscene: only\n\tpass: " + gPass + "\n";
+    if (!gRenderScenes.LoadText(passes, "passes") || !MakeDot() || !gParticles.Start()) { return 1; };
+    gCamera.fov = 0.9;
+    gCamera.nearPlane = 0.1;
+    gCamera.farPlane = 200.0;
+    gCamera.camera = mat_euler(0.12, 0.0, 0.0) * mat_translate({ 0.0, 1.6, -4.0 - sqrtf(cast<f32>(gCopies)) });
+    gRenderScenes.SetView(gPass, gCamera);
+    gRenderScenes.AddComputeTask(gPass, [] () { GpuTexture &none; gParticles.Simulate(none); });
+    gRenderScenes.AddGraphicsTask(gPass, [] ()
+    {
+        gGpuTimers.Begin("draw particles");
+        gParticles.Draw();
+        gGpuTimers.End();
+    });
+    gRenderScenes.SetActiveScene("only");
+
+    Effect &effect := GetEffect(gEffect);
+    gAssets.Wait();
+    if (!effect.IsLoaded()) { return 1; };
+    array<i32> ids;
+    ids.set_size(max_i32(gCopies, 1));
+    array<f64, 3> total;
+    i32 frame;
+    i64 last = timer_now();
+    i64 checked = last;
+    while (!gWindow.PollEvents())
+    {
+        f32 step = cast<f32>(SecondsSince(last));
+        last = timer_now();
+        if (SecondsSince(checked) >= 1.0) { gAssets.Refresh(); checked = last; };
+        gAssets.Update();
+        iterate<i, id&> ids { if (!gParticles.Playing(id)) { id = gParticles.Play(effect, Place(i)); }; };
+        vec4 eye = gCamera.camera.rows[3];
+        gParticles.Update(step, eye.xyz(), gNoLights);
+        if (!gFrames.Begin()) { sleep_ms(10); continue; };
+        gRenderScenes.Draw();
+        gFrames.End();
+        frame += 1;
+        if (gTime <= 0) { continue; };
+        if (frame > 30)                                          // once it has settled
+        {
+            array<GpuTime> times = gGpuTimers.Times();
+            iterate<i, t&> times
+            {
+                if (t.name == "particles") { total[0] += t.ms; };
+                if (t.name == "sort") { total[1] += t.ms; };
+                if (t.name == "draw particles") { total[2] += t.ms; };
+            };
+        };
+        if (frame == gTime + 30)
+        {
+            f64 n = cast<f64>(gTime);
+            print("{} x {}: room for {} particles, at {} by {}. GPU ms: move {:.3f}, sort {:.3f}, draw {:.3f}\n", gEffect, ids.size(), gParticles.alive,
+                gFrames.extent.width, gFrames.extent.height, (total[0] - total[1]) / n, total[1] / n, total[2] / n);
+            break;
+        };
+    };
+
+    gAssets.Release(effect);
+    gParticles.Shutdown();
+    gRenderScenes.Stop();
+    gAssets.Stop();
+    gFrames.Stop();
+    gGpu.Stop();
+    gWindow.Close();
+    gFileManager.UnmountAll();
+    return 0;
+};

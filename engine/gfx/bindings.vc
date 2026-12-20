@@ -1,5 +1,6 @@
 // What shaders can reach: every texture, sampler and writable image, in arrays (set 0), four blocks of uniforms (set 1),
-// deferred lights and tile masks (set 2), and an optional ray scene (set 3).
+// four storage buffers (set 2), and an optional ray scene (set 3). Set 2 is for whoever is drawing to fill and bind: the
+// deferred lights and their tile masks (render/light_buffers.vc), or the particles (render/particles.vc).
 // It's Vahl's global descriptor set. All pipelines share this one layout, so there is nothing to make for each material
 // but its pipeline, and what's bound stays bound. shaders/bindings.glsl has the shaders' side, with the same sizes.
 import "gpu.vc";
@@ -7,6 +8,8 @@ import "texture.vc";
 import "uniforms.vc";
 
 enum UniformSlot { Global, View, Model, Material };              // Vahl's ShaderSet
+
+i32 kStorageBuffers = 4;               // in set 2: the most that every device lets one shader have
 
 enum SamplerFilter { Nearest, Linear };
 enum SamplerWrap { Clamp, Repeat, MirrorRepeat, MirrorClamp };
@@ -33,7 +36,7 @@ struct Bindings
     VkDescriptorPool pool;
     VkDescriptorSetLayout textureLayout;
     VkDescriptorSetLayout uniformLayout;
-    VkDescriptorSetLayout lightLayout;
+    VkDescriptorSetLayout storageLayout;   // optional set 2, up to four storage buffers. Vertex and fragment shaders can only read them
     VkDescriptorSetLayout rayLayout;   // optional set 3, one TLAS
     VkDescriptorSet textureSet;
     VkDescriptorSet uniformSet;
@@ -83,17 +86,17 @@ struct Bindings
         if (!VkOk(vkCreateDescriptorSetLayout(gGpu.device, uniformInfo, nullptr, uniformLayout), "vkCreateDescriptorSetLayout")) { return false; };
 
         VkShaderStageFlags lighting = VkShaderStageFlags.VK_SHADER_STAGE_FRAGMENT_BIT | VkShaderStageFlags.VK_SHADER_STAGE_COMPUTE_BIT;
-        array<VkDescriptorSetLayoutBinding, 2> storage;
-        iterate<i, b&> storage { b = { cast<u32>(i), VkDescriptorType.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, lighting }; };
-        VkDescriptorSetLayoutCreateInfo lightInfo;
-        lightInfo.bindingCount = 2;
-        lightInfo.pBindings := storage[0];
-        if (!VkOk(vkCreateDescriptorSetLayout(gGpu.device, lightInfo, nullptr, lightLayout), "vkCreateDescriptorSetLayout")) { return false; };
+        array<VkDescriptorSetLayoutBinding, 4> storage;
+        iterate<i, b&> storage { b = { cast<u32>(i), VkDescriptorType.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, stages }; };
+        VkDescriptorSetLayoutCreateInfo storageInfo;
+        storageInfo.bindingCount = cast<u32>(kStorageBuffers);
+        storageInfo.pBindings := storage[0];
+        if (!VkOk(vkCreateDescriptorSetLayout(gGpu.device, storageInfo, nullptr, storageLayout), "vkCreateDescriptorSetLayout")) { return false; };
 
         array<VkDescriptorSetLayout, 4> layouts;
         layouts[0] = textureLayout;
         layouts[1] = uniformLayout;
-        layouts[2] = lightLayout;
+        layouts[2] = storageLayout;
         VkPipelineLayoutCreateInfo pipelineInfo;
         pipelineInfo.setLayoutCount = 3;
         if (gGpu.rayQueries)
@@ -157,7 +160,7 @@ struct Bindings
         vkDestroyDescriptorPool(gGpu.device, pool, nullptr);
         vkDestroyDescriptorSetLayout(gGpu.device, textureLayout, nullptr);
         vkDestroyDescriptorSetLayout(gGpu.device, uniformLayout, nullptr);
-        vkDestroyDescriptorSetLayout(gGpu.device, lightLayout, nullptr);
+        vkDestroyDescriptorSetLayout(gGpu.device, storageLayout, nullptr);
         vkDestroyDescriptorSetLayout(gGpu.device, rayLayout, nullptr);
         rayLayout = cast<VkDescriptorSetLayout>(0);
     };

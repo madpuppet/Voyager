@@ -1,0 +1,15 @@
+ERROR: test.effect: an emitter has no 'live'
+ERROR: test.effect: e's life isn't right
+ERROR: test.effect: e's life isn't right
+ERROR: test.effect: e's source isn't right
+ERROR: test.effect: e's cone isn't right
+ERROR: test.effect: e's noise isn't right
+ERROR: test.effect: e's flipbook isn't right
+ERROR: test.effect: e's color isn't right
+ERROR: test.effect: e's grow isn't right
+ERROR: test.effect: e's duration isn't right
+ERROR: test.effect: 'passes' isn't an emitter
+ERROR: test.effect: e needs a material, a life and a rate or a burst
+ERROR: test.effect has no emitters
+ERROR: there's no room for more particles: there can be 65536
+0 validation problems, 0 failed, 0 leaked

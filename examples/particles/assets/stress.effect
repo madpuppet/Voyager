@@ -1,0 +1,11 @@
+# 1,024 particles that stay, for timing: 11 copies is 11,264 of them and 64 is every one there can be.
+emitter: cloud
+	material: glow
+	burst: 1023
+	life: 10000
+	source: sphere, 1.5
+	size: 0.04, 0.08
+	noise: 0.5, 0.5
+	drag: 0.5
+	color: 0.3, 0.5, 1, 0.5
+	sort: false

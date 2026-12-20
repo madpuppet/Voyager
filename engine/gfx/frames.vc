@@ -280,6 +280,13 @@ struct Frames
         gBindings.BindUniforms();
         vkCmdDraw(commands, cast<u32>(count), 1, cast<u32>(first), 0);
     };
+    // The same vertices over and over. Shaders tell them apart by gl_InstanceIndex, which starts at `firstInstance`.
+    void DrawInstanced(i32 first, i32 count, i32 firstInstance, i32 instances)
+    {
+        if (instances <= 0) { return; };
+        gBindings.BindUniforms();
+        vkCmdDraw(commands, cast<u32>(count), cast<u32>(instances), cast<u32>(first), cast<u32>(firstInstance));
+    };
     void DrawIndexed(i32 first, i32 count)
     {
         DrawIndexedInstanced(first, count, 1);

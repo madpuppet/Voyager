@@ -1,0 +1,9 @@
+# A soft round picture, made by the program.
+renderpass: main
+	shader: particle_sprite
+	blend: additive
+	cull: none
+	zread: true
+	zwrite: false
+	ubo: UBO_Particle
+		tex: soft_dot

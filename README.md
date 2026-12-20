@@ -30,7 +30,7 @@ The tests are `powershell -ExecutionPolicy Bypass -File tests\run_tests.ps1`. Th
 repository beside this one (`..\VizC`, built in Release), or the `vizcomp.exe` named by the `VIZCOMP` environment variable.
 They build and run each `tests\run\*.vc` optimised and with `--debug`. The `_vahl` tests compare with the output of
 Vahl's and TrainDefense2's own C++ code (the maths and the land bit for bit); `tests\vahl\make_reference.ps1` remakes that
-output. The `triangle`, `quad`, `assets`, `render_scene`, `render_thread`, `ui`, `terrain` and `movie` tests draw in a hidden window and check the
+output. The `triangle`, `quad`, `assets`, `render_scene`, `render_thread`, `ui`, `terrain`, `movie` and `particles` tests draw in a hidden window and check the
 pixels, so they need a graphics card with Vulkan 1.3.
 
 ## Layout
@@ -43,11 +43,12 @@ pixels, so they need a graphics card with Vulkan 1.3.
 | `engine/gfx` | Vulkan |
 | `engine/gfx/shaders` | what shaders include: `#include "bindings.glsl"` |
 | `engine/assets` | textures, shaders, materials, meshes, fonts, UI and sounds, from files |
-| `engine/render` | what's in a frame: render scenes, views and drawing shapes |
+| `engine/render` | what's in a frame: render scenes, views, drawing shapes and particles |
+| `engine/content` | the engine's own shaders and materials, for a program to mount in `src` |
 | `engine/sound` | playing and mixing sounds |
 | `engine/media` | movies: a player, and a decoder for Theora and Vorbis behind an interface |
 | `engine/debug` | the console and the profiler |
-| `examples` | small programs, built by `Voyager.vzp`: `run_triangle`, `run_quad`, `run_model`, which draws a TrainDefense2 model, `run_scene`, which draws its render scene, `run_ui`, which shows its UI and plays its sounds, or `run_release`, the game itself |
+| `examples` | small programs, built by `Voyager.vzp`: `run_triangle`, `run_quad`, `run_model`, which draws a TrainDefense2 model, `run_scene`, which draws its render scene, `run_ui`, which shows its UI and plays its sounds, `run_particles`, which plays a particle effect, or `run_release`, the game itself |
 | `native` | C code, built into a library when it changes: zlib 1.3.1 (its licence is in `zlib.h`), stb_image 2.29 (public domain), and libogg 1.3.6, libtheora 1.2.0's decoder and libvorbis 1.3.7 in `native/xiph` (BSD; each folder has its `COPYING`) |
 
 ## What's ported
@@ -601,6 +602,41 @@ products below 0.85. Similar surfaces at matching depth can still pass these tes
 previous frame. These targets swap with the current ones, so fetch their descriptor indices
 each frame. Motion and history together add 20 bytes per pixel (about 40 MiB at 1080p).
 The `run_deferred` G-buffer example retains its original two lights by default.
+
+### Particles
+
+Smoke, fire, sparks and the like are played by `render/particles.vc`, which Vahl had nothing like. An effect is an `.effect` file
+of one or more emitters. The comment at the top of `assets/effects.vc` lists everything an emitter can say, and files can be
+changed while a program runs. To try one:
+
+```
+vizcomp examples\Voyager.vzp run_particles -- effect=campfire
+vizcomp examples\Voyager.vzp run_particles -- effect=my_fire folder=..\MyGame\assets pass=world
+```
+
+A game mounts `engine/content`, where the shaders are, in `src` after its own assets. (A game that's shipped needs a copy of it.)
+Then it calls `gParticles.Start`, `Play`, `Move`, `SetRate`, `Stop` and, each frame, `Update` on the main thread. Drawing calls
+`Simulate` in a compute task and `Draw` in a pass, after what's solid. An effect's materials use the shader `particle_sprite` with
+`UBO_Particle`, with `zread: true` and `zwrite: false`, or a shader of the game's own that says `PARTICLES`.
+
+- Everything after spawning is on the GPU. There's room for 65,536 particles, in blocks of 64. An emitter takes enough blocks for the
+  most particles it can have at once. If there aren't enough in a row it isn't drawn, and the log says so once.
+- Particles are drawn before tone mapping, in the same picture as the scene, so anything done to the finished picture changes them too.
+- `sort: true` puts an emitter's own particles in order. Whole emitters are drawn furthest first, by where each was played, so two
+  that overlap don't mix particle by particle.
+- `lit: true` adds up the eight lights that are brightest where the emitter is, without shadows.
+- What isn't there yet: particles that hit things, spawning from a mesh, and drawing meshes as particles.
+
+GPU times in milliseconds on an RTX 4080, with the optimised example at 1280 by 720 and particles a few pixels across. Larger ones
+cost more to draw, by the area they cover:
+
+| Particles | Moving | Sorting, if asked for | Drawing |
+| --- | --- | --- | --- |
+| 11,264 in 11 emitters | 0.008 | 0.057 | 0.014 |
+| 65,536 in 64 emitters | 0.014 | 0.066 | 0.041 |
+| 65,536 in one emitter | 0.015 | 0.305 | 0.106 |
+
+`run_particles -- effect=stress copies=64 time=300` measures them (or `effect=stress_sorted`, or `copies=11`).
 
 ### Coming from Vahl's render thread
 

@@ -77,3 +77,25 @@ string GlslVertexInputs(reflect_type &vertex)
     };
     return text;
 };
+
+// The same struct in GLSL, for a storage buffer. With only vec4s, ivec4s, mat4x4s and arrays of them it's laid out the same.
+string GlslStruct(reflect_type &type)
+{
+    string text = string.format("struct {} {{", type.name);
+    iterate<i, m&> type.members
+    {
+        bool isArray = m.type.type == ReflectionType.array;
+        reflect_type &item := m.type;
+        if (isArray) { item := m.type.itemType; };
+        GlslType info = GlslFindType(item);
+        if (info.size % 16 != 0 || info.size == 0)
+        {
+            Error(string.format("{}.{} can't be in a shader's storage buffer, as it's {}", type.name, m.name, m.type.name));
+            string none;
+            return none;
+        };
+        if (isArray) { text += string.format(" {} {}[{}];", info.name, m.name, m.type.count); }
+        else { text += string.format(" {} {};", info.name, m.name); };
+    };
+    return text + " };\n";
+};

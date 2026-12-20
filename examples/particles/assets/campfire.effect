@@ -1,0 +1,54 @@
+# Flames, with smoke behind them and sparks in front.
+emitter: smoke
+	material: smoke
+	rate: 25
+	life: 1.5, 3
+	source: sphere, 0.15
+	cone: 0, 1, 0, 30
+	speed: 0.6, 1
+	size: 0.5, 1
+	grow:
+		0: 0.2
+		1: 1
+	drag: 0.6
+	noise: 0.8, 1
+	color:
+		0: 0.1, 0.1, 0.1, 0
+		0.2: 0.1, 0.1, 0.1, 0.4
+		1: 0.05, 0.05, 0.05, 0
+	sort: true
+
+emitter: flames
+	material: glow
+	rate: 150
+	life: 0.4, 0.9
+	source: sphere, 0.2
+	cone: 0, 1, 0, 25
+	speed: 0.6, 1.4
+	size: 0.2, 0.4
+	grow:
+		0: 0.3
+		0.3: 1
+		1: 0.2
+	noise: 3, 2
+	color:
+		0: 1, 0.7, 0.2, 0.5
+		0.5: 1, 0.25, 0.02, 0.4
+		1: 0.6, 0.02, 0, 0
+
+emitter: sparks
+	material: glow
+	rate: 40
+	life: 0.6, 1.8
+	source: sphere, 0.15
+	cone: 0, 1, 0, 40
+	speed: 1.5, 3
+	size: 0.015, 0.03
+	gravity: 1
+	drag: 0.5
+	noise: 6, 2
+	stretch: 0.03
+	color:
+		0: 1, 0.8, 0.3, 1
+		1: 1, 0.2, 0, 0
+	bright: 2
