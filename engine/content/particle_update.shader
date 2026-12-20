@@ -101,7 +101,10 @@ void main()
         float along = times.x > 0.0 ? 1.0 - dt / times.x : 1.0;    // so a fast emitter leaves a trail and not clumps
         mat4 place = emitters[e].last * (1.0 - along) + emitters[e].place * along;
         vec3 offset = layers[layer].source.w > 0.5 ? r * 2.0 - 1.0 : inSphere(r);
-        p.place = vec4((place * vec4(offset * layers[layer].source.xyz, 1.0)).xyz, 0.0);
+        vec4 source = layers[layer].source;
+        if (source.w > 1.5) offset = emitters[e].base.xyz + offset * vec3(max(emitters[e].scale.y + source.x, 0.0), source.y, max(emitters[e].scale.z + source.z, 0.0));
+        else offset *= source.xyz;
+        p.place = vec4((place * vec4(offset, 1.0)).xyz, 0.0);
         vec3 way = mat3(place) * inCone(layers[layer].cone.xyz, layers[layer].cone.w, r2.xy);      // its length is the place's scale
         p.motion.xyz = way * mix(layers[layer].spinSpeed.z, layers[layer].spinSpeed.w, r2.z);
         p.shape.w = unit(mixBits(seed));

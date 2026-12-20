@@ -8,6 +8,7 @@
 //         duration: 0.5                       seconds that `rate` goes on for. Without it, until it's stopped
 //         life: 0.8, 1.8                      seconds
 //         source: sphere, 0.08                where they spawn: a point, a sphere of this radius, or a box of this width, height and depth
+//         source: base, 0.02, 0.1             or the bottom of what it's played on (PlayOn), this high and this much further out
 //         cone: 0, 1, 0, 32                   which way they go, and how many degrees across the cone they spread over is. Up without it
 //         speed: 0.6, 1.0                     metres a second
 //         size: 0.25, 0.5                     metres across
@@ -152,6 +153,9 @@ struct Effect : Asset
             case "box":
                 l.source = { line.F32(1) * 0.5, line.F32(2) * 0.5, line.F32(3) * 0.5, 1.0 };
                 return line.values.size() == 4;
+            case "base":
+                l.source = { line.F32(2), line.F32(1) * 0.5, line.F32(2), 2.0 };
+                return line.values.size() == 3;
             default: return false;
         };
     };

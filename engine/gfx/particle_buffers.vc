@@ -25,7 +25,8 @@ struct ParticleEmitter
     ivec4 range;                       // its first particle, how many it has, the first to spawn (counted from its first), how many spawn
     ivec4 ids;                         // in layers[], random seed, 1 to forget what its particles were, lights
     vec4 times;                        // the frame's seconds, how long before the end the first one spawns, between spawns, how many spawn at once first
-    vec4 scale;                        // of its place: sizes and speeds are multiplied by x
+    vec4 scale;                        // of its place: sizes and speeds are multiplied by x. y and z are half the width and depth of base
+    vec4 base;                         // the middle of the bottom of what it was played on, in its place
     array<vec4, 16> lights;            // for each light, its position and range, then its colour
     vec4 ambient;
 };
@@ -36,7 +37,7 @@ struct ParticleLayer
     vec4 lifeTurn;                     // life from, to (seconds). Turn when it spawns from, to (radians)
     vec4 spinSpeed;                    // spin from, to (radians a second). Speed from, to (metres a second)
     vec4 size;                         // from, to (metres). Seconds of movement that it's stretched over. Metres over which it fades into things
-    vec4 source;                       // half the size of where they spawn. w is 1 for a box
+    vec4 source;                       // half the size of where they spawn. w is 1 for a box, and 2 for a base, where x and z are how much further out it goes
     vec4 cone;                         // the way they go, and the cosine of how far from that they can be
     vec4 force;                        // metres a second a second, and drag
     vec4 noise;                        // how strong the curl noise is, its frequency, 1 if it's lit, 1 if it's sorted

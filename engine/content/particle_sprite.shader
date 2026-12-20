@@ -1,7 +1,10 @@
 // Particles as flat pictures that face the camera (render/particles.vc). A material blends with `alpha`, or `additive` for what only glows,
 // and has `zread: true` and `zwrite: false`.
 // Material.tex.x is the picture, or a flipbook of them if the effect says so. Material.settings: x is 1 if the picture has no
-// alpha and its brightness is how solid it is, and y is how much of the picture's own colour shows (0 for just the shape).
+// alpha and its brightness is how solid it is, y is how much of the picture's own colour shows (0 for just the shape), and z is how
+// far to blur it, for softer edges: 0.05 is a twentieth of its width.
+// w is how much of Material.tex.y, a picture of detail such as clouds, is added to its colour. That covers a particle once, and isn't
+// blurred.
 UBO_Particle Material;
 PARTICLES
 
@@ -54,9 +57,26 @@ FRAGMENT_SHADER_CODE =============================
 vec4 page(int frame)
 {
     vec2 cell = vec2(frame % fragFrames.x, frame / fragFrames.x);
-    vec2 uv = (cell + clamp(fragUV, 0.002, 0.998)) / vec2(fragFrames);
-    return textureGrad(sampler2D(globalTextures2d[nonuniformEXT(Material.tex.x)], globalSamplers[2]), uv,
-        dFdx(fragUV) / vec2(fragFrames), dFdy(fragUV) / vec2(fragFrames));
+    vec2 dx = dFdx(fragUV) / vec2(fragFrames), dy = dFdy(fragUV) / vec2(fragFrames);
+    if (Material.settings.z <= 0.0)
+    {
+        vec2 uv = (cell + clamp(fragUV, 0.002, 0.998)) / vec2(fragFrames);
+        return textureGrad(sampler2D(globalTextures2d[nonuniformEXT(Material.tex.x)], globalSamplers[2]), uv, dx, dy);
+    }
+    // Blurred: nine samples a texel apart, of a mip that's small enough, weighted 1 2 1 each way so that its texels don't show
+    vec2 size = vec2(textureSize(sampler2D(globalTextures2d[nonuniformEXT(Material.tex.x)], globalSamplers[2]), 0)) / vec2(fragFrames);
+    float apart = Material.settings.z * 0.5;                       // in widths of the picture
+    float level = log2(max(apart * size.x, 1.0));
+    vec2 inset = min(0.5 * exp2(ceil(level)) / size, vec2(0.5));                                    // keeps off the next frame
+    vec4 total = vec4(0.0);
+    for (int i = 0; i < 9; i++)
+    {
+        ivec2 step = ivec2(i % 3, i / 3) - 1;
+        vec2 at = fragUV + vec2(step) * apart;
+        vec4 there = textureLod(sampler2D(globalTextures2d[nonuniformEXT(Material.tex.x)], globalSamplers[2]), (cell + clamp(at, inset, 1.0 - inset)) / vec2(fragFrames), level);
+        total += there * float((2 - abs(step.x)) * (2 - abs(step.y)));
+    }
+    return total / 16.0;
 }
 
 void main()
@@ -65,8 +85,17 @@ void main()
     int frame = clamp(int(fragInfo.x), 0, last);
     vec4 picture = mix(page(frame), page(min(frame + 1, last)), fract(fragInfo.x));                // blends one frame into the next
     if (Material.settings.x > 0.5) picture.a = max(picture.r, max(picture.g, picture.b));
+    if (Material.settings.w > 0.0)
+    {
+        picture.rgb += texture(sampler2D(globalTextures2d[nonuniformEXT(Material.tex.y)], globalSamplers[2]), fragUV).rgb * Material.settings.w;
+    }
     vec3 color = mix(vec3(1.0), picture.rgb, Material.settings.y) * fragColor.rgb;
     float alpha = clamp(picture.a * fragColor.a, 0.0, 1.0);
+    if (Material.settings.z > 0.0)                                 // what's blurred up to the sides would stop there with a line
+    {
+        vec2 side = min(fragUV, 1.0 - fragUV) / Material.settings.z;
+        alpha *= smoothstep(0.0, 1.0, min(side.x, side.y));
+    }
 
     float z = fragInfo.y;
     if (fragInfo.z > 0.0)

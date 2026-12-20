@@ -615,7 +615,7 @@ vizcomp examples\Voyager.vzp run_particles -- effect=my_fire folder=..\MyGame\as
 ```
 
 A game mounts `engine/content`, where the shaders are, in `src` after its own assets. (A game that's shipped needs a copy of it.)
-Then it calls `gParticles.Start`, `Play`, `Move`, `SetRate`, `Stop` and, each frame, `Update` on the main thread. Drawing calls
+Then it calls `gParticles.Start`, `Play` or `PlayOn`, `Move`, `SetRate`, `Stop` and, each frame, `Update` on the main thread. Drawing calls
 `Simulate` in a compute task and `Draw` in a pass, after what's solid. An effect's materials use the shader `particle_sprite` with
 `UBO_Particle`, with `zread: true` and `zwrite: false`, or a shader of the game's own that says `PARTICLES`.
 
@@ -625,7 +625,9 @@ Then it calls `gParticles.Start`, `Play`, `Move`, `SetRate`, `Stop` and, each fr
 - `sort: true` puts an emitter's own particles in order. Whole emitters are drawn furthest first, by where each was played, so two
   that overlap don't mix particle by particle.
 - `lit: true` adds up the eight lights that are brightest where the emitter is, without shadows.
-- What isn't there yet: particles that hit things, spawning from a mesh, and drawing meshes as particles.
+- `source: base` spawns over the bottom of whatever the effect was played on with `PlayOn`, from the mesh's bounds: dust under a
+  rising door, however wide the door is.
+- What isn't there yet: particles that hit things, spawning from anywhere on a mesh, and drawing meshes as particles.
 
 GPU times in milliseconds on an RTX 4080, with the optimised example at 1280 by 720 and particles a few pixels across. Larger ones
 cost more to draw, by the area they cover:

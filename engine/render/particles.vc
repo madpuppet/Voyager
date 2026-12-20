@@ -67,6 +67,7 @@ struct PlayingEffect
     f32 rate = 1.0;
     mat4x4 place;
     mat4x4 last;
+    volume on;                         // what it was played on, in its place
     array<PlayingEmitter> emitters;
 };
 
@@ -178,6 +179,16 @@ struct ParticleSystem
         p.last = place;
         playing[at] = p;
         return p.id;
+    };
+
+    // On something, such as a mesh: `bounds` is its mesh.bounds, and `place` where it is. Emitters whose source is `base` spawn all
+    // over the bottom of it, which is the lowest y of the bounds.
+    i32 PlayOn(Effect &effect, volume bounds, mat4x4 place)
+    {
+        i32 id = Play(effect, place);
+        PlayingEffect &p := Find(id);
+        if (p.valid) { p.on = bounds; };
+        return id;
     };
 
     void Move(i32 id, mat4x4 place) { PlayingEffect &p := Find(id); if (p.valid) { p.place = place; }; };
@@ -420,7 +431,8 @@ struct ParticleSystem
         out.times.x = step;
         out.times.w = cast<f32>(burst);
         vec4 side = p.place.rows[0];
-        out.scale.x = side.xyz().length();
+        out.scale = { side.xyz().length(), p.on.size.x * 0.5, p.on.size.z * 0.5, 0.0 };
+        out.base = { p.on.min.x + out.scale.y, p.on.min.y, p.on.min.z + out.scale.z, 0.0 };
         vec4 at = p.place.rows[3];
         if (from.Lit()) { AddLights(out, at.xyz(), lights); };
         e.fresh = false;
