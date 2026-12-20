@@ -631,7 +631,10 @@ Then it calls `gParticles.Start`, `Play` or `PlayOn`, `Move`, `SetRate`, `Stop` 
   `tint: surface` gives each particle the skin's colour there. Each skin keeps 2,048 points for this.
 - `bounce: 0.6, 0.25` bounces particles off what the camera sees, from the depth texture that `Simulate` is given. Nothing is known
   behind things or out of the picture, so they fall through there, unless the game gives a floor with `SetFloor`.
-- An effect can have lights, for a flash. After `Update` they're in `gParticles.shining`, for the game to add to its own.
+- For an effect that goes on while its skin moves, such as fire, call `MoveOnSkin` each frame with the new pose.
+- An effect can have lights: a flash with a `life`, or a glow without one, which can `flicker` and goes out when the effect is
+  stopped. After `Update` they're in `gParticles.shining`, for the game to add to its own. A light's `size` is how wide what's glowing
+  is, so that what it's on isn't bleached. It's `intensity.w` of a point light, which the deferred lighting uses too.
 - What isn't there yet: spawning from anywhere on a mesh without bones, and drawing meshes as particles.
 
 GPU times in milliseconds on an RTX 4080, with the optimised example at 1280 by 720 and particles a few pixels across. Larger ones

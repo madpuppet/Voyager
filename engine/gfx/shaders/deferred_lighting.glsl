@@ -39,7 +39,7 @@ vec3 pointLight(int i, Surface s, vec3 world, vec3 V)
     float d2 = dot(delta, delta);
     if (d2 >= r2) return vec3(0);
     float fade = 1.0 - (d2 / r2) * (d2 / r2);
-    vec3 incident = light.intensity.rgb * (fade * fade / max(d2, 0.01));
+    vec3 incident = light.intensity.rgb * (fade * fade / max(d2, max(light.intensity.w * light.intensity.w, 0.01)));
     return directLight(s, V, unitDirection(delta), incident);
 }
 

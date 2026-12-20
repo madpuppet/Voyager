@@ -35,12 +35,14 @@
 //         lit: true                           the lights near it shine on it
 //         sort: true                          draws the furthest first. For `alpha` blending, but not for `additive`, which is the same in any order
 //
-// and lights, which go out when their time is up:
+// and lights, which go out when their time is up, or once the effect is stopped:
 //
 //     light: flash
-//         life: 1                             seconds
+//         life: 1                             seconds. Without it, for as long as the effect plays, and it fades in and out
+//         size: 0.5                           how wide what's glowing is. Nothing is lit as if it were nearer than this
+//         flicker: 0.3                        dips by up to this much of it, as fire does
 //         range: 2                            metres
-//         offset: 0, 0.3, 0                   from where it's played
+//         offset: 0, 0.3, 0                   from where it's played, or the middle of the skin it's played on
 //         color: 10, 10, 0                    how bright, as DeferredLights' points have it. Or keys
 //
 // Where two numbers are given, each particle has its own at random between them, and one means they're all the same. Places are
@@ -69,8 +71,10 @@ struct EffectEmitter
 struct EffectLight
 {
     string name;
-    f32 life;
+    f32 life;                          // 0 for as long as it plays
     f32 range = 1.0;
+    f32 flicker;
+    f32 size;
     vec3 offset;
     array<vec4, 32> colors;            // over its life
 };
@@ -122,7 +126,9 @@ struct Effect : Asset
             string field = line.field.lower();
             switch (field)
             {
-                case "life": light.life = line.F32(0);
+                case "life": light.life = line.F32(0); ok = light.life > 0.0;
+                case "size": light.size = line.F32(0); ok = light.size >= 0.0;
+                case "flicker": light.flicker = line.F32(0); ok = light.flicker >= 0.0 && light.flicker <= 1.0;
                 case "range": light.range = line.F32(0); ok = light.range > 0.0;
                 case "offset": light.offset = line.Vec3(0); ok = line.values.size() == 3;
                 case "color": ok = ReadKeys(line, 3, light.colors); colored = true;
@@ -130,7 +136,7 @@ struct Effect : Asset
             };
             if (!ok) { Error(string.format("{}: {}'s {} isn't right", path, light.name, line.field)); return false; };
         };
-        if (light.life <= 0.0 || !colored) { Error(string.format("{}: {} needs a life and a color", path, light.name)); return false; };
+        if (!colored) { Error(string.format("{}: {} needs a color", path, light.name)); return false; };
         return true;
     };
 
@@ -305,7 +311,7 @@ AssetKind EffectKind()
     AssetKind kind;
     kind.name = "Effect";
     kind.ext = ".vaeff";
-    kind.version = 2;
+    kind.version = 4;
     kind.sources = { ".effect" };
     kind.make = [] () { Effect &e := new Effect; Asset a := e; return a; };
     return kind;

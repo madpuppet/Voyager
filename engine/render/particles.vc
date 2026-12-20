@@ -45,6 +45,9 @@ enum ParticleStop
     Now                                // they all go at once
 };
 
+i32 kMovePoints = 16;                  // MoveOnSkin takes one in this many
+f32 kLightFade = 0.3;                  // seconds a light without a life takes to come on and go out
+
 struct PlayingEmitter
 {
     i32 block = -1;                    // its first, or -1 if there was no room
@@ -75,6 +78,9 @@ struct PlayingEffect
     array<SurfacePoint> surface;       // and points all over it, if that was a skin
     i32 surfaceAt = -1;                // in this frame's `surfaces`
     f32 floorHeight = -1000000.0;      // none
+    vec3 middle;                       // of the surface, in its place
+    i32 turn;                          // which points MoveOnSkin takes next
+    f32 ending;                        // seconds since it was stopped
     array<PlayingEmitter> emitters;
 };
 
@@ -205,12 +211,30 @@ struct ParticleSystem
     };
 
     // On a skin, in a pose from its Pose, with `place` as it's drawn. Emitters whose source is `surface` spawn all over it as it is
-    // now. It isn't followed if it moves after that, only `place` is.
+    // now. If it moves after that, and they go on spawning, follow it with MoveOnSkin.
     i32 PlayOnSkin(Effect &effect, SkinnedMesh &skin, array<mat4x4> &pose, mat4x4 place)
     {
         i32 id = PlayOn(effect, skin.bounds, place);
         PlayingEffect &p := Find(id);
-        if (!p.valid || !skin.IsLoaded()) { return id; };
+        if (p.valid && skin.IsLoaded()) { TakePoints(p, skin, pose, 0, 1); };
+        return id;
+    };
+
+    // Each frame, for one that follows its skin. Only some of the skin's points are posed each time, taking turns, as few spawn
+    // in a frame.
+    void MoveOnSkin(i32 id, SkinnedMesh &skin, array<mat4x4> &pose, mat4x4 place)
+    {
+        PlayingEffect &p := Find(id);
+        if (!p.valid) { return; };
+        p.place = place;
+        if (!p.started || p.stopped || !skin.IsLoaded()) { return; };
+        p.turn = (p.turn + 5) % kMovePoints;
+        TakePoints(p, skin, pose, p.turn, kMovePoints);
+    };
+
+    void TakePoints(PlayingEffect &p, SkinnedMesh &skin, array<mat4x4> &pose, i32 first, i32 step)
+    {
+        p.surface.clear();
         array<f32> pictures;                                     // each part's first texture, which is its colour
         iterate<i, part&> skin.parts
         {
@@ -221,14 +245,17 @@ struct ParticleSystem
             };
             pictures.append(picture);
         };
-        iterate<i, from&> skin.points
+        vec3 total;
+        countup<i> first..skin.points.size() - 1 step step
         {
+            SkinPoint &from := skin.points[i];
             vec3 pos;
             vec3 normal;
             skin.PosePoint(from, pose, pos, normal);
+            total += pos;
             p.surface.append({ { pos.x, pos.y, pos.z, 0.0 }, { normal.x, normal.y, normal.z, 0.0 }, { from.texCoord.x, from.texCoord.y, pictures[from.part], 0.0 } });
         };
-        return id;
+        if (p.surface.size() > 0) { p.middle = total / cast<f32>(p.surface.size()); };
     };
 
     // How high the floor is in the world, for particles that bounce where the camera can't see.
@@ -280,6 +307,7 @@ struct ParticleSystem
                 if (Advance(p, e, step, eye, lights)) { going = true; };
             };
             p.age += step;
+            if (p.stopped) { p.ending += step; };
             p.last = p.place;
             if (!going) { End(p); };
         };
@@ -451,17 +479,31 @@ struct ParticleSystem
     bool Shine(PlayingEffect &p)
     {
         bool any = false;
-        if (p.stopped) { return false; };
         iterate<i, light&> p.effect.lights
         {
-            if (p.age >= light.life) { continue; };
+            f32 bright = 1.0;
+            f32 life = 0.0;
+            if (light.life > 0.0)
+            {
+                life = p.age / light.life;
+                if (life >= 1.0 || p.stopped) { continue; };
+            }
+            else
+            {
+                bright = clamp_f32(p.age / kLightFade, 0.0, 1.0) * (1.0 - p.ending / kLightFade);
+                if (bright <= 0.0 && p.stopped) { continue; };
+            };
             any = true;
-            f32 key = p.age / light.life * cast<f32>(kParticleKeys - 1);
+            f32 phase = cast<f32>(p.seed % 1000) * 0.1;
+            bright *= 1.0 - light.flicker * (0.5 + 0.25 * sinf(p.age * 11.3 + phase) + 0.15 * sinf(p.age * 23.7 + phase * 3.0) + 0.1 * sinf(p.age * 41.9 + phase * 7.0));
+            f32 key = life * cast<f32>(kParticleKeys - 1);
             i32 k = min_i32(cast<i32>(key), kParticleKeys - 2);
-            vec4 from = { light.offset.x, light.offset.y, light.offset.z, 1.0 };
+            vec4 from = { p.middle.x + light.offset.x, p.middle.y + light.offset.y, p.middle.z + light.offset.z, 1.0 };
             vec4 at = from * p.place;
             at.w = light.range;
-            shining.append({ at, light.colors[k].lerp(light.colors[k + 1], key - cast<f32>(k)) });
+            vec4 color = light.colors[k].lerp(light.colors[k + 1], key - cast<f32>(k)) * bright;
+            color.w = light.size;
+            shining.append({ at, color });
         };
         return any;
     };

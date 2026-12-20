@@ -14,8 +14,9 @@ ERROR: test.effect: e's source isn't right
 ERROR: test.effect: e's cone isn't right
 ERROR: test.effect: e's bounce isn't right
 ERROR: test.effect: e's tint isn't right
-ERROR: test.effect: l needs a life and a color
+ERROR: test.effect: l needs a color
 ERROR: test.effect: l's color isn't right
+ERROR: test.effect: l's flicker isn't right
 ERROR: test.effect: e needs a material, a life and a rate or a burst
 ERROR: test.effect has no emitters
 ERROR: there's no room for more particles: there can be 65536

@@ -99,6 +99,7 @@ void testFiles()
     Mistake("\ttint: red\n");
     Mistake("light: l\n\tlife: 1\n");
     Mistake("light: l\n\tlife: 1\n\tcolor: 1, 2\n");
+    Mistake("light: l\n\tflicker: 2\n\tcolor: 1, 2, 3\n");
     Effect none;
     check("nothing to spawn", !Builds("emitter: e\n\tmaterial: m\n\tlife: 1\n", none));
     check("nothing in it", !Builds("# empty\n", none));
@@ -248,7 +249,7 @@ void testSurface()                     // all over a skin, as it is when it's po
             Near("0.1 along its normal", off, 0.1, 0.02);
         }
         else { check(string.format("bent down from {:.2f} to {:.2f}", tallest, high), high < tallest - 0.1); };
-        check("its light", gParticles.shining.size() == 1 && gParticles.shining[0].positionRange.y == 6.0 && gParticles.shining[0].positionRange.w == 3.0);
+        check("its light", gParticles.shining.size() == 1 && abs_f32(gParticles.shining[0].positionRange.y - 6.0 - middle) < 0.1 && gParticles.shining[0].positionRange.w == 3.0);
         Frame(0.1);
         Near("fading", gParticles.shining[0].intensity.x, 8.0, 0.01);
         countup<i> 1..4 { Frame(0.1); };
@@ -261,6 +262,31 @@ void testSurface()                     // all over a skin, as it is when it's po
     Frame(0.05);
     Read(ids[9]);
     check("and then the rest", Alive() == 1000);
+    gParticles.StopAll();
+
+    Effect &follow := GetEffect("follow");                       // ten a frame, for as long as it plays
+    gAssets.Wait();
+    Animation &none;
+    arm.Pose(none, 0.0, false, pose);
+    i32 id = gParticles.PlayOnSkin(follow, arm, pose, mat_translate({ 0.0, 0.0, 0.0 }));
+    Frame(0.1);
+    Read(id);
+    check("ten on it", Alive() == 10);
+    countup<i> 1..5 { gParticles.MoveOnSkin(id, arm, pose, mat_translate({ 10.0, 0.0, 0.0 })); Frame(0.1); };
+    Near("its light goes with it", gParticles.shining[0].positionRange.x, 10.0 + arm.bounds.min.x + arm.bounds.size.x * 0.5, 0.1);
+    Near("as wide as it says", gParticles.shining[0].intensity.w, 0.5, 0.001);
+    Near("and is all there", gParticles.shining[0].intensity.y, 4.0, 0.001);
+    Read(id);
+    i32 moved = 0;
+    iterate<i, p&> gParts { if (p.motion.w > 0.0 && p.place.x > 8.0) { moved += 1; }; };
+    check(string.format("{} where it went", moved), moved >= 40);
+    gParticles.Stop(id, ParticleStop.Finish);
+    Frame(0.1);
+    Frame(0.1);
+    check("it fades", gParticles.shining.size() == 1 && gParticles.shining[0].intensity.y < 3.9);
+    countup<i> 1..4 { Frame(0.1); };
+    check("and goes out", gParticles.shining.size() == 0 && gParticles.Playing(id));
+    gAssets.Release(follow);
     gAssets.Release(effect);
     gAssets.Release(arm);
     gAssets.Release(bend);
@@ -442,6 +468,7 @@ void WriteFiles()
     Put("armskin.material", "renderpass: main\n" + dot);
     Put("skin.effect", "emitter: skin\n" + e + "\tburst: 1000\n\tlife: 5\n\tsource: surface, 0\n\tcone: surface, 0\n\tspeed: 1\n\ttint: surface\n" +
         "light: flash\n\tlife: 0.5\n\trange: 3\n\toffset: 0, 1, 0\n\tcolor:\n\t\t0: 10, 0, 0\n\t\t1: 0, 0, 0\n");
+    Put("follow.effect", "emitter: e\n" + e + "\trate: 100\n\tlife: 1\n\tsource: surface, 0\nlight: glow\n\tsize: 0.5\n\trange: 3\n\tcolor: 8, 4, 2\n");
     Put("ball.effect", "emitter: ball\n" + e + "\tburst: 1\n\tlife: 5\n\tsize: 0.2\n\tcone: 1, 0, 1, 0\n\tspeed: 1.41421356\n\tbounce: 0.5, 0.25\n");
     Put("drop.effect", "emitter: drop\n" + e + "\tburst: 1\n\tlife: 5\n\tsize: 0.2\n\tgravity: 10\n\tbounce: 0.5, 0.25\n");
     Put("red.effect", "emitter: red\n" + e + "\tburst: 1\n\tlife: 5\n\tsize: 1\n\tcolor: 1, 0, 0, 0.5\n");

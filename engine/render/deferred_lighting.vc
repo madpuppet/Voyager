@@ -31,6 +31,7 @@ struct DeferredLights
 
     void ClearPoints() { points.clear(); counts.x = 0; };
 
+    // intensity.w is how wide the light is: nothing is lit as if it were nearer than that.
     bool AddPoint(vec4 positionRange, vec4 intensity)
     {
         if (positionRange.w <= 0.0 || points.size() >= kMaxPointLights) { return false; };
