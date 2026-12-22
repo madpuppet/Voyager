@@ -176,6 +176,7 @@ void main()
         else offset *= source.xyz;
         p.place = vec4((place * vec4(offset, 1.0)).xyz, 0.0);
         vec3 way = mat3(place) * inCone(axis, layers[layer].cone.w, r2.xy);      // its length is the place's scale
+        if (layers[layer].more.y > 0.5) way = inCone(axis, layers[layer].cone.w, r2.xy) * emitters[e].scale.x;
         p.motion.xyz = way * mix(layers[layer].spinSpeed.z, layers[layer].spinSpeed.w, r2.z);
         p.shape.w = unit(mixBits(seed));
         p.motion.w = mix(layers[layer].lifeTurn.x, layers[layer].lifeTurn.y, r2.w);

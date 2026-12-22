@@ -87,6 +87,7 @@ void testFiles()
     Mistake("\tsource: ball, 1\n");
     Mistake("\tsource: base, 1\n");
     Mistake("\tcone: 0, 0, 0, 30\n");
+    Mistake("\tcone: 0, 1, 0, 30, sideways\n");
     Mistake("\tnoise: 2\n");
     Mistake("\tflipbook: 0, 1\n");
     Mistake("\tcolor: 1, 1, 1\n");
@@ -152,6 +153,25 @@ void testPath()                        // a fast emitter leaves an even trail
     check("no more once stopped", Alive() == 15);
     countup<i> 1..12 { Frame(0.1); };
     check("finished", !gParticles.Playing(id));
+};
+
+void testCarried()                     // carried along at 10 a second and turned on its side: they still go up
+{
+    i32 id = Start("carried", { 0.0, 0.0, 0.0 });
+    Frame(0.1);
+    gParticles.Move(id, mat_rotate({ 0.0, 0.0, 1.0 }, HALF_PI) * mat_translate({ 1.0, 0.0, 0.0 }));
+    Frame(0.1);
+    Read(id);
+    i32 still = 0;
+    i32 moving = 0;
+    iterate<i, p&> gParts
+    {
+        if (p.motion.w <= 0.0) { continue; };
+        Near("up", abs_f32(p.motion.x) + abs_f32(p.motion.y - 1.0) + abs_f32(p.motion.z), 0.0, 0.001);
+        if (p.place.x > 0.05) { moving += 1; } else { still += 1; };
+    };
+    check(string.format("{} and {}", still, moving), still == 10 && moving == 10);
+    gParticles.Stop(id, ParticleStop.Now);
 };
 
 void testRoundAndRound()               // 1000 a second, that live for 0.1 to 0.2
@@ -460,6 +480,7 @@ void WriteFiles()
     string e = "\tmaterial: dot\n";
     Put("fall.effect", "emitter: fall\n" + e + "\tburst: 300\n\tlife: 1\n\tgravity: 10\n");
     Put("trail.effect", "emitter: trail\n" + e + "\trate: 100\n\tlife: 1\n");
+    Put("carried.effect", "emitter: carried\n" + e + "\trate: 100\n\tlife: 1\n\tspeed: 1\n\tcone: 0, 1, 0, 0, world\n");
     Put("steady.effect", "emitter: steady\n" + e + "\trate: 1000\n\tlife: 0.1, 0.2\n\tsource: sphere, 0.5\n\tspeed: 1, 2\n\tcone: 0, 1, 0, 60\n\tnoise: 0, 2\n");
     Put("curves.effect", "emitter: curves\n" + e + "\tburst: 1\n\tlife: 1\n\tsize: 0.5\n\tgrow:\n\t\t0: 0\n\t\t0.5: 2\n\t\t1: 0\n\tturn: 90\n\tspin: 180\n\tflipbook: 2, 2\n\tcolor:\n\t\t0: 2, 0, 0, 1\n\t\t1: 2, 2, 0, 0\n\tbright: 2\n\tlit: true\n");
     Put("sorted.effect", "emitter: sorted\n" + e + "\tburst: 600\n\trate: 100\n\tlife: 0.1, 2\n\tsource: sphere, 3\n\tnoise: 5, 1\n\tsort: true\n");
@@ -523,6 +544,7 @@ void test()
     testBlur();
     testDetail();
     testReload();
+    testCarried();                    // late: an earlier effect would change the random numbers the tests after it get
     testRoom();
 
     gParticles.Shutdown();

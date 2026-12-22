@@ -12,6 +12,7 @@
 //         source: surface, 0.01               or all over the skin of what it's played on (PlayOnSkin), up to this far from it
 //         cone: 0, 1, 0, 32                   which way they go, and how many degrees across the cone they spread over is. Up without it
 //         cone: surface, 30                   or the way the skin faces where each one spawns
+//         cone: 0, 1, 0, 32, world            or that way in the world, however the effect is turned: flames on a tilted torch
 //         speed: 0.6, 1.0                     metres a second
 //         size: 0.25, 0.5                     metres across
 //         grow:                               what the size is multiplied by over its life, which goes from 0 to 1
@@ -177,7 +178,9 @@ struct Effect : Asset
                     else
                     {
                     vec3 axis = line.Vec3(0);
-                    ok = line.values.size() == 4 && axis.length() > 0.0;
+                    ok = (line.values.size() == 4 || (line.values.size() == 5 && line.Text(4).equals_ignore_case("world"))) && axis.length() > 0.0;
+                    l.more.y = 0.0;
+                    if (line.values.size() == 5) { l.more.y = 1.0; };
                     if (ok) { axis = axis.normalized(); };
                     l.cone = { axis.x, axis.y, axis.z, cosf(clamp_f32(line.F32(3), 0.0, 360.0) * 0.5 * degrees) };
                     };
@@ -311,7 +314,7 @@ AssetKind EffectKind()
     AssetKind kind;
     kind.name = "Effect";
     kind.ext = ".vaeff";
-    kind.version = 4;
+    kind.version = 5;
     kind.sources = { ".effect" };
     kind.make = [] () { Effect &e := new Effect; Asset a := e; return a; };
     return kind;

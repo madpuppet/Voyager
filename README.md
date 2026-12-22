@@ -621,6 +621,7 @@ Then it calls `gParticles.Start`, `Play` or `PlayOn`, `Move`, `SetRate`, `Stop` 
 
 - Everything after spawning is on the GPU. There's room for 65,536 particles, in blocks of 64. An emitter takes enough blocks for the
   most particles it can have at once. If there aren't enough in a row it isn't drawn, and the log says so once.
+- `cone: ..., world` keeps the way particles go fixed in the world however the effect is turned: flames on a torch lying on its side.
 - Particles are drawn before tone mapping, in the same picture as the scene, so anything done to the finished picture changes them too.
 - `sort: true` puts an emitter's own particles in order. Whole emitters are drawn furthest first, by where each was played, so two
   that overlap don't mix particle by particle.

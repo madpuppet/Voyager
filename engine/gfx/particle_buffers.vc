@@ -47,6 +47,7 @@ struct ParticleLayer
     vec4 noise;                        // how strong the curl noise is, its frequency, 1 if it's lit, 1 if it's sorted
     vec4 flipbook;                     // columns, rows, 1 for a frame at random instead of them all in turn. Brightness
     vec4 hits;                         // how much speed a bounce keeps, how much it loses along what it hits, 1 if it hits things, 1 if the surface tints it
+    vec4 more;                         // x unused, 1 if the cone is the world's way and not turned with the effect
     array<vec4, 32> colors;            // over its life
     array<vec4, 8> sizes;              // four to a vec4
 };
