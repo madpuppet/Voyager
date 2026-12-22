@@ -543,6 +543,15 @@ void testReloading()
     Draws("late material", late, 3, 255, 0, 0);
 
     sleep_ms(1100);
+    Put("flat.shader", Flat("vec4(0.0, 0.0, 1.0, 1.0) * Material.color"));
+    check("reloaded now", gAssets.ReloadNow() == 1);              // no waiting to see it twice
+    Draws("now", flat, 3, 0, 0, 188);
+    check("nothing more to reload", gAssets.ReloadNow() == 0);
+    sleep_ms(1100);
+    Put("flat.shader", Flat(gTextured));
+    check("and back", gAssets.ReloadNow() == 1);
+
+    sleep_ms(1100);
     gFileManager.LoadFile("pictures:photo.jpg", block);
     gFileManager.DeleteFile("src:late.png");
     gFileManager.SaveFile("src:late.jpg", block);

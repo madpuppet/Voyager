@@ -826,6 +826,7 @@ gAssets.Release(room);
 * `"data:"` is made again when the newest source file is newer. Vahl compared the oldest, so changing only a `.tex` did nothing.
 * `gAssets.Refresh()` looks for changed source files, and `gAssets.Update()` swaps in what was loaded from them. If a change
   doesn't load, the old one stays. Both are the same on every platform, where Vahl used Windows's file notifications.
+  `gAssets.ReloadNow()` does it all at once, for a game's own "rebuild what changed" (an editor's play button).
 * A shader's uniforms can be any struct in the program whose name starts with `UBO_`, with nothing to register. One that GLSL
   would lay out differently is an error. In a game's own struct, `texidx4`, `smpidx4` and `imgidx4` members are the ones that
   materials fill in with textures, samplers and images.

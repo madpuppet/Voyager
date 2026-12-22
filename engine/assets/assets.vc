@@ -229,6 +229,43 @@ struct Assets
         farm.AddTask([me] () { Assets &all := me; all.CheckFiles(); all.refreshing.clear(); }, false);
     };
 
+    // Loads again at once every asset whose source files have changed, without waiting to see each change twice as Refresh does,
+    // waits for them and puts them in place: for a game's "rebuild what changed now" (an editor's play button). On the main thread,
+    // between frames, as Update. Gives how many it loaded again (one that didn't load keeps the old one, as with Refresh).
+    i32 ReloadNow()
+    {
+        gFileManager.Rescan();
+        array<AssetCheck> checks;
+        lock (access)
+        {
+            iterate<i, asset> assets { AssetInfo &info := asset.Info(); if (!info.fromCode) { checks.append({ info.kind, info.name, 0 }); }; };
+        };
+        iterate<i, check&> checks
+        {
+            array<SourceFile> files;
+            if (!FindSources(FindKind(check.kind), check.name, files, check.time)) { check.time = 0; };
+        };
+        i32 count = 0;
+        lock (access)
+        {
+            iterate<i, check&> checks
+            {
+                Asset asset := Find(check.kind, check.name);
+                if (!asset.valid || check.time == 0) { continue; };
+                AssetInfo &info := asset.Info();
+                if (info.reloading || check.time == info.sourceTime) { continue; };
+                info.changedTime = 0;
+                Reload(asset);
+                count += 1;
+            };
+        };
+        Wait();
+        Update();
+        Wait();                                                  // what Update tried again
+        Update();
+        return count;
+    };
+
     // Puts reloaded assets in place. On the main thread, between frames (after gRenderThread.Wait). If one didn't load, the old one stays.
     void Update()
     {
