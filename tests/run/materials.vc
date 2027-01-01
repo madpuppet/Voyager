@@ -35,6 +35,20 @@ i32 main()
         print("tex0 {} {} {} {}, tex1 {} {}, smp1 {}\n", u.tex[0].x, u.tex[0].y, u.tex[0].z, u.tex[0].w, u.tex[1].x, u.tex[1].y, u.smp[1].x);
         delete values;
         print("uniforms object freed: {}\n", heapAllocations() == b1);
+        // A cached one from before the struct changed is turned down, and made again with nothing of the old one left in it.
+        m.data.structs += 1;
+        BinaryWriter stale;
+        m.Write(stale);
+        Material again;
+        BinaryReader sr;
+        sr.Open(stale.data);
+        print("read from before the struct changed {}\n", again.Read(sr));
+        print("made again {} with {} pass\n", again.Build(files), again.data.passes.size());
+        BinaryWriter fresh;
+        again.Write(fresh);
+        bool same = fresh.data.size() == w.data.size();
+        iterate<i, c> fresh.data { if (same && c != w.data[i]) { same = false; }; };
+        print("saved as the first was {}\n", same);
         array<SourceFile> bad;
         SourceFile b = f;
         SetText(b, "renderpass: main\n    shader: s\n    ubo: UBO_Test\n        tex[2]: grass\n");
