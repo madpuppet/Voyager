@@ -125,6 +125,7 @@ struct Material : Asset
 
     bool Build(array<SourceFile> &files)
     {
+        data.passes.clear();       // a cached one that Read turned down, as when a struct has changed, has filled it
         string path = files[0].path;
         string &text := files[0].data;
         array<ShadNode> roots = ShadParse(text);
